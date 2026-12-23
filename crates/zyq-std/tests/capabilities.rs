@@ -333,7 +333,46 @@ fn run_uses_the_host_and_capability() {
 #[test]
 fn exit_in_embedded_mode_does_not_kill_the_host() {
     let state = Rc::new(RefCell::new(MemoryState::default()));
-    let engine = make_engine(&state, &Capability::ALL);
-    let error = eval(engine, ">exit(0)").unwrap_err();
-    assert_eq!(error.code, codes::EXIT);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    let outcome = engine.run("exit(0)").unwrap();
+    assert_eq!(outcome.exit.map(|signal| signal.0), Some(0));
+    // The host survives and the same instance keeps working.
+    engine.run(">1+1").unwrap();
+    assert_eq!(engine.emitted_lines(), vec!["2"]);
+    // `??` never recovers an exit.
+    let outcome = engine.run("exit(0) ?? 1").unwrap();
+    assert_eq!(outcome.exit.map(|signal| signal.0), Some(0));
+}
+
+#[test]
+fn deferred_exit_is_returned_to_the_host() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let mut engine = make_engine(&state, &Capability::ALL);
+    let outcome = engine.run("1..3|(_+exit(7))").unwrap();
+    let value = outcome.last_value.unwrap();
+    let error = engine.format_value(&value).unwrap_err();
+    assert_eq!(error.exit_signal(), Some(7));
+    // The host is still alive after the deferred signal.
+    engine.run(">1").unwrap();
+    assert_eq!(engine.emitted_lines(), vec!["1"]);
+
+    let outcome = engine.run("list(1..3|(_+exit(7)))").unwrap();
+    assert_eq!(outcome.exit.map(|signal| signal.0), Some(7));
+}
+
+#[test]
+fn fuel_covers_stream_filter_traversal() {
+    let state = state_with_stdin(
+        &(0..100)
+            .map(|i| format!("line{i}"))
+            .collect::<Vec<_>>()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    engine.set_fuel(4);
+    let error = engine.run(r#">count(stdin|?(_=="never"))"#).unwrap_err();
+    assert_eq!(error.code, codes::FUEL);
 }

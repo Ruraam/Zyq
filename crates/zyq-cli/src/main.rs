@@ -75,22 +75,33 @@ fn run() -> i32 {
         Err(code) => return code,
     };
 
-    let (capabilities, manifest_declared) = match granted_capabilities(&cli) {
+    let (manifest_capabilities, manifest_declared) = match granted_capabilities(&cli) {
         Ok(granted) => granted,
         Err(diagnostic) => return diagnose(diagnostic, "", cli.json),
     };
+    // The CLI host grants everything; a manifest only narrows the scope.
+    let granted: HashSet<Capability> = Capability::ALL.into_iter().collect();
+    let required = if manifest_declared {
+        Some(manifest_capabilities.clone())
+    } else {
+        None
+    };
+    let effective: HashSet<Capability> = match &required {
+        Some(required) => granted.intersection(required).copied().collect(),
+        None => granted.clone(),
+    };
 
     if cli.mode == Mode::Repl {
-        return spawn_repl(cli.json, cli.args, capabilities);
+        return spawn_repl(cli.json, cli.args, granted, required);
     }
     if cli.mode == Mode::Expand || cli.mode == Mode::Check {
-        return run_tool(&cli, capabilities, manifest_declared);
+        return run_tool(&cli, manifest_capabilities, manifest_declared);
     }
 
     let stdin_available = if cli.program_from_stdin {
         false
     } else {
-        capabilities.contains(&Capability::Stdin)
+        effective.contains(&Capability::Stdin)
     };
     let stdin_reason = if cli.program_from_stdin {
         Some("stdin is unavailable when the program is read from stdin".to_string())
@@ -104,8 +115,8 @@ fn run() -> i32 {
         source: cli.source.clone(),
         args: cli.args,
         implicit_print: cli.implicit_print,
-        capabilities: capabilities.clone(),
-        required: capabilities,
+        capabilities: granted,
+        required,
         stdin_available,
         stdin_reason,
     };
@@ -308,16 +319,30 @@ fn run_tool(cli: &Cli, capabilities: HashSet<Capability>, manifest_declared: boo
     }
 }
 
-fn spawn_repl(json: bool, args: Vec<String>, capabilities: HashSet<Capability>) -> i32 {
+fn spawn_repl(
+    json: bool,
+    args: Vec<String>,
+    granted: HashSet<Capability>,
+    required: Option<HashSet<Capability>>,
+) -> i32 {
     let thread_args = args.clone();
-    let thread_capabilities = capabilities.clone();
+    let thread_granted = granted.clone();
+    let thread_required = required.clone();
     let spawned = std::thread::Builder::new()
         .name("zyq-repl".to_string())
         .stack_size(INTERPRETER_STACK)
-        .spawn(move || run_repl(json, thread_args, INTERPRETER_DEPTH, thread_capabilities));
+        .spawn(move || {
+            run_repl(
+                json,
+                thread_args,
+                INTERPRETER_DEPTH,
+                thread_granted,
+                thread_required,
+            )
+        });
     match spawned {
         Ok(handle) => handle.join().unwrap_or(1),
-        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH, capabilities),
+        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH, granted, required),
     }
 }
 
@@ -326,6 +351,7 @@ fn run_repl(
     args: Vec<String>,
     max_depth: usize,
     capabilities: HashSet<Capability>,
+    required: Option<HashSet<Capability>>,
 ) -> i32 {
     let mut engine = Engine::new();
     install(&mut engine);
@@ -333,9 +359,10 @@ fn run_repl(
     engine.set_args(args);
     engine.set_max_call_depth(max_depth);
     engine.set_host(Box::new(CliHost));
-    engine.set_required_capabilities(capabilities.iter().copied());
     engine.grant_capabilities(capabilities);
-    engine.set_process_exit_allowed(true);
+    if let Some(required) = required {
+        engine.set_required_capabilities(required);
+    }
     engine.set_stdin_unavailable("stdin is reserved for the REPL input");
 
     let interactive = std::io::stdin().is_terminal();
@@ -367,6 +394,9 @@ fn run_repl(
                 let source = std::mem::take(&mut buffer);
                 match engine.run(&source) {
                     Ok(outcome) => {
+                        if let Some(exit) = outcome.exit {
+                            return exit.0;
+                        }
                         if let Some(value) = outcome.last_value {
                             if !matches!(value, Value::None) {
                                 match engine.format_value(&value) {
@@ -378,7 +408,11 @@ fn run_repl(
                                         engine.set_global("ans", value);
                                     }
                                     Err(diagnostic) => {
-                                        print_repl_diagnostic(&diagnostic, &source, json)
+                                        if let Some(code) =
+                                            print_repl_diagnostic(&diagnostic, &source, json)
+                                        {
+                                            return code;
+                                        }
                                     }
                                 }
                             }
@@ -388,7 +422,9 @@ fn run_repl(
                         if diagnostic.code == "E_BROKEN_PIPE" {
                             return 0;
                         }
-                        print_repl_diagnostic(&diagnostic, &source, json);
+                        if let Some(code) = print_repl_diagnostic(&diagnostic, &source, json) {
+                            return code;
+                        }
                     }
                 }
                 if at_eof {
@@ -398,7 +434,9 @@ fn run_repl(
             Err(diagnostic) if !at_eof && repl_incomplete(&buffer, &diagnostic) => continue,
             Err(diagnostic) => {
                 let source = std::mem::take(&mut buffer);
-                print_repl_diagnostic(&diagnostic, &source, json);
+                if let Some(code) = print_repl_diagnostic(&diagnostic, &source, json) {
+                    return code;
+                }
                 if at_eof {
                     return 2;
                 }
@@ -416,13 +454,17 @@ fn repl_output_failure(diagnostic: Diagnostic) -> i32 {
     }
 }
 
-fn print_repl_diagnostic(diagnostic: &Diagnostic, source: &str, json: bool) {
+fn print_repl_diagnostic(diagnostic: &Diagnostic, source: &str, json: bool) -> Option<i32> {
+    if let Some(code) = diagnostic.exit_signal() {
+        return Some(code);
+    }
     let source = diagnostic.origin().unwrap_or(source);
     if json {
         eprintln!("{}", diagnostic.render_json(source));
     } else {
         eprintln!("{}", diagnostic.render(source));
     }
+    None
 }
 
 fn repl_incomplete(source: &str, diagnostic: &Diagnostic) -> bool {
@@ -496,7 +538,7 @@ struct RunOptions {
     args: Vec<String>,
     implicit_print: bool,
     capabilities: HashSet<Capability>,
-    required: HashSet<Capability>,
+    required: Option<HashSet<Capability>>,
     stdin_available: bool,
     stdin_reason: Option<String>,
 }
@@ -508,9 +550,10 @@ fn run_program(options: RunOptions, max_depth: usize) -> Result<Option<String>, 
     engine.set_args(options.args);
     engine.set_max_call_depth(max_depth);
     engine.set_host(Box::new(CliHost));
-    engine.set_process_exit_allowed(true);
     engine.grant_capabilities(options.capabilities);
-    engine.set_required_capabilities(options.required);
+    if let Some(required) = options.required {
+        engine.set_required_capabilities(required);
+    }
     if options.stdin_available {
         let source = engine.host_stdin_lines(Span::default())?;
         let stream = engine.make_line_stream(source, Span::default());
@@ -523,6 +566,9 @@ fn run_program(options: RunOptions, max_depth: usize) -> Result<Option<String>, 
         );
     }
     let outcome = engine.run(&options.source)?;
+    if let Some(exit) = outcome.exit {
+        std::process::exit(exit.0);
+    }
     if options.implicit_print {
         if let Some(value) = outcome.last_value {
             if !matches!(value, Value::None) {
@@ -547,6 +593,9 @@ fn finish(result: Result<Option<String>, Diagnostic>, source: &str, json: bool) 
 fn diagnose(diagnostic: Diagnostic, source: &str, json: bool) -> i32 {
     if diagnostic.code == "E_BROKEN_PIPE" {
         return 0;
+    }
+    if let Some(code) = diagnostic.exit_signal() {
+        return code;
     }
     if json {
         eprintln!("{}", diagnostic.render_json(source));
