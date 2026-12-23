@@ -83,7 +83,9 @@ matérialiser. Propriété des flux : `first(s)` tire un élément et laisse
 `s` ouvert, le second `first(s)` rend le suivant ; `take/any/all` laissent
 le reste ; fermeture à épuisement, erreur ou dernière référence abandonnée
 — un flux temporaire se ferme après arrêt anticipé, un flux conservé reste
-ouvert. Mutation pendant itération `E_MUTATION`, réaffectation sans effet
+ouvert. Les chaînes dérivées `map`/`filter`/`take`/`drop` suivent la même
+règle : une erreur ferme le flux dérivé et libère sa chaîne source, la source
+restant ouverte tant qu'une autre référence la maintient en vie. Mutation pendant itération `E_MUTATION`, réaffectation sans effet
 sur l'itération en cours. Dictionnaires en ordre d'insertion, clés
 none/bool/int/float/str, `1`=`1.0`, NaN refusé.
 
@@ -118,7 +120,10 @@ restreint que des classes de capacités. L'arithmétique directe sur un flux
 
 Syntaxe et programmation jamais récupérables ; opérationnelles et `none`
 récupérables par `??` paresseux, diagnostic par `last_error()`. Pas de
-try/catch en v1. Diagnostics à code stable, position, suggestion.
+try/catch en v1. Diagnostics à code stable, position, suggestion. Erreurs
+différées de flux localisées sur l'expression qui a créé le flux si elle
+existe (`lines(path)`), sinon sur l'appel qui consomme (`count(stdin)`) ;
+`E_STREAM_CLOSED` suit la même règle.
 
 ## 10. Bibliothèque standard v1
 

@@ -995,3 +995,134 @@ fn json_diagnostic_columns_count_unicode_code_points() {
     assert!(json_valid(err.trim()), "{err}");
     assert!(err.contains("\"column\":9"), "{err}");
 }
+
+fn run_with_stdin_bytes(args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zyq");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(input)
+        .expect("write stdin");
+    child.wait_with_output().expect("wait zyq")
+}
+
+#[test]
+fn bug05_derived_stream_error_closes_the_stream() {
+    let output = run_with_stdin(&["-e", "s=stdin|num; >first(s) ?? 0; >first(s)"], "x\n42\n");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("E_STREAM_CLOSED"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn bug05_derived_aliases_close_but_the_source_can_stay_open() {
+    // Aliases of the derived stream share its closed state.
+    let output = run_with_stdin(
+        &["-e", "s=stdin|num; t=s; >first(s) ?? 0; >first(t)"],
+        "x\n42\n",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_STREAM_CLOSED"));
+
+    // A separately referenced source keeps working.
+    let output = run_with_stdin(
+        &["-e", "base=stdin; s=base|num; >first(s) ?? 0; >first(base)"],
+        "x\n42\n",
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n42\n");
+}
+
+#[test]
+fn bug05_take_and_drop_chains_close_on_error() {
+    for program in [
+        "s=take(5,stdin|num); >first(s) ?? 0; >first(s)",
+        "s=drop(0,stdin|num); >first(s) ?? 0; >first(s)",
+        "s=stdin|num|(_*2); >first(s) ?? 0; >first(s)",
+    ] {
+        let output = run_with_stdin(&["-e", program], "x\n42\n");
+        assert_eq!(output.status.code(), Some(1), "{program}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n", "{program}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("E_STREAM_CLOSED"),
+            "{program}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn bug05_descriptors_close_for_thousands_of_errored_derived_streams() {
+    let dir = TempDir::new("derived-fds");
+    let path = dir.join("data.txt");
+    std::fs::write(&path, "x\n42\n").unwrap();
+    let program = format!(
+        r#"p="{}"; i:1..2000 {{ s=lines(p)|num; first(s) ?? 0 }}; >len(list_dir("/proc/self/fd"))"#,
+        path.display()
+    );
+    let output = zyq(&["-e", &program]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let count: i64 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .expect("fd count");
+    assert!(count < 20, "file descriptors leaked: {count}");
+}
+
+#[test]
+fn bug06_deferred_errors_are_localized_in_json() {
+    let output = run_with_stdin_bytes(&["--json", "-e", "x=1; >count(stdin)"], b"ok\n\xff");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("\"start\":6"), "{err}");
+    assert!(err.contains("\"end\":18"), "{err}");
+    assert!(err.contains("\"line\":1"), "{err}");
+    assert!(err.contains("\"column\":7"), "{err}");
+
+    let output = run_with_stdin(
+        &["--json", "-e", "s=stdin|num; >first(s) ?? 0; >first(s)"],
+        "x\n42\n",
+    );
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("E_STREAM_CLOSED"), "{err}");
+    assert!(err.contains("\"start\":2"), "{err}");
+    assert!(err.contains("\"column\":3"), "{err}");
+}
+
+#[test]
+fn bug07_usage_errors_respect_json() {
+    for args in [
+        vec!["--json", "-e"],
+        vec!["--json", "--bad"],
+        vec!["--json"],
+        vec!["--json", "--manifest"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+            .args(&args)
+            .output()
+            .expect("run zyq");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?} polluted stdout");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(json_valid(err.trim()), "{args:?}: {err}");
+        assert!(err.contains("E_USAGE"), "{args:?}: {err}");
+    }
+}

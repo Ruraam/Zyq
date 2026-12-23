@@ -872,7 +872,7 @@ impl Engine {
                         span,
                     ));
                 }
-                (def.func)(self, &args, span)
+                (def.func)(self, &args, span).map_err(|diagnostic| diagnostic.localize(span))
             }
             other => Err(runtime_error(
                 codes::TYPE,
@@ -1944,12 +1944,30 @@ impl Engine {
 
     fn stream_next(&mut self, core: &Rc<StreamCore>) -> Result<Option<Value>, Diagnostic> {
         if core.failed.get() {
-            return Err(runtime_error(
-                codes::STREAM_CLOSED,
-                "stream is closed after an error",
-                core.span,
-            ));
+            return Err(stream_closed_error(core.span));
         }
+        let result = self.stream_next_inner(core);
+        match &result {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                // Exhausted: release the source chain.
+                if let Ok(mut kind) = core.kind.try_borrow_mut() {
+                    *kind = StreamKind::Closed;
+                }
+            }
+            Err(_) => {
+                // Any error poisons the derived stream and releases its
+                // resources; later pulls are E_STREAM_CLOSED.
+                core.failed.set(true);
+                if let Ok(mut kind) = core.kind.try_borrow_mut() {
+                    *kind = StreamKind::Closed;
+                }
+            }
+        }
+        result
+    }
+
+    fn stream_next_inner(&mut self, core: &Rc<StreamCore>) -> Result<Option<Value>, Diagnostic> {
         match stream_plan(core) {
             PullPlan::Done => Ok(None),
             PullPlan::Host => self.stream_next_host(core),
@@ -2351,6 +2369,14 @@ fn stream_plan(core: &StreamCore) -> PullPlan {
         }
         StreamKind::Closed => PullPlan::Done,
     }
+}
+
+fn stream_closed_error(span: Span) -> Diagnostic {
+    runtime_error(
+        codes::STREAM_CLOSED,
+        "stream is closed after an error",
+        span,
+    )
 }
 
 fn guard_mutation(iterating: bool, span: Span) -> Result<(), Diagnostic> {
@@ -3170,5 +3196,87 @@ mod lot2_core_tests {
         assert!(json.contains("\"start\":2"), "{json}");
         assert!(json.contains("\"end\":4"), "{json}");
         assert!(diagnostic.render(source).contains("--> 1:2"));
+    }
+    #[test]
+    fn derived_stream_error_closes_the_chain_but_not_an_aliased_source() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(
+            fake(
+                vec![Ok("a".to_string()), Ok("b".to_string())],
+                &pulls,
+                &dropped,
+            ),
+            Span::default(),
+        );
+        let derived = engine.stream_map(stream.clone(), Value::Int(1), false, Span::default());
+        let mut iter = engine.iterate(&derived).unwrap();
+        let error = engine.next_item(&mut iter).unwrap_err();
+        assert_eq!(error.code, codes::TYPE);
+        let closed = engine.next_item(&mut iter).unwrap_err();
+        assert_eq!(closed.code, codes::STREAM_CLOSED);
+        // The source is still referenced by `stream` and keeps its position.
+        let mut source_iter = engine.iterate(&stream).unwrap();
+        let next = engine.next_item(&mut source_iter).unwrap().unwrap();
+        assert_eq!(engine.format_value(&next).unwrap(), "b");
+        assert!(!dropped.get());
+    }
+
+    #[test]
+    fn derived_stream_exhaustion_releases_the_source() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(fake(Vec::new(), &pulls, &dropped), Span::default());
+        let derived = engine.stream_map(stream, Value::Int(1), false, Span::default());
+        let mut iter = engine.iterate(&derived).unwrap();
+        assert!(engine.next_item(&mut iter).unwrap().is_none());
+        assert!(
+            dropped.get(),
+            "exhausted derived stream releases its source"
+        );
+    }
+
+    #[test]
+    fn derived_stream_error_releases_an_unaliased_source() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::IO)], &pulls, &dropped),
+            Span::default(),
+        );
+        let derived = engine.stream_map(stream, Value::Int(1), false, Span::default());
+        let mut iter = engine.iterate(&derived).unwrap();
+        assert!(engine.next_item(&mut iter).is_err());
+        assert!(dropped.get(), "errored derived stream releases its source");
+    }
+
+    fn consume_native(
+        engine: &mut Engine,
+        args: &[Value],
+        _span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let mut iter = engine.iterate(&args[0])?;
+        engine.next_item(&mut iter)?;
+        Ok(Value::None)
+    }
+
+    #[test]
+    fn deferred_host_error_uses_the_consuming_call_span() {
+        let mut engine = Engine::new();
+        engine.register_native("consume", 1, Some(1), consume_native);
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::IO)], &pulls, &dropped),
+            Span::default(),
+        );
+        engine.set_global("s", stream);
+        let error = engine.run(">consume(s)").unwrap_err();
+        assert_eq!(error.code, codes::IO);
+        assert_eq!(error.span.start, 1, "span of the consuming call");
+        assert!(error.span.end > error.span.start);
     }
 }

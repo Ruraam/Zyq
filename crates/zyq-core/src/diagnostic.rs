@@ -5,6 +5,7 @@ use crate::span::{SourceMap, Span};
 /// Stable diagnostic codes used by the interpreter.
 pub mod codes {
     pub const SYNTAX: &str = "E_SYNTAX";
+    pub const USAGE: &str = "E_USAGE";
     pub const LITERAL: &str = "E_LITERAL";
     pub const PLACEHOLDER: &str = "E_PLACEHOLDER";
     pub const TYPE: &str = "E_TYPE";

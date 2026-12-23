@@ -252,6 +252,9 @@ stream whose later consumption fails, while
 is a one-shot shared handle: `take(0,s)` pulls nothing and `first(s)` twice
 returns two successive elements. Resources close on exhaustion, on error
 (`E_STREAM_CLOSED` afterwards), or when the last reference is dropped.
+This holds for derived `map`/`filter`/`take`/`drop` chains too: an error
+closes the derived stream and releases its source chain, while the source
+stays open as long as another reference keeps it alive.
 `zyq -` reads the program from stdin, so the `stdin` stream is then
 unavailable (`E_CAPABILITY`). The host decides the path policy: the v1 CLI
 implements no path sandbox and OS permissions apply; a capability manifest
@@ -268,7 +271,10 @@ Diagnostics: stable code, span, message, suggestion; text and JSON.
 Span convention: 1-based line and column, column counted in Unicode code
 points, start/end UTF-8 byte offsets (end exclusive), end-of-file errors
 point at the position after the last character, nested-expression errors
-point at the innermost offending subexpression.
+point at the innermost offending subexpression. Deferred stream errors are
+located at the span of the expression that created the stream when it has
+one (for example `lines(path)`), otherwise at the span of the consuming
+call (for example `count(stdin)`); `E_STREAM_CLOSED` follows the same rule.
 
 ## 10. Standard library v1
 

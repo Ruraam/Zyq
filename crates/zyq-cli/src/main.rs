@@ -136,8 +136,7 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
             }
             "--manifest" => {
                 let Some(path) = argv.get(index + 1) else {
-                    eprintln!("zyq: --manifest requires a file");
-                    return Err(2);
+                    return Err(usage_error(json, "zyq: --manifest requires a file"));
                 };
                 manifest = Some(path.clone());
                 index += 2;
@@ -151,15 +150,12 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
     }
     let rest = &argv[index..];
     let Some(first) = rest.first() else {
-        eprintln!("{}", usage());
-        return Err(2);
+        return Err(usage_error(json, "zyq: missing program"));
     };
 
     let (source, args, implicit_print, program_from_stdin, script_path) = if first == "-e" {
         let Some(program) = rest.get(1) else {
-            eprintln!("zyq: -e requires a program");
-            eprintln!("{}", usage());
-            return Err(2);
+            return Err(usage_error(json, "zyq: -e requires a program"));
         };
         (program.clone(), rest[2..].to_vec(), true, false, None)
     } else if first == "-" {
@@ -175,9 +171,7 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
         }
         (source, rest[1..].to_vec(), false, true, None)
     } else if first.starts_with('-') {
-        eprintln!("zyq: unknown option `{first}`");
-        eprintln!("{}", usage());
-        return Err(2);
+        return Err(usage_error(json, &format!("zyq: unknown option `{first}`")));
     } else {
         let path = first.clone();
         match std::fs::read_to_string(&path) {
@@ -202,6 +196,19 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
         program_from_stdin,
         script_path,
     })
+}
+
+fn usage_error(json: bool, message: &str) -> i32 {
+    if json {
+        eprintln!(
+            "{}",
+            Diagnostic::syntax(codes::USAGE, message, Span::default()).render_json("")
+        );
+    } else {
+        eprintln!("{message}");
+        eprintln!("{}", usage());
+    }
+    2
 }
 
 fn granted_capabilities(cli: &Cli) -> Result<HashSet<Capability>, Diagnostic> {
