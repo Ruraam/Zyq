@@ -116,7 +116,7 @@ Canonical forms, each with exactly one derivation:
 | `1..10\|f` | `(1..10)\|f` |
 | `1..10..2\|f` | `(1..10..2)\|f` |
 | `1+1..10+1` | `2..11` (bounds are arithmetic) |
-| `a+b\|f` | `(a+b)\|f` |
+| `a+b\|f` | `a+(b\|f)` |
 | `a\|f+1` | `(a\|f)+1` |
 | `a\|f*2+1` | `((a\|f)*2)+1` |
 | `a\|f/2-1` | `((a\|f)/2)-1` |
@@ -124,7 +124,7 @@ Canonical forms, each with exactly one derivation:
 | `a\|f+2*3` | `(a\|f)+(2*3)` |
 | `a\|f*2+3\|g` | `((a\|f)*2)+(3\|g)` |
 | `1+1..10+1\|f` | `(2..11)\|f` |
-| `a*b\|f` | `(a*b)\|f` |
+| `a*b\|f` | `a*(b\|f)` |
 | `a\|f*b` | `(a\|f)*b` |
 | `a\|f\|g` | `(a\|f)\|g` |
 | `+/(2..100..2)^2` | `+/((2..100..2)^2)` = 171700 |
@@ -203,7 +203,8 @@ float). `^`: int^non-negative-int checked int, negative exponent float,
 `0^0=1`, `0^-1` error. `i64::MIN/-1=9223372036854775808.0`,
 `i64::MIN//-1` overflow, `i64::MIN%-1=0`. Literal magnitude `2^63` only
 under immediate unary minus. `int(float)` truncates, NaN/inf/out-of-range
-`E_CONVERT`. NaN/inf only from float ops; `-0.0` preserved, equals `0.0`,
+`E_CONVERT`. NaN/inf only from float ops (`inf` is never a literal:
+non-finite float literals are `E_LITERAL`); `-0.0` preserved, equals `0.0`,
 prints `"-0.0"`. Bit-exactness guaranteed for integer arithmetic and float
 `+ - * /`, not transcendentals. Reductions left-to-right; `+/` empty 0,
 `*/` empty 1, `fold(f,x)` empty `E_EMPTY`. Ranges inclusive, lazy, bounds
@@ -232,6 +233,16 @@ ongoing iteration. Dicts preserve insertion order; keys are
 none/bool/int/float/str, `1`=`1.0` same key, `-0.0`=`0.0`, NaN `E_KEY_TYPE`.
 Stream memory O(1) in items, O(longest item).
 
+Indexing: `a[i]` is 0-based. For `list`, `range` and `str`, a negative `i`
+counts from the end (`-1` is the last element) and any index outside the
+collection is `E_INDEX`; list and range indexing stay O(1), including at
+i64 extremes. A lazy `seq` has unknown length: a negative index on a seq is
+`E_INDEX` (materialize with `list(s)` first), while a non-negative index
+pulls at most `i+1` elements. Slices (`a[r]` with a range) require
+non-negative bounds in v1 (`E_RANGE` otherwise); out-of-range positive
+bounds are clamped to the valid index interval. Further slice semantics
+are specified before being extended.
+
 ## 9. Errors and `??`
 
 Categories: syntax and programming (type, arity, undefined, overflow,
@@ -246,11 +257,7 @@ point at the innermost offending subexpression.
 
 ## 10. Standard library v1
 
-Pure: `len count count_true first last take drop sort reverse unique min max
-sum product fold map filter any all group_by keys values items get copy
-list append concat eq type str int float num upper lower split join trim
-contains starts_with ends_with replace abs floor ceil round sqrt is_nan
-is_inf last_error`. Semantics: `count` counts elements, `count_true` counts
+Semantics: `count` counts elements, `count_true` counts
 true in a mask; `append(list,x)` mutates and returns the list; `concat`
 pure; `+` is never concatenation; `split` is plain split, not CSV;
 `len(str)` code points O(1) via cached length; See the normative table below; this specification is self-contained. Capability-gated:

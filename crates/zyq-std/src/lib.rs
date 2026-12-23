@@ -1,0 +1,915 @@
+//! ZYQ standard library, implemented as native functions over `zyq-core`.
+
+use std::cmp::Ordering;
+use std::collections::HashSet;
+
+use zyq_core::ast::{format_float, BinOp};
+use zyq_core::codes;
+use zyq_core::interp::{type_error, Engine};
+use zyq_core::value::{SeqKind, Value};
+use zyq_core::{Diagnostic, Span};
+
+/// Installs every standard function on an engine instance.
+pub fn install(engine: &mut Engine) {
+    engine.register_native("len", 1, Some(1), len);
+    engine.register_native("count", 1, Some(1), count);
+    engine.register_native("count_true", 1, Some(1), count_true);
+    engine.register_native("first", 1, Some(1), first);
+    engine.register_native("last", 1, Some(1), last);
+    engine.register_native("take", 2, Some(2), take);
+    engine.register_native("drop", 2, Some(2), drop);
+    engine.register_native("sort", 1, Some(1), sort);
+    engine.register_native("reverse", 1, Some(1), reverse);
+    engine.register_native("unique", 1, Some(1), unique);
+    engine.register_native("min", 1, Some(1), min);
+    engine.register_native("max", 1, Some(1), max);
+    engine.register_native("sum", 1, Some(1), sum);
+    engine.register_native("product", 1, Some(1), product);
+    engine.register_native("fold", 2, Some(3), fold);
+    engine.register_native("map", 2, Some(2), map);
+    engine.register_native("filter", 2, Some(2), filter);
+    engine.register_native("any", 2, Some(2), any);
+    engine.register_native("all", 2, Some(2), all);
+    engine.register_native("group_by", 2, Some(2), group_by);
+    engine.register_native("keys", 1, Some(1), keys);
+    engine.register_native("values", 1, Some(1), values);
+    engine.register_native("items", 1, Some(1), items);
+    engine.register_native("get", 2, Some(3), get);
+    engine.register_native("copy", 1, Some(1), copy);
+    engine.register_native("list", 1, Some(1), list);
+    engine.register_native("append", 2, Some(2), append);
+    engine.register_native("concat", 2, Some(2), concat);
+    engine.register_native("eq", 2, Some(2), eq);
+    engine.register_native("type", 1, Some(1), type_of);
+    engine.register_native("str", 1, Some(1), str_of);
+    engine.register_native("int", 1, Some(1), int_of);
+    engine.register_native("float", 1, Some(1), float_of);
+    engine.register_native("num", 1, Some(1), num_of);
+    engine.register_native("upper", 1, Some(1), upper);
+    engine.register_native("lower", 1, Some(1), lower);
+    engine.register_native("split", 2, Some(2), split);
+    engine.register_native("join", 2, Some(2), join);
+    engine.register_native("trim", 1, Some(1), trim);
+    engine.register_native("contains", 2, Some(2), contains);
+    engine.register_native("starts_with", 2, Some(2), starts_with);
+    engine.register_native("ends_with", 2, Some(2), ends_with);
+    engine.register_native("replace", 3, Some(3), replace);
+    engine.register_native("abs", 1, Some(1), abs);
+    engine.register_native("floor", 1, Some(1), floor);
+    engine.register_native("ceil", 1, Some(1), ceil);
+    engine.register_native("round", 1, Some(1), round);
+    engine.register_native("sqrt", 1, Some(1), sqrt);
+    engine.register_native("is_nan", 1, Some(1), is_nan);
+    engine.register_native("is_inf", 1, Some(1), is_inf);
+    engine.register_native("last_error", 0, Some(0), last_error);
+    engine.register_native("args", 0, Some(0), args);
+
+    // Capability-gated functions belong to lot 2; they exist as denied
+    // capabilities so that the boundary is explicit, never simulated.
+    for name in ["env", "lines", "read", "write", "list_dir", "run"] {
+        engine.register_native(name, 0, None, capability_denied);
+    }
+}
+
+fn err(code: &'static str, message: impl Into<String>, span: Span) -> Diagnostic {
+    Diagnostic::runtime(code, message, span)
+}
+
+fn bool_arg(value: &Value, span: Span) -> Result<bool, Diagnostic> {
+    match value {
+        Value::Bool(b) => Ok(*b),
+        other => Err(type_error(span, "a bool", other.type_name())),
+    }
+}
+
+fn int_arg(value: &Value, span: Span) -> Result<i64, Diagnostic> {
+    match value {
+        Value::Int(i) => Ok(*i),
+        other => Err(type_error(span, "an int", other.type_name())),
+    }
+}
+
+fn collect(engine: &mut Engine, value: &Value) -> Result<Vec<Value>, Diagnostic> {
+    let mut iter = engine.iterate(value)?;
+    let mut items = Vec::new();
+    while let Some(item) = engine.next_item(&mut iter)? {
+        items.push(item);
+    }
+    Ok(items)
+}
+
+/// Converts a non-negative count to `usize` without silent truncation on
+/// 32-bit targets: an out-of-range count simply means "all/never".
+fn count_to_usize(n: i64) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+fn empty_error(span: Span) -> Diagnostic {
+    err(codes::EMPTY, "operation on an empty collection", span)
+}
+
+fn overflow(span: Span) -> Diagnostic {
+    err(codes::OVERFLOW, "integer overflow", span)
+}
+
+// ---------------------------------------------------------------------------
+// Core collection functions
+// ---------------------------------------------------------------------------
+
+fn len(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let length = match &args[0] {
+        Value::List(obj) => obj.items.borrow().len() as i64,
+        Value::Dict(obj) => obj.entries.borrow().len() as i64,
+        Value::Str(text) => text.chars as i64,
+        Value::Range(range) => range.len_i64().ok_or_else(|| overflow(span))?,
+        other => {
+            return Err(type_error(
+                span,
+                "a list, dict, string or range",
+                other.type_name(),
+            ));
+        }
+    };
+    Ok(Value::Int(length))
+}
+
+fn count(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut iter = engine.iterate(&args[0])?;
+    let mut n: i64 = 0;
+    while engine.next_item(&mut iter)?.is_some() {
+        n = n.checked_add(1).ok_or_else(|| overflow(span))?;
+    }
+    Ok(Value::Int(n))
+}
+
+fn count_true(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut iter = engine.iterate(&args[0])?;
+    let mut n: i64 = 0;
+    while let Some(item) = engine.next_item(&mut iter)? {
+        if bool_arg(&item, span)? {
+            n = n.checked_add(1).ok_or_else(|| overflow(span))?;
+        }
+    }
+    Ok(Value::Int(n))
+}
+
+fn first(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Range(range) => range
+            .get(0)
+            .map(Value::Int)
+            .ok_or_else(|| empty_error(span)),
+        Value::List(obj) => obj
+            .items
+            .borrow()
+            .first()
+            .cloned()
+            .ok_or_else(|| empty_error(span)),
+        Value::Str(text) => text
+            .text
+            .chars()
+            .next()
+            .map(|c| Value::str(c.to_string()))
+            .ok_or_else(|| empty_error(span)),
+        other => {
+            let mut iter = engine.iterate(other)?;
+            engine
+                .next_item(&mut iter)?
+                .ok_or_else(|| empty_error(span))
+        }
+    }
+}
+
+fn last(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Range(range) => range
+            .last()
+            .map(Value::Int)
+            .ok_or_else(|| empty_error(span)),
+        Value::List(obj) => obj
+            .items
+            .borrow()
+            .last()
+            .cloned()
+            .ok_or_else(|| empty_error(span)),
+        Value::Str(text) => text
+            .text
+            .chars()
+            .next_back()
+            .map(|c| Value::str(c.to_string()))
+            .ok_or_else(|| empty_error(span)),
+        other => {
+            let items = collect(engine, other)?;
+            items.into_iter().last().ok_or_else(|| empty_error(span))
+        }
+    }
+}
+
+fn take(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let n = int_arg(&args[0], span)?;
+    if n < 0 {
+        return Err(err(codes::RANGE, "take count cannot be negative", span));
+    }
+    match &args[1] {
+        Value::List(obj) => {
+            let mut items = obj.items.borrow().clone();
+            items.truncate(count_to_usize(n));
+            Ok(engine.make_list(items))
+        }
+        Value::Str(text) => Ok(Value::str(
+            text.text
+                .chars()
+                .take(count_to_usize(n))
+                .collect::<String>(),
+        )),
+        source @ (Value::Range(_) | Value::Seq(_)) => Ok(engine.make_seq(
+            SeqKind::Take {
+                source: source.clone(),
+                count: n,
+            },
+            span,
+        )),
+        other => Err(type_error(span, "an iterable value", other.type_name())),
+    }
+}
+
+fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let n = int_arg(&args[0], span)?;
+    if n < 0 {
+        return Err(err(codes::RANGE, "drop count cannot be negative", span));
+    }
+    match &args[1] {
+        Value::List(obj) => {
+            let items = obj.items.borrow().clone();
+            let skip = count_to_usize(n).min(items.len());
+            Ok(engine.make_list(items[skip..].to_vec()))
+        }
+        Value::Str(text) => Ok(Value::str(
+            text.text
+                .chars()
+                .skip(count_to_usize(n))
+                .collect::<String>(),
+        )),
+        source @ (Value::Range(_) | Value::Seq(_)) => Ok(engine.make_seq(
+            SeqKind::Drop {
+                source: source.clone(),
+                count: n,
+            },
+            span,
+        )),
+        other => Err(type_error(span, "an iterable value", other.type_name())),
+    }
+}
+
+fn sort(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut values = collect(engine, &args[0])?;
+    let mut failure = None;
+    values.sort_by(|a, b| match engine.compare_order(a, b, span) {
+        Ok(ordering) => ordering,
+        Err(diagnostic) => {
+            failure = Some(diagnostic);
+            Ordering::Equal
+        }
+    });
+    if let Some(diagnostic) = failure {
+        return Err(diagnostic);
+    }
+    Ok(engine.make_list(values))
+}
+
+fn reverse(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::List(obj) => {
+            let mut items = obj.items.borrow().clone();
+            items.reverse();
+            Ok(engine.make_list(items))
+        }
+        Value::Range(range) => Ok(Value::Range(range.reversed())),
+        Value::Str(text) => Ok(Value::str(text.text.chars().rev().collect::<String>())),
+        other => Err(type_error(
+            span,
+            "a list, range or string",
+            other.type_name(),
+        )),
+    }
+}
+
+#[derive(Hash, PartialEq, Eq)]
+enum UniqueKey {
+    None,
+    Bool(bool),
+    Number(String),
+    Str(String),
+}
+
+fn unique_key(value: &Value, span: Span) -> Result<UniqueKey, Diagnostic> {
+    match value {
+        Value::None => Ok(UniqueKey::None),
+        Value::Bool(b) => Ok(UniqueKey::Bool(*b)),
+        Value::Int(i) => Ok(UniqueKey::Number(i.to_string())),
+        Value::Float(f) => {
+            if f.is_nan() {
+                return Err(err(
+                    codes::KEY_TYPE,
+                    "NaN cannot be used as a unique key",
+                    span,
+                ));
+            }
+            if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f < 9_223_372_036_854_775_808.0 {
+                Ok(UniqueKey::Number((*f as i64).to_string()))
+            } else {
+                Ok(UniqueKey::Number(format_float(*f)))
+            }
+        }
+        Value::Str(s) => Ok(UniqueKey::Str(s.text.clone())),
+        other => Err(type_error(span, "a hashable value", other.type_name())),
+    }
+}
+
+fn unique(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let items = collect(engine, &args[0])?;
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let key = unique_key(&item, span)?;
+        if seen.insert(key) {
+            out.push(item);
+        }
+    }
+    Ok(engine.make_list(out))
+}
+
+fn min(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut iter = engine.iterate(&args[0])?;
+    let mut best = engine
+        .next_item(&mut iter)?
+        .ok_or_else(|| empty_error(span))?;
+    while let Some(item) = engine.next_item(&mut iter)? {
+        if engine.compare_order(&item, &best, span)? == Ordering::Less {
+            best = item;
+        }
+    }
+    Ok(best)
+}
+
+fn max(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut iter = engine.iterate(&args[0])?;
+    let mut best = engine
+        .next_item(&mut iter)?
+        .ok_or_else(|| empty_error(span))?;
+    while let Some(item) = engine.next_item(&mut iter)? {
+        if engine.compare_order(&item, &best, span)? == Ordering::Greater {
+            best = item;
+        }
+    }
+    Ok(best)
+}
+
+fn sum(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut iter = engine.iterate(&args[0])?;
+    let mut acc = Value::Int(0);
+    while let Some(item) = engine.next_item(&mut iter)? {
+        acc = engine.apply_binop(BinOp::Add, acc, item, span)?;
+    }
+    Ok(acc)
+}
+
+fn product(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut iter = engine.iterate(&args[0])?;
+    let mut acc = Value::Int(1);
+    while let Some(item) = engine.next_item(&mut iter)? {
+        acc = engine.apply_binop(BinOp::Mul, acc, item, span)?;
+    }
+    Ok(acc)
+}
+
+fn fold(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let func = &args[0];
+    let mut iter = engine.iterate(&args[1])?;
+    let mut acc = match args.get(2) {
+        Some(init) => init.clone(),
+        None => engine
+            .next_item(&mut iter)?
+            .ok_or_else(|| empty_error(span))?,
+    };
+    while let Some(item) = engine.next_item(&mut iter)? {
+        acc = engine.call_value(func, vec![acc, item], span)?;
+    }
+    Ok(acc)
+}
+
+fn map(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let func = &args[0];
+    match &args[1] {
+        Value::List(obj) => {
+            let items = obj.items.borrow().clone();
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(engine.call_value(func, vec![item], span)?);
+            }
+            Ok(engine.make_list(out))
+        }
+        source if source.is_iterable() => Ok(engine.make_seq(
+            SeqKind::Map {
+                source: source.clone(),
+                func: func.clone(),
+            },
+            span,
+        )),
+        other => Err(type_error(span, "an iterable value", other.type_name())),
+    }
+}
+
+fn filter(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let func = &args[0];
+    match &args[1] {
+        Value::List(obj) => {
+            let items = obj.items.borrow().clone();
+            let mut out = Vec::new();
+            for item in items {
+                let keep = engine.call_value(func, vec![item.clone()], span)?;
+                if bool_arg(&keep, span)? {
+                    out.push(item);
+                }
+            }
+            Ok(engine.make_list(out))
+        }
+        source if source.is_iterable() => Ok(engine.make_seq(
+            SeqKind::Filter {
+                source: source.clone(),
+                func: func.clone(),
+            },
+            span,
+        )),
+        other => Err(type_error(span, "an iterable value", other.type_name())),
+    }
+}
+
+fn any(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut iter = engine.iterate(&args[0])?;
+    let predicate = &args[1];
+    while let Some(item) = engine.next_item(&mut iter)? {
+        let result = engine.call_value(predicate, vec![item], span)?;
+        if bool_arg(&result, span)? {
+            return Ok(Value::Bool(true));
+        }
+    }
+    Ok(Value::Bool(false))
+}
+
+fn all(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut iter = engine.iterate(&args[0])?;
+    let predicate = &args[1];
+    while let Some(item) = engine.next_item(&mut iter)? {
+        let result = engine.call_value(predicate, vec![item], span)?;
+        if !bool_arg(&result, span)? {
+            return Ok(Value::Bool(false));
+        }
+    }
+    Ok(Value::Bool(true))
+}
+
+fn group_by(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut iter = engine.iterate(&args[0])?;
+    let func = &args[1];
+    let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
+    while let Some(item) = engine.next_item(&mut iter)? {
+        let key = engine.call_value(func, vec![item.clone()], span)?;
+        let mut found = false;
+        for (existing, bucket) in groups.iter_mut() {
+            if engine.values_equal(&key, existing, span)? {
+                bucket.push(item.clone());
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            groups.push((key, vec![item]));
+        }
+    }
+    let mut entries = Vec::with_capacity(groups.len());
+    for (key, bucket) in groups {
+        entries.push((key, engine.make_list(bucket)));
+    }
+    engine.make_dict_at(entries, span)
+}
+
+fn keys(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Dict(obj) => Ok(engine.make_list(
+            obj.entries
+                .borrow()
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect(),
+        )),
+        other => Err(type_error(span, "a dict", other.type_name())),
+    }
+}
+
+fn values(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Dict(obj) => Ok(engine.make_list(
+            obj.entries
+                .borrow()
+                .iter()
+                .map(|(_, value)| value.clone())
+                .collect(),
+        )),
+        other => Err(type_error(span, "a dict", other.type_name())),
+    }
+}
+
+fn items(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Dict(obj) => {
+            let entries = obj.entries.borrow().clone();
+            let mut out = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                out.push(engine.make_list(vec![key, value]));
+            }
+            Ok(engine.make_list(out))
+        }
+        other => Err(type_error(span, "a dict", other.type_name())),
+    }
+}
+
+fn get(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let default = args.get(2).cloned().unwrap_or(Value::None);
+    match &args[0] {
+        Value::Dict(obj) => match engine.dict_lookup(obj, &args[1], span)? {
+            Some(value) => Ok(value),
+            None => Ok(default),
+        },
+        other => Err(type_error(span, "a dict", other.type_name())),
+    }
+}
+
+fn eq(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.elementwise_eq(args[0].clone(), args[1].clone(), span)
+}
+
+fn copy(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let root = args[0].ptr_id();
+    match &args[0] {
+        Value::List(obj) => {
+            let new = engine.make_list(Vec::new());
+            let items = obj.items.borrow().clone();
+            let copied: Vec<Value> = items
+                .into_iter()
+                .map(|item| {
+                    if item.ptr_id() == root && matches!(item, Value::List(_)) {
+                        new.clone()
+                    } else {
+                        item
+                    }
+                })
+                .collect();
+            if let Value::List(new_obj) = &new {
+                *new_obj.items.borrow_mut() = copied;
+            }
+            Ok(new)
+        }
+        Value::Dict(obj) => {
+            let new = engine.make_dict(Vec::new())?;
+            let entries = obj.entries.borrow().clone();
+            let mut copied = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                let key = if key.ptr_id() == root && matches!(key, Value::Dict(_)) {
+                    new.clone()
+                } else {
+                    key
+                };
+                let value = if value.ptr_id() == root && matches!(value, Value::Dict(_)) {
+                    new.clone()
+                } else {
+                    value
+                };
+                copied.push((key, value));
+            }
+            if let Value::Dict(new_obj) = &new {
+                *new_obj.entries.borrow_mut() = copied;
+            }
+            Ok(new)
+        }
+        other => Err(type_error(span, "a collection", other.type_name())),
+    }
+}
+
+fn list(engine: &mut Engine, args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
+    let items = collect(engine, &args[0])?;
+    Ok(engine.make_list(items))
+}
+
+fn append(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.list_append(&args[0], args[1].clone(), span)
+}
+
+fn concat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match (&args[0], &args[1]) {
+        (Value::List(a), Value::List(b)) => {
+            let mut items = a.items.borrow().clone();
+            items.extend(b.items.borrow().iter().cloned());
+            Ok(engine.make_list(items))
+        }
+        (Value::Str(a), Value::Str(b)) => Ok(Value::str(format!("{}{}", a.text, b.text))),
+        (a, b) => Err(type_error(
+            span,
+            "two lists or two strings",
+            &format!("{} and {}", a.type_name(), b.type_name()),
+        )),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Conversions and strings
+// ---------------------------------------------------------------------------
+
+fn type_of(_engine: &mut Engine, args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
+    Ok(Value::str(args[0].type_name()))
+}
+
+fn str_of(engine: &mut Engine, args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
+    Ok(Value::str(engine.format_value(&args[0])?))
+}
+
+fn truncate_float(value: f64, span: Span) -> Result<i64, Diagnostic> {
+    if !value.is_finite() || value < i64::MIN as f64 || value >= 9_223_372_036_854_775_808.0 {
+        return Err(err(
+            codes::CONVERT,
+            "float cannot be converted to int",
+            span,
+        ));
+    }
+    Ok(value as i64)
+}
+
+fn int_of(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(i) => Ok(Value::Int(*i)),
+        Value::Float(f) => Ok(Value::Int(truncate_float(*f, span)?)),
+        Value::Str(text) => {
+            let trimmed = text.text.trim();
+            if let Ok(i) = trimmed.parse::<i64>() {
+                Ok(Value::Int(i))
+            } else if let Ok(f) = trimmed.parse::<f64>() {
+                Ok(Value::Int(truncate_float(f, span)?))
+            } else {
+                Err(err(
+                    codes::CONVERT,
+                    format!("cannot convert `{}` to int", text.text),
+                    span,
+                ))
+            }
+        }
+        other => Err(type_error(
+            span,
+            "an int, float or string",
+            other.type_name(),
+        )),
+    }
+}
+
+fn float_of(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(i) => Ok(Value::Float(*i as f64)),
+        Value::Float(f) => Ok(Value::Float(*f)),
+        Value::Str(text) => {
+            let parsed = text.text.trim().parse::<f64>().map_err(|_| {
+                err(
+                    codes::CONVERT,
+                    format!("cannot convert `{}` to float", text.text),
+                    span,
+                )
+            })?;
+            if !parsed.is_finite() {
+                return Err(err(
+                    codes::CONVERT,
+                    format!("`{}` is not a finite float", text.text),
+                    span,
+                ));
+            }
+            Ok(Value::Float(parsed))
+        }
+        other => Err(type_error(
+            span,
+            "an int, float or string",
+            other.type_name(),
+        )),
+    }
+}
+
+fn num_of(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(_) | Value::Float(_) => Ok(args[0].clone()),
+        Value::Str(text) => {
+            let trimmed = text.text.trim();
+            if let Ok(i) = trimmed.parse::<i64>() {
+                Ok(Value::Int(i))
+            } else if let Ok(f) = trimmed.parse::<f64>() {
+                if !f.is_finite() {
+                    return Err(err(
+                        codes::CONVERT,
+                        format!("`{}` is not a finite number", text.text),
+                        span,
+                    ));
+                }
+                Ok(Value::Float(f))
+            } else {
+                Err(err(
+                    codes::CONVERT,
+                    format!("cannot convert `{}` to a number", text.text),
+                    span,
+                ))
+            }
+        }
+        other => Err(type_error(span, "a number or string", other.type_name())),
+    }
+}
+
+fn string_arg(value: &Value, span: Span) -> Result<&str, Diagnostic> {
+    match value {
+        Value::Str(text) => Ok(&text.text),
+        other => Err(type_error(span, "a string", other.type_name())),
+    }
+}
+
+fn upper(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    Ok(Value::str(string_arg(&args[0], span)?.to_uppercase()))
+}
+
+fn lower(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    Ok(Value::str(string_arg(&args[0], span)?.to_lowercase()))
+}
+
+fn trim(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    Ok(Value::str(string_arg(&args[0], span)?.trim()))
+}
+
+fn split(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let separator = string_arg(&args[1], span)?;
+    if separator.is_empty() {
+        return Err(err(codes::RANGE, "split separator cannot be empty", span));
+    }
+    let parts: Vec<Value> = text.split(separator).map(Value::str).collect();
+    Ok(engine.make_list(parts))
+}
+
+fn join(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let separator = string_arg(&args[1], span)?;
+    let items = collect(engine, &args[0])?;
+    let mut parts = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Value::Str(text) => parts.push(text.text.clone()),
+            other => return Err(type_error(span, "a list of strings", other.type_name())),
+        }
+    }
+    Ok(Value::str(parts.join(separator)))
+}
+
+fn contains(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Str(text) => {
+            let needle = string_arg(&args[1], span)?;
+            Ok(Value::Bool(text.text.contains(needle)))
+        }
+        Value::List(obj) => {
+            let items = obj.items.borrow().clone();
+            for item in items {
+                if engine.values_equal(&args[1], &item, span)? {
+                    return Ok(Value::Bool(true));
+                }
+            }
+            Ok(Value::Bool(false))
+        }
+        other => Err(type_error(span, "a string or list", other.type_name())),
+    }
+}
+
+fn starts_with(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    Ok(Value::Bool(
+        string_arg(&args[0], span)?.starts_with(string_arg(&args[1], span)?),
+    ))
+}
+
+fn ends_with(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    Ok(Value::Bool(
+        string_arg(&args[0], span)?.ends_with(string_arg(&args[1], span)?),
+    ))
+}
+
+fn replace(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let from = string_arg(&args[1], span)?;
+    let to = string_arg(&args[2], span)?;
+    if from.is_empty() {
+        return Err(err(codes::RANGE, "replace pattern cannot be empty", span));
+    }
+    Ok(Value::str(text.replace(from, to)))
+}
+
+// ---------------------------------------------------------------------------
+// Math
+// ---------------------------------------------------------------------------
+
+fn abs(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(i) => i
+            .checked_abs()
+            .map(Value::Int)
+            .ok_or_else(|| overflow(span)),
+        Value::Float(f) => Ok(Value::Float(f.abs())),
+        other => Err(type_error(span, "a number", other.type_name())),
+    }
+}
+
+fn floor(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(i) => Ok(Value::Int(*i)),
+        Value::Float(f) => Ok(Value::Float(f.floor())),
+        other => Err(type_error(span, "a number", other.type_name())),
+    }
+}
+
+fn ceil(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(i) => Ok(Value::Int(*i)),
+        Value::Float(f) => Ok(Value::Float(f.ceil())),
+        other => Err(type_error(span, "a number", other.type_name())),
+    }
+}
+
+fn round(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(i) => Ok(Value::Int(*i)),
+        Value::Float(f) => Ok(Value::Float(f.round())),
+        other => Err(type_error(span, "a number", other.type_name())),
+    }
+}
+
+fn sqrt(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(i) => {
+            if *i < 0 {
+                Err(err(codes::DOMAIN, "sqrt of a negative number", span))
+            } else {
+                Ok(Value::Float((*i as f64).sqrt()))
+            }
+        }
+        Value::Float(f) => {
+            if *f < 0.0 {
+                Err(err(codes::DOMAIN, "sqrt of a negative number", span))
+            } else {
+                Ok(Value::Float(f.sqrt()))
+            }
+        }
+        other => Err(type_error(span, "a number", other.type_name())),
+    }
+}
+
+fn is_nan(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(_) => Ok(Value::Bool(false)),
+        Value::Float(f) => Ok(Value::Bool(f.is_nan())),
+        other => Err(type_error(span, "a number", other.type_name())),
+    }
+}
+
+fn is_inf(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(_) => Ok(Value::Bool(false)),
+        Value::Float(f) => Ok(Value::Bool(f.is_infinite())),
+        other => Err(type_error(span, "a number", other.type_name())),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Engine state
+// ---------------------------------------------------------------------------
+
+fn last_error(engine: &mut Engine, _args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
+    Ok(engine.last_error_value())
+}
+
+fn args(engine: &mut Engine, _args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
+    let items: Vec<Value> = engine
+        .args()
+        .iter()
+        .map(|a| Value::str(a.clone()))
+        .collect();
+    Ok(engine.make_list(items))
+}
+
+fn capability_denied(
+    _engine: &mut Engine,
+    _args: &[Value],
+    span: Span,
+) -> Result<Value, Diagnostic> {
+    Err(err(
+        codes::CAPABILITY,
+        "capability not granted in this instance",
+        span,
+    ))
+}

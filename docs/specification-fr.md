@@ -33,7 +33,7 @@ expressions arithmétiques sans pipe ni plage, gloutonnes ; les étapes
 s'appliquent ensuite à la source entière ; `+ - * /` combinent des
 expressions pipe complètes. Formes canoniques uniques : `1..10|f` =
 `(1..10)|f`, `1..10..2|f` = `(1..10..2)|f`, `1+1..10+1` = `2..11`,
-`a+b|f` = `(a+b)|f`, `a|f+1` = `(a|f)+1`, `a*b|f` = `(a*b)|f`,
+`a+b|f` = `a+(b|f)`, `a|f+1` = `(a|f)+1`, `a*b|f` = `a*(b|f)`,
 `a|f*b` = `(a|f)*b`, `a|f|g` = `(a|f)|g`, `+/(2..100..2)^2` = 171700,
 `-2^2` = -4, `2^3^2` = 512, `a??b??c` associatif à droite paresseux,
 `i:1..10 >i` sans ambiguïté. Pipe sur scalaire = `E_TYPE`.
@@ -69,9 +69,10 @@ réentrance `E_REENTRANT`. Collections cycliques sans récursion infinie.
 ## 7. Numérique
 
 Dépassement et division par zéro en erreurs, `0^0=1`, cas `i64::MIN`
-spécifiés, reproductibilité bit à bit limitée à l'entier et aux quatre
-opérations flottantes, réductions gauche→droite, plages inclusives
-paresseuses sûres aux bornes, opérations O(1) sur plage.
+spécifiés, littéraux flottants non finis refusés (`E_LITERAL`, les infinis
+ne viennent que d'opérations), reproductibilité bit à bit limitée à
+l'entier et aux quatre opérations flottantes, réductions gauche→droite,
+plages inclusives paresseuses sûres aux bornes, opérations O(1) sur plage.
 
 ## 8. Collections, séquences, flux
 
@@ -86,6 +87,17 @@ ouvert. Mutation pendant itération `E_MUTATION`, réaffectation sans effet
 sur l'itération en cours. Dictionnaires en ordre d'insertion, clés
 none/bool/int/float/str, `1`=`1.0`, NaN refusé.
 
+Indexation : `a[i]` à base 0. Pour `list`, `range` et `str`, un `i` négatif
+compte depuis la fin (`-1` = dernier élément) et tout indice hors
+collection est `E_INDEX` ; l'indexation des listes et plages reste O(1),
+même aux extrêmes i64. Une `seq` paresseuse a une longueur inconnue : un
+indice négatif sur une seq est `E_INDEX` (matérialiser avec `list(s)`
+d'abord), un indice non négatif ne tire qu'au plus `i+1` éléments. Les
+tranches (`a[r]` avec une plage) exigent des bornes non négatives en v1
+(`E_RANGE` sinon) ; les bornes positives hors collection sont ramenées à
+l'intervalle d'indices valide. Toute sémantique de tranche supplémentaire
+est spécifiée avant extension.
+
 ## 9. Erreurs et `??`
 
 Syntaxe et programmation jamais récupérables ; opérationnelles et `none`
@@ -94,11 +106,7 @@ try/catch en v1. Diagnostics à code stable, position, suggestion.
 
 ## 10. Bibliothèque standard v1
 
-Pures : `len count count_true first last take drop sort reverse unique min
-max sum product fold map filter any all group_by keys values items get copy
-list append concat eq type str int float num upper lower split join trim
-contains starts_with ends_with replace abs floor ceil round sqrt is_nan
-is_inf last_error`. `append` mute, `concat` pur, `+` jamais concaténation,
+`append` mute, `concat` pur, `+` jamais concaténation,
 `split` pas du CSV, `len(str)` O(1). Capacités : `stdin`, `lines`, `read`,
 `write`, `list_dir`, `env`, `args`, `run` sans shell à sorties plafonnées,
 `exit` en `ExitSignal` embarqué sans tuer l'hôte.
@@ -126,7 +134,7 @@ après un pipe garde donc ses priorités ordinaires : `a|(_*2)*2+1` sur
 `[2,4,6]` donne `[9,17,25]`, jamais `(a|(_*2))*(2+1)`. Formes canoniques :
 `a|f*2+1` = `((a|f)*2)+1`, `a|f/2-1` = `((a|f)/2)-1`, `a|f-2-1` =
 `((a|f)-2)-1`, `a|f+2*3` = `(a|f)+(2*3)`, `a|f*2+3|g` =
-`((a|f)*2)+(3|g)`, `a+b|f` = `(a+b)|f`, `a*b|f` = `(a*b)|f`,
+`((a|f)*2)+(3|g)`, `a+b|f` = `a+(b|f)`, `a*b|f` = `a*(b|f)`,
 `1..10|f` = `(1..10)|f`, `1+1..10+1|f` = `(2..11)|f`. Tests S01–S11 dans
 la matrice. Grammaire complétée : `break_stmt`, `continue_stmt`, production
 primaire `placeholder`, étapes de pipe avec indexation postfixée
