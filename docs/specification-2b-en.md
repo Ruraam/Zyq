@@ -124,6 +124,11 @@ copy`.
   `none` in the predicate when that distinction matters. No extra
   structure is introduced for this case.
 
+B3 primitives charge traversals, copies and collection snapshots to the
+cooperative budget with a bounded granularity (256 elements); temporary
+buffers are released and not accounted afterwards. Memory accounting is
+approximate and no absolute anti-OOM guarantee is claimed.
+
 ## B4 — Files and paths
 
 - `append_file(path, text)`: appends text at end of file, creating it

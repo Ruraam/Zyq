@@ -127,6 +127,12 @@ items get copy`.
   trouvée égale à `none` est indistinguable d'une absence ; exclure
   `none` dans le prédicat si la distinction compte.
 
+Les primitives B3 facturent parcours, copies et snapshots de collections
+au budget coopératif à granularité bornée (256 éléments) ; les tampons
+temporaires sont libérés et non comptés ensuite. La comptabilisation
+mémoire est approximative et aucune garantie anti-OOM absolue n'est
+prétendue.
+
 ## B4 — Fichiers et chemins
 
 - `append_file(path, text)` : ajout en fin de fichier, création si

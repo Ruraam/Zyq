@@ -1337,8 +1337,8 @@ impl Engine {
         }
         match (&left, &right) {
             (Value::List(l), Value::List(r)) => {
-                let left_items = list_snapshot(l);
-                let right_items = list_snapshot(r);
+                let left_items = self.snapshot_budgeted(l, span)?;
+                let right_items = self.snapshot_budgeted(r, span)?;
                 if left_items.len() != right_items.len() {
                     return Err(length_error(
                         span,
@@ -1944,6 +1944,39 @@ impl Engine {
 
     // -- allocation --------------------------------------------------------
 
+    /// Budgeted copy of a list's elements. Dimensions and memory are
+    /// checked before allocation; the copy checkpoints every 256 elements,
+    /// and the temporary buffer is not retained afterwards.
+    pub fn snapshot_budgeted(
+        &mut self,
+        obj: &ListObj,
+        span: Span,
+    ) -> Result<Vec<Value>, Diagnostic> {
+        let len = obj.items.borrow().len();
+        self.check_memory_hint(len.saturating_mul(std::mem::size_of::<Value>()), span)?;
+        let mut out: Vec<Value> = Vec::new();
+        out.try_reserve_exact(len).map_err(|_| {
+            runtime_error(codes::MEMORY, "cannot allocate a collection snapshot", span)
+        })?;
+        let mut index = 0usize;
+        loop {
+            let item = {
+                let items = obj.items.borrow();
+                items.get(index).cloned()
+            };
+            let Some(item) = item else {
+                break;
+            };
+            out.push(item);
+            index += 1;
+            if index.is_multiple_of(256) {
+                self.checkpoint(span)?;
+                self.check_memory_hint(out.capacity() * std::mem::size_of::<Value>(), span)?;
+            }
+        }
+        Ok(out)
+    }
+
     /// Stable `sort_by`: the key function is called exactly once per
     /// element and the input is never mutated.
     pub fn sort_by_value(
@@ -2041,14 +2074,14 @@ impl Engine {
     pub fn flatten_value(&mut self, value: &Value, span: Span) -> Result<Value, Diagnostic> {
         match value {
             Value::List(obj) => {
-                let items = list_snapshot(obj);
+                let items = self.snapshot_budgeted(obj, span)?;
                 let mut out = Vec::new();
                 for item in items {
                     match item {
                         Value::List(inner) => {
                             // Copy element by element: a whole sub-list copy
                             // must not escape the cooperative budget.
-                            for value in list_snapshot(&inner) {
+                            for value in self.snapshot_budgeted(&inner, span)? {
                                 out.push(value);
                                 if out.len().is_multiple_of(256) {
                                     self.checkpoint(span)?;
@@ -2111,8 +2144,8 @@ impl Engine {
         }
         match (&left, &right) {
             (Value::List(l), Value::List(r)) => {
-                let left_items = list_snapshot(l);
-                let right_items = list_snapshot(r);
+                let left_items = self.snapshot_budgeted(l, span)?;
+                let right_items = self.snapshot_budgeted(r, span)?;
                 if left_items.len() != right_items.len() {
                     return Err(length_error(
                         span,
@@ -2157,7 +2190,7 @@ impl Engine {
     pub fn enumerate_value(&mut self, value: &Value, span: Span) -> Result<Value, Diagnostic> {
         match value {
             Value::List(obj) => {
-                let items = list_snapshot(obj);
+                let items = self.snapshot_budgeted(obj, span)?;
                 let mut out = Vec::with_capacity(items.len());
                 for (index, item) in items.into_iter().enumerate() {
                     let index = i64::try_from(index).map_err(|_| {
@@ -2552,11 +2585,7 @@ impl Engine {
                         }
                         match self.next_item(inner)? {
                             Some(Value::List(obj)) => {
-                                let items = list_snapshot(&obj);
-                                self.check_memory_hint(
-                                    items.capacity() * std::mem::size_of::<Value>(),
-                                    span,
-                                )?;
+                                let items = self.snapshot_budgeted(&obj, span)?;
                                 *pending = items;
                                 *index = 0;
                             }
@@ -2662,11 +2691,7 @@ impl Engine {
                     PullPlan::Value(value) => return Ok(Some(value)),
                     PullPlan::Flatten { source } => match self.next_stream_value(&source)? {
                         Some(Value::List(obj)) => {
-                            let items = list_snapshot(&obj);
-                            self.check_memory_hint(
-                                items.capacity() * std::mem::size_of::<Value>(),
-                                core.span,
-                            )?;
+                            let items = self.snapshot_budgeted(&obj, core.span)?;
                             if let Ok(mut kind) = core.kind.try_borrow_mut() {
                                 if let StreamKind::Flatten { pending, index, .. } = &mut *kind {
                                     *pending = items;
@@ -4509,5 +4534,38 @@ mod lot4_tests {
             codes::MEMORY
         );
         assert!(engine.check_memory_hint(512, Span::default()).is_ok());
+    }
+    #[test]
+    fn collection_snapshots_are_budgeted_and_temporary() {
+        let mut engine = Engine::new();
+        let list = engine.alloc_list((0..10_000).map(Value::Int).collect());
+        let Value::List(obj) = &list else {
+            unreachable!()
+        };
+        let before = engine.arena_live_bytes();
+        engine.set_fuel(4);
+        let error = engine.snapshot_budgeted(obj, Span::default()).unwrap_err();
+        assert_eq!(error.code, codes::FUEL);
+        assert_eq!(engine.arena_live_bytes(), before);
+
+        let mut engine = Engine::new();
+        let list = engine.alloc_list((0..10_000).map(Value::Int).collect());
+        let Value::List(obj) = &list else {
+            unreachable!()
+        };
+        engine.set_memory_limit(Some(1024));
+        let error = engine.snapshot_budgeted(obj, Span::default()).unwrap_err();
+        assert_eq!(error.code, codes::MEMORY);
+
+        let mut engine = Engine::new();
+        let list = engine.alloc_list((0..1000).map(Value::Int).collect());
+        let Value::List(obj) = &list else {
+            unreachable!()
+        };
+        let before = engine.arena_live_bytes();
+        let snapshot = engine.snapshot_budgeted(obj, Span::default()).unwrap();
+        assert_eq!(snapshot.len(), 1000);
+        drop(snapshot);
+        assert_eq!(engine.arena_live_bytes(), before);
     }
 }
