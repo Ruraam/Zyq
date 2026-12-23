@@ -106,3 +106,88 @@ ARMv7 explicitement non qualifié.
 - Bionic natif et ARMv7 non qualifiés ; B4–B5 non engagés.
 - Audits indépendants Muse et ChatGPT requis sur ce commit ; porte
   Go/No-Go de Rom avant B4 et fusion.
+
+## B3-bis — réserves d'audit
+
+Corrections du 2026-12-23.
+
+- Base vérifiée : head `ee7fc3c91fa35604c7ae05be136b7cb842dd325f`.
+- SHA du commit de correction : `6d6d7d3d5c999fb6fe24dc93682d998649cbb946`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### B3-R01 — ressources
+
+Les tampons internes de `flatten` (seq et flux dérivés) et les résultats
+matérialisés de `zip`/`enumerate` sont comptabilisés auprès du budget
+mémoire de l'instance, en plus des hints existants. Le tampon d'un flux
+dérivé vit dans le handle partagé, donc les alias voient le même état.
+
+### B3-R02 — tri interruptible
+
+`sort_by` n'utilise plus `sort_by` de la bibliothèque avec conversion
+d'erreur en `Ordering::Equal`. Un tri fusion stable maison s'arrête au
+premier diagnostic : erreur de comparaison, fuel, échéance ou mémoire.
+Aucune comparaison ni travail après l'erreur, aucun résultat partiel
+exposé, premier diagnostic préservé. Les comparaisons de chaînes sont
+facturées par blocs de 256 octets. Évaluation unique des clés et
+stabilité conservées.
+
+### B3-R03 — compteur enumerate
+
+Le compteur d'`enumerate` sur flux ne sature plus : à `i64::MAX`, le
+tirage suivant rend `E_OVERFLOW`. Test unitaire avec un flux construit à
+`index = i64::MAX`.
+
+### B3-R04 — zip généralisé et message
+
+`zip` accepte listes, plages, séquences et flux dans les deux sens. Si au
+moins un opérande est un flux, le résultat est un flux paresseux à
+consommation unique ; sinon les règles précédentes s'appliquent. `E_LENGTH`
+immédiat si les deux longueurs sont connues, différé sinon. Le message
+différé ne fabrique plus de longueurs : « length mismatch between zip
+operands ».
+
+```
+zip([1,2], stdin)   sur a,b   => [[1, "a"], [2, "b"]]   (type stream)
+zip(stdin, [1,2])   sur a,b   => [["a", 1], ["b", 2]]
+zip(1..3, stdin)    sur a,b,c => [[1, "a"], [2, "b"], [3, "c"]]
+zip(1..3|(_*10), stdin)       => [[10, "a"], [20, "b"], [30, "c"]]
+zip([1], stdin)     sur a,b   => E_LENGTH (un élément de plus consommé)
+z=zip(stdin,1..1000000000); list(take(2,z)) => 2 paires, stdin garde c
+s=stdin; z=zip(s,1..3); list(z); list(s)     => paires puis []
+```
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 259/259
+cargo test --workspace --release → 259/259
+cargo build --release            → OK
+```
+
+Détail ARM64 : 73 CLI, 85 core, 21 capacités, 11 collections, 16 JSON,
+42 sémantique, 11 chaînes. Les 252 tests précédents sont conservés ;
+7 nouveaux, aucun supprimé, ignoré ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 85 core, 21 capacités, 11 collections, 16 JSON,
+42 sémantique, 11 chaînes, soit **186 tests x86-64** sans échec. ARMv7
+explicitement non qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 464 952` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `999efb908a54dede440541f5d0d66941bd4c65fbddd7b4b1b62a370674333f08`.
+
+### Limites restantes
+
+Inchangées : un élément supplémentaire peut être consommé avant `E_LENGTH`
+différé, `flatten`/`enumerate` hors types spécifiés = `E_TYPE`, recherche
+de clé linéaire, mémoire approximative, Bionic natif et ARMv7 non
+qualifiés, B4–B5 non engagés. Audits indépendants Muse et ChatGPT requis
+sur ce commit ; fusion et B4 après validation de Rom.
