@@ -170,3 +170,43 @@ ARM64).
 - Hors lot 1-bis : flux et capacités (lot 2), dictionnaires complets,
   `expand`/`check`/REPL/`run` (lot 3), API embarquable publique et
   durcissement mémoire (lot 4).
+
+## BUG-04 — parité des exposants négatifs extrêmes
+
+Correction ciblée du 2026-12-23, dans la continuité du lot 1-bis.
+
+- SHA du commit de correction : `92aee9c9a8abb5226e5d729b7a1b09644b8f59a2`
+- Base vérifiée : head `ef182b2d75bfe8cf8ecb0171f6a9589cd6e11ce9`.
+
+Cause : `(base as f64).powf(exponent as f64)` perd la parité de l'exposant
+au-delà de 2^53. `int_pow` et le nouveau chemin `float ^ int` conservent
+d'abord la parité exacte (`exponent % 2`) et n'utilisent le flottant que
+pour la magnitude. Le signe du zéro après sous-dépassement suit la parité
+exacte. Les cas `0`, `1`, `-1`, `0^0`, les exposants négatifs et `i64::MIN`
+sont traités sans conversion risquée ni dépassement.
+
+Sorties réelles (release) :
+
+```
+zyq -e '>(-1)^-9007199254740993, (-1)^-9223372036854775807, (-2)^-9007199254740993, (-2.0)^-9007199254740993, (-1)^-9223372036854775808'
+  => -1.0 -1.0 -0.0 -0.0 1.0
+zyq -e '>0^-9223372036854775808'
+  => E_DIVZERO: zero cannot be raised to a negative power (code 1)
+```
+
+Frontières couvertes : `2^53-1`, `2^53`, `2^53+1`, `i64::MIN`, `i64::MAX`,
+exposants négatifs pairs et impairs extrêmes, bases entières et flottantes
+négatives, mélanges float/int.
+
+Validation finale : `cargo fmt --all -- --check` (exit 0),
+`cargo clippy --workspace --all-targets -- -D warnings` (propre),
+`cargo test --workspace` et `--release` : **100/100** dans chaque profil
+(20 CLI, 44 core, 36 std ; 4 nouveaux tests), `cargo build --release` OK.
+
+Binaire release : 1 053 384 octets, même jeu de dépendances dynamiques
+(libc, libm, libgcc_s), SHA-256
+`fb4381fc417e39241db942cf3bc928177d8c4e5d8b05678eec24d00aa5719681`.
+
+Limites restantes : inchangées (garde de profondeur fondée sur le budget
+d'appels, profondeur syntaxique 128, complexité O(n) documentée de l'arène,
+cible 32 bits ARMv7 non exécutée ici). Aucune nouvelle limite introduite.
