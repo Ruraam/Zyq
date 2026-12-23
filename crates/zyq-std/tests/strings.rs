@@ -102,3 +102,69 @@ fn repeat_checks_the_memory_budget_before_allocating() {
         .unwrap();
     assert!(matches!(value, Value::Int(2000)));
 }
+
+#[test]
+fn fuel_and_deadline_cover_the_string_traversals() {
+    let programs = [
+        format!(r#"trim_start("{}x")"#, " ".repeat(10_000)),
+        format!(r#"trim_end("x{}")"#, " ".repeat(10_000)),
+        format!(r#"len(find("{}y","y"))"#, "a".repeat(10_000)),
+        r#"len(repeat("a",100000))"#.to_string(),
+    ];
+    for program in programs {
+        let mut engine = Engine::new();
+        install(&mut engine);
+        engine.set_fuel(4);
+        assert_eq!(engine.run(&program).unwrap_err().code, codes::FUEL);
+
+        // Never recovered by ??.
+        let mut engine = Engine::new();
+        install(&mut engine);
+        engine.set_fuel(4);
+        assert_eq!(
+            engine.run(&format!("{program} ?? 0")).unwrap_err().code,
+            codes::FUEL
+        );
+
+        // An already-expired deadline is a resource error.
+        let mut engine = Engine::new();
+        install(&mut engine);
+        engine.set_deadline(std::time::Instant::now());
+        assert_eq!(engine.run(&program).unwrap_err().code, codes::DEADLINE);
+    }
+
+    // Immediate case preserved: repeat("", n) does not traverse n.
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_fuel(8);
+    let value = engine
+        .run(r#"len(repeat("",9223372036854775807))"#)
+        .unwrap()
+        .last_value
+        .unwrap();
+    assert!(matches!(value, Value::Int(0)));
+}
+
+#[test]
+fn string_results_are_accounted_before_allocation() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_memory_limit(Some(1024));
+    let input = format!("{}{}x", " ".repeat(10_000), "a".repeat(10_000));
+    let program = format!(r#"trim_start("{input}")"#);
+    assert_eq!(engine.run(&program).unwrap_err().code, codes::MEMORY);
+    assert_eq!(
+        engine
+            .run(&format!("{program} ?? \"fb\""))
+            .unwrap_err()
+            .code,
+        codes::MEMORY
+    );
+
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_memory_limit(Some(1024));
+    let input = format!("{}x{}", "a".repeat(10_000), " ".repeat(10_000));
+    let program = format!(r#"trim_end("{input}")"#);
+    assert_eq!(engine.run(&program).unwrap_err().code, codes::MEMORY);
+}

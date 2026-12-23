@@ -79,12 +79,12 @@ des flottants, objets vides, tableaux vides.
 | S01c | `>len(trim_start("")), len(trim_end(""))` | `0 0` | — | 0 | chaîne vide |
 | S01d | `s="  x  "; >trim_start(s)=="x  ", trim_end(s)=="  x", trim(s)=="x"` | `true true true` | — | 0 | identique à `trim` |
 | S01e | `>len(trim_start("\t\n x")), len(trim_end("x \t\n"))` | `1 1` | — | 0 | tabulations/sauts |
-| S01f | espaces Unicode littéraux U+00A0 et U+2003 : `>len(trim_start("…x")), len(trim_end("x…"))` | `1 1` | — | 0 | espaces Unicode |
+| S01f | espaces Unicode littéraux U+00A0 et U+2003 : `>len(trim_start("  x")), len(trim_end("x  "))` | `1 1` | — | 0 | espaces Unicode |
 | S02a | `>find("héllo","l")` | `2` | — | 0 | multi-octets, points de code |
 | S02b | `>find("abc","z")` | `none` | — | 0 | absent |
 | S02c | `>find("abc","")` | `0` | — | 0 | sous-chaîne vide |
 | S02d | `>find("a😀b😀","😀")` | `1` | — | 0 | emoji, première occurrence |
-| S02e | `>find("e<U+0301>x","x")` | `2` | — | 0 | accent combiné = 2 points de code |
+| S02e | `>find("éx","x")` | `2` | — | 0 | accent combiné = 2 points de code |
 | S02f | `>find("é","e")` | `none` | — | 0 | aucune normalisation |
 | S02g | `>find("😀a","a")` | `1` | — | 0 | jamais un index d'octets |
 | S03a | `>repeat("ab",3)` | `ababab` | — | 0 | répétition |

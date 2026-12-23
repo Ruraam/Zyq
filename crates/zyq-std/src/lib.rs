@@ -861,33 +861,61 @@ fn contains(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     }
 }
 
-fn trim_start(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(string_arg(&args[0], span)?.trim_start()))
+fn trim_start(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let mut result = "";
+    for (index, c) in text.char_indices() {
+        if !c.is_whitespace() {
+            result = &text[index..];
+            break;
+        }
+        if index.is_multiple_of(256) {
+            engine.checkpoint(span)?;
+        }
+    }
+    engine.check_memory_hint(result.len(), span)?;
+    Ok(Value::str(result))
 }
 
-fn trim_end(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(string_arg(&args[0], span)?.trim_end()))
+fn trim_end(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let mut result = "";
+    for (index, c) in text.char_indices().rev() {
+        if !c.is_whitespace() {
+            result = &text[..index + c.len_utf8()];
+            break;
+        }
+        if index.is_multiple_of(256) {
+            engine.checkpoint(span)?;
+        }
+    }
+    engine.check_memory_hint(result.len(), span)?;
+    Ok(Value::str(result))
 }
 
-fn find(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let text = string_arg(&args[0], span)?;
     let needle = string_arg(&args[1], span)?;
     if needle.is_empty() {
         return Ok(Value::Int(0));
     }
-    match text.find(needle) {
-        Some(byte_index) => {
-            let count = text[..byte_index].chars().count();
-            i64::try_from(count).map(Value::Int).map_err(|_| {
-                err(
-                    codes::OVERFLOW,
-                    "code point index does not fit in an int",
-                    span,
-                )
-            })
+    let mut code_points = 0i64;
+    for (byte_index, _) in text.char_indices() {
+        if text[byte_index..].starts_with(needle) {
+            return Ok(Value::Int(code_points));
         }
-        None => Ok(Value::None),
+        code_points = code_points.checked_add(1).ok_or_else(|| {
+            err(
+                codes::OVERFLOW,
+                "code point index does not fit in an int",
+                span,
+            )
+        })?;
+        if byte_index.is_multiple_of(256) {
+            engine.checkpoint(span)?;
+        }
     }
+    Ok(Value::None)
 }
 
 fn repeat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -918,7 +946,10 @@ fn repeat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
     let mut out = String::new();
     out.try_reserve_exact(total)
         .map_err(|_| err(codes::MEMORY, "cannot allocate the repeated string", span))?;
-    for _ in 0..count {
+    for index in 0..count {
+        if index.is_multiple_of(256) {
+            engine.checkpoint(span)?;
+        }
         out.push_str(text);
     }
     Ok(Value::str(out))
