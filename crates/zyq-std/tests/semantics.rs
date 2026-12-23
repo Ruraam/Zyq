@@ -388,3 +388,74 @@ fn coalesce_categories_and_laziness() {
     assert_eq!(ok("x=0; f()={x=x+1; 5}; v=1 ?? f(); >x"), "0");
     assert_eq!(ok("x=0; f()={x=x+1; 5}; v=none ?? f(); >x"), "1");
 }
+
+#[test]
+fn dictionary_key_identity_at_numeric_boundaries() {
+    assert_eq!(
+        ok(r#"d={9007199254740992:"a"}; >d[9007199254740992.0]"#),
+        "a"
+    );
+    assert_eq!(
+        error(r#"d={9007199254740993:"a"}; >d[9007199254740992.0]"#).code,
+        codes::KEY
+    );
+    assert_eq!(
+        ok(r#"d={-9223372036854775808:"a"}; >d[-9223372036854775808.0]"#),
+        "a"
+    );
+    assert_eq!(
+        ok(r#"d={9223372036854775807:"a"}; >get(d,9223372036854775808.0,"missing")"#),
+        "missing"
+    );
+    assert_eq!(ok(r#"d={0:"a"}; >d[-0.0], d[0.0]"#), "a a");
+    assert_eq!(
+        ok(r#"d={1:"a",1.0:"b"}; >keys(d), values(d)"#),
+        "[1] [\"b\"]"
+    );
+    assert_eq!(
+        error("x=1e308*10; nan=x-x; d={}; d[nan]=1").code,
+        codes::KEY_TYPE
+    );
+}
+
+#[test]
+fn dictionary_cycles_equality_display_aliasing_and_mutation() {
+    assert_eq!(
+        ok("a={}; a[\"self\"]=a; b={}; b[\"self\"]=b; >a==b"),
+        "true"
+    );
+    assert_eq!(
+        ok("a={}; a[\"self\"]=a; b={}; b[\"self\"]=b; a[\"v\"]=1; b[\"v\"]=2; >a==b"),
+        "false"
+    );
+    assert_eq!(ok("a={}; a[\"self\"]=a; >a"), "{\"self\": {...}}");
+    assert_eq!(
+        ok("d={\"a\":1}; e=d; e[\"b\"]=2; >d"),
+        "{\"a\": 1, \"b\": 2}"
+    );
+    assert_eq!(
+        error("d={\"a\":1}; i:d { d[\"b\"]=2 }").code,
+        codes::MUTATION
+    );
+    assert_eq!(
+        ok("d={\"a\":1}; d[\"a\"]=9; >keys(d), values(d)"),
+        "[\"a\"] [9]"
+    );
+}
+
+#[test]
+fn bool_and_int_keys_coexist_as_distinct_keys() {
+    assert_eq!(
+        ok("d={}; d[true]=1; d[1]=2; >d[true], d[1], get(d,true,0), get(d,1,0)"),
+        "1 2 1 2"
+    );
+    assert_eq!(
+        ok("d={true:1}; >get(d,1,99), 1 in d, true in d"),
+        "99 false true"
+    );
+    assert_eq!(ok(">group_by([true,1],(_))"), "{true: [true], 1: [1]}");
+    assert_eq!(ok(">unique([true,1])"), "[true, 1]");
+    assert_eq!(ok(">{true:1}=={1:1}, {true:1}=={true:1}"), "false true");
+    assert_eq!(error(">true==1").code, codes::TYPE);
+    assert_eq!(ok(r#"d={1:"a"}; >d[1.0]"#), "a");
+}

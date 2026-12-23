@@ -1144,3 +1144,384 @@ fn bug06_residual_loop_and_reduction_spans() {
     assert!(err.contains("\"end\":18"), "{err}");
     assert!(err.contains("\"column\":10"), "{err}");
 }
+
+// ---------------------------------------------------------------------------
+// Lot 3: dicts, expand/check, REPL, run/exit
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lot3_matrix_v09_and_i07() {
+    assert_case("V09", r#"d={"a":1}; >get(d,"z",10)"#, Some("10"), None, 0);
+    assert_case("I07", r#"d={"a":1}; >d["z"]"#, None, Some("E_KEY"), 1);
+}
+
+#[test]
+fn run_executes_without_a_shell() {
+    let output = zyq(&[
+        "-e",
+        r#"r=run(["printf","%s","a b; $(echo nope)"]); >r["out"], r["code"]"#,
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "a b; $(echo nope) 0\n"
+    );
+}
+
+#[test]
+fn run_reports_codes_signals_and_truncation() {
+    let output = zyq(&["-e", r#"r=run(["sh","-c","exit 3"]); >r["code"]"#]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n");
+
+    let output = zyq(&[
+        "-e",
+        r#"r=run(["sh","-c","kill -TERM $$"]); >r["code"], r["signal"]"#,
+    ]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "none 15\n");
+
+    let output = zyq(&[
+        "-e",
+        r#"r=run(["sh","-c","head -c 3000000 /dev/zero | tr \"\\0\" a"]); >len(r["out"]), r["truncated"]"#,
+    ]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1048576 true\n");
+
+    let output = zyq(&[
+        "-e",
+        r#">run(["definitely-not-a-program-zyq"]) ?? "spawn-failed""#,
+    ]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "spawn-failed\n");
+
+    // stdin of the child is null: `cat` sees EOF immediately.
+    let output = zyq(&["-e", r#"r=run(["cat"]); >len(r["out"])"#]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n");
+}
+
+#[test]
+fn run_drains_both_channels_without_deadlock() {
+    let program = r#"r=run(["sh","-c","for i in 1 2 3 4 5 6 7 8 9 10; do head -c 300000 /dev/zero | tr \"\\0\" o; head -c 300000 /dev/zero | tr \"\\0\" e >&2; done"]); >r["code"], len(r["out"]), len(r["err"]), r["truncated"]"#;
+    let output = Command::new("timeout")
+        .args(["20", env!("CARGO_BIN_EXE_zyq"), "-e", program])
+        .output()
+        .expect("run timeout");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "0 1048576 1048576 true\n"
+    );
+}
+
+#[test]
+fn run_capability_is_never_recovered() {
+    let dir = TempDir::new("run-cap");
+    let manifest = dir.join("caps.txt");
+    std::fs::write(&manifest, "fs.read\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "-e",
+            r#">run(["true"]) ?? "fallback""#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+}
+
+#[test]
+fn exit_sets_the_cli_exit_code() {
+    let output = zyq(&["-e", ">1; exit(3); >2"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n");
+    let output = zyq(&["-e", "exit(300)"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_RANGE"));
+}
+
+#[test]
+fn expand_is_stable_and_shows_laziness() {
+    let output = zyq(&["expand", "-e", ">1..1000000000|(_*2)"]);
+    assert_eq!(output.status.code(), Some(0));
+    let expected = "\
+# 1
+form: (emit (pipe-map (range 1 1000000000) (lambda (_) (mul _ 2))))
+plan:
+  - [static] pipe map over range: lazy seq, O(1) extra memory, elements pulled on demand
+  - [static] range: lazy, O(1) length/index, O(1) memory while iterating
+  - [static] lambda/function stage: O(1) creation, body runs per element
+";
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+
+    let output = zyq(&["expand", "-e", "f(x)"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("value-dependent"), "{stdout}");
+    assert!(stdout.contains("unknown"), "{stdout}");
+}
+
+#[test]
+fn expand_never_executes_the_program() {
+    let dir = TempDir::new("expand");
+    let marker = dir.join("must-not-exist.txt");
+    let program = format!(
+        r#"write("{}","x"); side()={{ write("{}","y") }}; side()"#,
+        marker.display(),
+        marker.display()
+    );
+    let output = zyq(&["expand", "-e", &program]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(!marker.exists(), "expand executed the program");
+}
+
+#[test]
+fn check_reports_static_errors_without_executing() {
+    let valid = zyq(&["check", "-e", "x=1; f(n)=n+x; >f(2)"]);
+    assert_eq!(
+        valid.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+
+    for (program, code) in [
+        (">inconnu", "E_UNDEFINED"),
+        ("const x=1; x=2", "E_CONST"),
+        ("return 1", "E_RETURN"),
+        ("break", "E_BREAK"),
+    ] {
+        let output = zyq(&["check", "-e", program]);
+        assert_eq!(output.status.code(), Some(2), "{program}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(code),
+            "{program}"
+        );
+    }
+
+    let dir = TempDir::new("check");
+    let marker = dir.join("must-not-exist.txt");
+    let program = format!(
+        r#"write("{}","x"); side()={{ write("{}","y") }}; side()"#,
+        marker.display(),
+        marker.display()
+    );
+    let output = zyq(&["check", "-e", &program]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(!marker.exists(), "check executed the program");
+}
+
+#[test]
+fn check_uses_declared_capabilities_and_json() {
+    let dir = TempDir::new("check-cap");
+    let manifest = dir.join("caps.txt");
+    std::fs::write(&manifest, "fs.read\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "check",
+            "-e",
+            r#"env("HOME")"#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+
+    let output = zyq(&["--json", "check", "-e", ">inconnu"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("E_UNDEFINED"), "{err}");
+}
+
+#[test]
+fn repl_is_scriptable_and_keeps_state() {
+    let input = "x=1\nx+1\nans\nf(n)={\n n+1\n}\nf(2)\n@bad\nx\n";
+    let output = run_with_stdin(&["--repl"], input);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n2\n3\n1\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_SYNTAX"));
+}
+
+#[test]
+fn repl_ans_rules() {
+    let input = "1+1\nx=5\nans\n>9\nans\n@bad\nans\n2+2\nans\n";
+    let output = run_with_stdin(&["--repl"], input);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "2\n2\n9\n2\n2\n4\n4\n"
+    );
+}
+
+#[test]
+fn repl_keeps_variables_and_functions_after_errors() {
+    let input = "x=1\nx=2; inconnu\nx\nf()=7\n@bad\nf()\n";
+    let output = run_with_stdin(&["--repl"], input);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n7\n");
+}
+
+#[test]
+fn repl_has_no_prompt_in_a_pipeline() {
+    let output = run_with_stdin(&["--repl"], "1+1\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("zyq>"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("zyq>"));
+}
+
+#[test]
+fn exit_inside_the_repl_terminates_the_process() {
+    let output = run_with_stdin(&["--repl"], "exit(4)\n");
+    assert_eq!(output.status.code(), Some(4));
+}
+
+// ---------------------------------------------------------------------------
+// Lot 3-bis: BUG-08..BUG-12 and REPL robustness
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bug08_repl_honors_granted_capabilities() {
+    let dir = TempDir::new("bug08");
+    let empty = dir.join("empty.manifest");
+    std::fs::write(&empty, "").unwrap();
+    let input = ">read(\"/etc/hostname\") ?? \"leak\"\n>run([\"true\"]) ?? \"leak\"\n>env(\"HOME\") ?? \"leak\"\n>args() ?? \"leak\"\n";
+    let output = run_with_stdin(&["--manifest", empty.to_str().unwrap(), "--repl"], input);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty(), "recovered a denied capability");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(err.matches("E_CAPABILITY").count(), 4, "{err}");
+
+    let read_only = dir.join("read.manifest");
+    std::fs::write(&read_only, "fs.read\n").unwrap();
+    let data = dir.join("data.txt");
+    std::fs::write(&data, "hermetic content").unwrap();
+    let program = format!(">read(\"{}\")\n", data.display());
+    let output = run_with_stdin(
+        &["--manifest", read_only.to_str().unwrap(), "--repl"],
+        &program,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "hermetic content\n"
+    );
+}
+
+#[test]
+fn bug09_check_and_execution_agree() {
+    let check = zyq(&["check", "-e", "f()=x\nx=1\n>f()"]);
+    assert_eq!(
+        check.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let run = zyq(&["-e", "f()=x\nx=1\n>f()"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n");
+
+    let check = zyq(&["check", "-e", "i:1..1 { f()={break}; f() }"]);
+    assert_eq!(check.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&check.stderr).contains("E_BREAK"));
+
+    let run = zyq(&["-e", "i:1..1 { f()={break}; f() }"]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("E_BREAK"));
+}
+
+#[test]
+fn bug10_expand_is_honest_about_redefinitions_and_complexity() {
+    let output = zyq(&["expand", "-e", "sort(x)=x\n>sort(42)"]);
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(out.contains("unknown"), "{out}");
+    assert!(!out.contains("materializes and sorts"), "{out}");
+
+    let output = zyq(&["expand", "-e", "lines(x)=[1,2]\n>lines(\"u\")|(_*2)"]);
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(out.contains("[value-dependent] pipe"), "{out}");
+    assert!(!out.contains("lazy one-shot stream"), "{out}");
+
+    let output = zyq(&["expand", "-e", ">get({\"a\":1},\"a\",0)"]);
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(out.contains("O(n) linear"), "{out}");
+    assert!(!out.contains("O(1) average"), "{out}");
+}
+
+#[test]
+fn bug11_broken_stdout_is_clean_for_expand_and_repl() {
+    let dir = TempDir::new("bug11");
+    let big = dir.join("big.zyq");
+    std::fs::write(&big, ">1\n".repeat(5000)).unwrap();
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            r#""$1" expand "$2" | head -c 10 >/dev/null; echo ${PIPESTATUS[0]}"#,
+            "bash",
+            env!("CARGO_BIN_EXE_zyq"),
+            big.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n");
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let input = dir.join("big.repl");
+    let line = format!(">\"{}\"\n", "a".repeat(1000));
+    std::fs::write(&input, line.repeat(100)).unwrap();
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            r#""$1" --repl < "$2" | head -1 >/dev/null; echo ${PIPESTATUS[0]}"#,
+            "bash",
+            env!("CARGO_BIN_EXE_zyq"),
+            input.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n");
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn repl_incomplete_at_eof_is_reported() {
+    let output = run_with_stdin(&["--repl"], "f(n)={\n");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_SYNTAX"));
+}
+
+#[test]
+fn repl_diagnostics_use_the_defining_entry_source() {
+    let output = run_with_stdin(&["--repl"], "f()={\n >missing\n}\nf()\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains(">missing"), "{err}");
+    assert!(err.contains("2:3"), "{err}");
+
+    let output = run_with_stdin(&["--json", "--repl"], "f()={\n >missing\n}\nf()\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("\"start\":8"), "{err}");
+    assert!(err.contains("\"line\":2"), "{err}");
+}
+
+#[test]
+fn repl_nested_closure_keeps_the_defining_source() {
+    let output = run_with_stdin(&["--repl"], "f()=()->missing\ng=f()\ng()\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("f()=()->missing"), "{err}");
+    assert!(err.contains("1:9"), "{err}");
+
+    let output = run_with_stdin(&["--json", "--repl"], "f()=()->missing\ng=f()\ng()\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("\"start\":8"), "{err}");
+    assert!(err.contains("\"line\":1"), "{err}");
+}

@@ -61,7 +61,12 @@ le groupe interne est une étape de pipe, fonction indépendante. Mélange
 non réaffectable. Collections par référence ; `copy()` superficielle, sauf
 autoréférence directe vers la racine copiée qui pointe sur la copie ; les
 cycles indirects référencent toujours les objets imbriqués d'origine.
-Compteur 1 2 3, capture par itération, fonctions hissées. Arène d'instance
+Compteur 1 2 3, capture par itération, fonctions hissées. Les captures
+étant par référence, un nom déclaré plus tard dans une portée englobante
+(`f()=x` puis `x=1`) est visible si `f` est appelée après cette
+déclaration ; un appel avant est `E_UNDEFINED`. `check` accepte ces
+captures avant si le nom est déclaré quelque part dans le programme, et
+signale les noms déclarés nulle part. Arène d'instance
 à registre faible : temporaires libérés normalement, destruction
 déterministe des cycles restants, aucun emprunt tenu pendant un appel,
 réentrance `E_REENTRANT`. Collections cycliques sans récursion infinie.
@@ -87,7 +92,9 @@ ouvert. Les chaînes dérivées `map`/`filter`/`take`/`drop` suivent la même
 règle : une erreur ferme le flux dérivé et libère sa chaîne source, la source
 restant ouverte tant qu'une autre référence la maintient en vie. Mutation pendant itération `E_MUTATION`, réaffectation sans effet
 sur l'itération en cours. Dictionnaires en ordre d'insertion, clés
-none/bool/int/float/str, `1`=`1.0`, NaN refusé.
+none/bool/int/float/str, `1`=`1.0`, NaN refusé. L'identité de clé est
+d'abord typée : `true` et `1` sont deux clés distinctes ; entre nombres la
+comparaison exacte ci-dessus s'applique.
 
 Indexation : `a[i]` à base 0. Pour `list`, `range` et `str`, un `i` négatif
 compte depuis la fin (`-1` = dernier élément) et tout indice hors
@@ -134,7 +141,13 @@ existe (`lines(path)`), sinon sur l'appel qui consomme (`count(stdin)`) ;
 `read(path)` rend le fichier entier en chaîne ; `write(path,texte)` crée ou
 tronque puis écrit, et n'est **pas atomique** ; `list_dir(path)` rend les
 noms triés ; `env(name)` rend la variable ou un `E_ENV` opérationnel. Noms
-de capacités : `fs.read`, `fs.write`, `env`, `args`, `stdin`.
+de capacités : `fs.read`, `fs.write`, `env`, `args`, `stdin`,
+`process.run`. `run(argv)` lance sans shell et rend `{"code","out","err"}`
+(plus `"signal"` si l'enfant est tué par signal, `"truncated":true` au-delà
+de 1 Mio capturé par canal, les deux canaux vidés concurremment, stdin de
+l'enfant vide) ; l'échec de lancement est opérationnel. `exit(code)`
+termine le processus CLI ; embarqué, il lève `E_EXIT` jusqu'à l'API
+publique ExitSignal (lot 4).
 
 ## 11. CLI et capacités
 
@@ -151,6 +164,25 @@ script, `<script>.manifest` est découvert automatiquement. Sans manifeste, la
 CLI accorde tout. Un manifeste ne peut que restreindre : un script ne
 s'accorde jamais de permission. Requises, accordées et utilisées sont
 distinctes.
+
+`zyq expand` affiche la forme dépliée et un plan d'exécution : propriétés
+prouvées statiquement marquées `static`, dépendantes des valeurs
+`value-dependent`, complexité `unknown` si indéterminable. Il n'exécute
+jamais le programme. `zyq check` analyse syntaxe, portées et capacités
+déclarées sans rien exécuter ; les capacités réellement utilisées ne sont
+observables qu'à l'exécution. Les deux acceptent un fichier, `-e` ou `-`.
+`check` sort 0 si propre, 2 s'il rapporte des diagnostics (1 pour usage/E/S).
+Une primitive redéfinie par le programme est traitée comme dépendante des
+valeurs, et la complexité affichée est la réelle ou inconnue, jamais
+devinée.
+Sans argument sur un terminal, `zyq` démarre un REPL (`--repl` le force) :
+chaque expression est affichée, le dernier résultat non `none` est `ans`,
+une erreur conserve la session et son état, une entrée multiligne incomplète
+est poursuivie. Dans le REPL, `stdin` est réservé à l'entrée du REPL. Une entrée
+incomplète à la fin de l'entrée est une erreur (sortie 2), et un diagnostic
+garde la source de l'entrée ayant défini la fonction fautive, sans jamais
+mélanger les entrées. Sans
+terminal ni `--repl`, `zyq` affiche l'usage et sort 2.
 
 ## 12. Extensions futures
 

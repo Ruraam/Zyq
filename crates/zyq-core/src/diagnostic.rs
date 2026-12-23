@@ -27,6 +27,7 @@ pub mod codes {
     pub const IO: &str = "E_IO";
     pub const ENV: &str = "E_ENV";
     pub const STREAM_CLOSED: &str = "E_STREAM_CLOSED";
+    pub const EXIT: &str = "E_EXIT";
     pub const REENTRANT: &str = "E_REENTRANT";
     pub const DEPTH: &str = "E_DEPTH";
     pub const RETURN: &str = "E_RETURN";
@@ -52,6 +53,9 @@ pub struct Diagnostic {
     pub phase: Phase,
     /// Operational errors are recoverable by `??`.
     pub recoverable: bool,
+    /// Source of the function body that produced a deferred diagnostic
+    /// (REPL rendering); never serialized.
+    origin: Option<String>,
 }
 
 impl Diagnostic {
@@ -63,6 +67,7 @@ impl Diagnostic {
             suggestion: None,
             phase,
             recoverable: false,
+            origin: None,
         }
     }
 
@@ -86,6 +91,19 @@ impl Diagnostic {
 
     /// Points an otherwise unlocated error (host I/O, deferred stream
     /// errors) at the innermost relevant span.
+    pub fn origin(&self) -> Option<&str> {
+        self.origin.as_deref()
+    }
+
+    /// Attaches the defining source of the failing function, without
+    /// overwriting an origin already set by a nested call.
+    pub fn with_origin(mut self, origin: Option<String>) -> Self {
+        if self.origin.is_none() {
+            self.origin = origin;
+        }
+        self
+    }
+
     pub fn localize(mut self, span: Span) -> Self {
         if self.span == Span::default() {
             self.span = span;

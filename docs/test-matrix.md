@@ -33,7 +33,7 @@ V12 a été supprimé en consolidation et ne doit pas réapparaître.
 | I04 | mélange _/_1 | 1 | `>(_+_1)` | — | — | `E_PLACEHOLDER` | 2 |
 | I05 | pas nul | 1 | `>1..10..0` | — | — | `E_RANGE` | 1 |
 | I06 | longueurs incompatibles | 1 | `>[1,2]+[1,2,3]` | — | — | `E_LENGTH` | 1 |
-| I07 | clé absente | 3 | `d={"a":1}; >d["z"]` | — | — | `E_KEY` opérationnelle | 1 |
+| I07 | clé absente | 3 | `d={"a":1}; >d["z"]` | — | — | `E_KEY` opérationnelle (1:13) | 1 |
 | I08 | i64::MIN // -1 | 1 | `x=-9223372036854775808; >x//-1` | — | — | `E_OVERFLOW` | 1 |
 | I09 | littéral trop grand | 1 | `>9223372036854775808` | — | — | `E_LITERAL` | 2 |
 | I10 | division par zéro | 1 | `>1/0` | — | — | `E_DIVZERO` | 1 |
@@ -65,6 +65,21 @@ V12 a été supprimé en consolidation et ne doit pas réapparaître.
 | S10 | `1+1..10+1\|f` | `(2..11)\|f` |
 | S11 | `a=[2,4,6]; >a\|(_*2)*2+1` | sortie `[9, 17, 25]` |
 
+## Tests complémentaires lot 3 (exigibles, au-delà du minimum V09/I07)
+
+| ID | Fonctionnalité | Lot | Programme | Entrées/env | stdout | stderr | Code |
+|---|---|---|---|---|---|---|---|
+| T3-01 | run sans shell | 3 | `r=run(["printf","%s","a b"]); >r["out"]` | — | `a b` | — | 0 |
+| T3-02 | run code non nul | 3 | `r=run(["sh","-c","exit 3"]); >r["code"]` | — | `3` | — | 0 |
+| T3-03 | run signal | 3 | `r=run(["sh","-c","kill -TERM $$"]); >r["code"], r["signal"]` | — | `none 15` | — | 0 |
+| T3-04 | run sortie plafonnée | 3 | `r=run(["sh","-c","head -c 3000000 /dev/zero"]); >len(r["out"]), r["truncated"]` | — | `1048576 true` | — | 0 |
+| T3-05 | run introuvable, `??` | 3 | `>run(["definitely-not-a-program-zyq"]) ?? "spawn-failed"` | — | `spawn-failed` | — | 0 |
+| T3-06 | exit CLI | 3 | `zyq -e 'exit(3)'` | — | — | — | 3 |
+| T3-07 | expand paresseux, sans exécution | 3 | `zyq expand -e '1..1000000000\|(_*2)'` | — | contient `lazy seq` | — | 0 |
+| T3-08 | check valide | 3 | `zyq check -e 'x=1; >x'` | — | — | — | 0 |
+| T3-09 | check invalide | 3 | `zyq check -e '>inconnu'` | — | — | `E_UNDEFINED` | 2 |
+| T3-10 | REPL scripté | 3 | `1+1` puis `ans` sur `--repl` | — | `2` puis `2` | — | 0 |
+
 ## Tests lot 4 prévus (hors périmètre jusque-là, jamais comptés réussis)
 
 | ID | Sujet | Statut |
@@ -81,4 +96,5 @@ code Unicode, offsets UTF-8 début/fin (fin exclue), erreur en fin de fichier
 après le dernier caractère, erreur imbriquée sur la sous-expression fautive
 la plus interne. Positions attendues complétées progressivement par lot.
 État actuel : 40 cas numérotés (lot 1 : 35, lot 2 : 3, lot 3 : 2, lot 4 : 0)
-plus S01–S11 au lot 1 ; ce n'est pas un plafond.
+plus S01–S11 au lot 1 et T3-01..T3-10 complémentaires au lot 3 ; ce n'est
+pas un plafond.

@@ -9,6 +9,19 @@ use zyq_core::interp::{type_error, Engine};
 use zyq_core::value::{SeqKind, Value};
 use zyq_core::{Capability, Diagnostic, Span};
 
+/// Capability needed by a global name, if any (static analysis aid).
+pub fn capability_for(name: &str) -> Option<Capability> {
+    match name {
+        "stdin" => Some(Capability::Stdin),
+        "read" | "lines" | "list_dir" => Some(Capability::FsRead),
+        "write" => Some(Capability::FsWrite),
+        "env" => Some(Capability::Env),
+        "args" => Some(Capability::Args),
+        "run" => Some(Capability::Process),
+        _ => None,
+    }
+}
+
 /// Installs every standard function on an engine instance.
 pub fn install(engine: &mut Engine) {
     engine.register_native("len", 1, Some(1), len);
@@ -68,9 +81,8 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("write", 2, Some(2), write);
     engine.register_native("list_dir", 1, Some(1), list_dir);
     engine.register_native("env", 1, Some(1), env);
-
-    // `run` belongs to lot 3: an explicit capability refusal, never simulated.
-    engine.register_native("run", 0, None, capability_denied);
+    engine.register_native("run", 1, Some(1), run);
+    engine.register_native("exit", 1, Some(1), exit);
 }
 
 fn err(code: &'static str, message: impl Into<String>, span: Span) -> Diagnostic {
@@ -491,7 +503,7 @@ fn group_by(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
         let key = engine.call_value(func, vec![item.clone()], span)?;
         let mut found = false;
         for (existing, bucket) in groups.iter_mut() {
-            if engine.values_equal(&key, existing, span)? {
+            if engine.key_identical(&key, existing) {
                 bucket.push(item.clone());
                 found = true;
                 break;
@@ -551,7 +563,7 @@ fn items(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
 fn get(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let default = args.get(2).cloned().unwrap_or(Value::None);
     match &args[0] {
-        Value::Dict(obj) => match engine.dict_lookup(obj, &args[1], span)? {
+        Value::Dict(obj) => match engine.dict_lookup(obj, &args[1]) {
             Some(value) => Ok(value),
             None => Ok(default),
         },
@@ -955,14 +967,53 @@ fn env(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
     }
 }
 
-fn capability_denied(
-    _engine: &mut Engine,
-    _args: &[Value],
-    span: Span,
-) -> Result<Value, Diagnostic> {
-    Err(err(
-        codes::CAPABILITY,
-        "capability not granted in this instance",
+fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let argv_values = collect(engine, &args[0])?;
+    let mut argv = Vec::with_capacity(argv_values.len());
+    for value in argv_values {
+        match value {
+            Value::Str(text) => argv.push(text.text.clone()),
+            other => {
+                return Err(type_error(span, "a list of strings", other.type_name()));
+            }
+        }
+    }
+    if argv.is_empty() {
+        return Err(err(codes::TYPE, "run requires a non-empty argv", span));
+    }
+    let output = engine.host_run_process(&argv, span)?;
+    let mut entries = Vec::new();
+    match (output.code, output.signal) {
+        (Some(code), _) => entries.push((Value::str("code"), Value::Int(code))),
+        (None, Some(signal)) => {
+            entries.push((Value::str("code"), Value::None));
+            entries.push((Value::str("signal"), Value::Int(signal)));
+        }
+        (None, None) => entries.push((Value::str("code"), Value::None)),
+    }
+    entries.push((Value::str("out"), Value::str(output.out)));
+    entries.push((Value::str("err"), Value::str(output.err)));
+    if output.truncated {
+        entries.push((Value::str("truncated"), Value::Bool(true)));
+    }
+    engine.make_dict(entries)
+}
+
+fn exit(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let code = int_arg(&args[0], span)?;
+    if !(0..=255).contains(&code) {
+        return Err(err(
+            codes::RANGE,
+            "exit code must be between 0 and 255",
+            span,
+        ));
+    }
+    if engine.process_exit_allowed() {
+        std::process::exit(code as i32);
+    }
+    Err(Diagnostic::runtime(
+        codes::EXIT,
+        format!("exit({code}) in embedded mode"),
         span,
     ))
 }

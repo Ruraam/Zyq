@@ -11,7 +11,7 @@ use crate::ast::{
     Program, ReduceOp, Stmt, StmtKind, StringPiece, UnaryOp,
 };
 use crate::diagnostic::{codes, Diagnostic};
-use crate::host::{Capability, Host, LineSource};
+use crate::host::{Capability, Host, LineSource, ProcessOutput};
 use crate::parser::Parser;
 use crate::span::Span;
 use crate::value::{
@@ -175,6 +175,8 @@ pub struct Engine {
     required_capabilities: HashSet<Capability>,
     used_capabilities: RefCell<HashSet<Capability>>,
     stdin_unavailable: Option<String>,
+    process_exit_allowed: bool,
+    current_source: Option<Rc<str>>,
 }
 
 impl Default for Engine {
@@ -208,6 +210,8 @@ impl Engine {
             required_capabilities: HashSet::new(),
             used_capabilities: RefCell::new(HashSet::new()),
             stdin_unavailable: None,
+            process_exit_allowed: false,
+            current_source: None,
         }
     }
 
@@ -312,6 +316,13 @@ impl Engine {
         declare(&self.globals, name, value, false);
     }
 
+    /// Sorted names currently bound at the global scope.
+    pub fn global_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.globals.borrow().vars.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
     fn host_mut(&mut self, span: Span) -> Result<&mut Box<dyn Host>, Diagnostic> {
         self.host.as_mut().ok_or_else(|| {
             runtime_error(
@@ -367,6 +378,26 @@ impl Engine {
         host.env_var(name).map_err(|d| d.localize(span))
     }
 
+    pub fn host_run_process(
+        &mut self,
+        argv: &[String],
+        span: Span,
+    ) -> Result<ProcessOutput, Diagnostic> {
+        self.require_capability(Capability::Process, span)?;
+        let host = self.host_mut(span)?;
+        host.run_process(argv).map_err(|d| d.localize(span))
+    }
+
+    /// The CLI allows `exit(code)` to terminate the process; embedded
+    /// instances keep the host alive.
+    pub fn set_process_exit_allowed(&mut self, allowed: bool) {
+        self.process_exit_allowed = allowed;
+    }
+
+    pub fn process_exit_allowed(&self) -> bool {
+        self.process_exit_allowed
+    }
+
     pub fn register_native(
         &mut self,
         name: &str,
@@ -417,6 +448,7 @@ impl Engine {
     // -- running -----------------------------------------------------------
 
     pub fn run(&mut self, source: &str) -> Result<RunOutcome, Diagnostic> {
+        self.current_source = Some(Rc::from(source));
         let program = Parser::parse_program(source)?;
         let env = self.globals.clone();
         self.exec_program(&program, &env)
@@ -469,6 +501,7 @@ impl Engine {
                     body: body.clone(),
                     env: RefCell::new(Some(env.clone())),
                     name: Some(name.clone()),
+                    source: self.current_source.clone(),
                 };
                 let value = self.alloc_closure(closure);
                 env.borrow_mut().vars.insert(
@@ -680,6 +713,7 @@ impl Engine {
                     body: body.clone(),
                     env: RefCell::new(Some(env.clone())),
                     name: None,
+                    source: self.current_source.clone(),
                 };
                 Ok(self.alloc_closure(closure))
             }
@@ -853,15 +887,23 @@ impl Engine {
                     declare(&call_env, name, value, false);
                 }
                 self.call_depth += 1;
+                // Nested closures created in this body inherit the source
+                // of the function that creates them, not the caller entry.
+                let saved_source = self.current_source.clone();
+                if let Some(source) = &closure.source {
+                    self.current_source = Some(source.clone());
+                }
                 let result = match &closure.body {
                     FuncBody::Expr(expr) => self.eval(expr, &call_env),
                     FuncBody::Block(block) => self.exec_block(block, &call_env, true),
                 };
+                self.current_source = saved_source;
                 self.call_depth -= 1;
                 match result {
                     Ok(value) => Ok(value),
                     Err(Signal::Return(value)) => Ok(value),
-                    Err(Signal::Error(diagnostic)) => Err(diagnostic),
+                    Err(Signal::Error(diagnostic)) => Err(diagnostic
+                        .with_origin(closure.source.as_ref().map(|source| source.to_string()))),
                     Err(Signal::Break) | Err(Signal::Continue) => Err(runtime_error(
                         codes::BREAK,
                         "`break`/`continue` escaped a function",
@@ -1280,7 +1322,7 @@ impl Engine {
                 for (key, value) in &left_entries {
                     let mut found = false;
                     for (other_key, other_value) in &right_entries {
-                        if self.equal_inner(key, other_key, span, seen)? {
+                        if key_identical(key, other_key) {
                             if !self.equal_inner(value, other_value, span, seen)? {
                                 return Ok(false);
                             }
@@ -1380,14 +1422,7 @@ impl Engine {
                 Value::Str(needle) => Ok(Value::Bool(text.text.contains(&needle.text))),
                 _ => Err(type_error(span, "a string needle", needle.type_name())),
             },
-            Value::Dict(obj) => {
-                for (key, _) in obj.entries.borrow().clone() {
-                    if self.equal(needle, &key, span)? {
-                        return Ok(Value::Bool(true));
-                    }
-                }
-                Ok(Value::Bool(false))
-            }
+            Value::Dict(obj) => Ok(Value::Bool(self.dict_lookup(obj, needle).is_some())),
             Value::Seq(_) | Value::Stream(_) => {
                 let mut iter = self.make_iter(collection)?;
                 loop {
@@ -1460,7 +1495,7 @@ impl Engine {
             },
             Value::Dict(obj) => {
                 self.validate_key(&index, span)?;
-                match self.dict_lookup(obj, &index, span)? {
+                match self.dict_lookup(obj, &index) {
                     Some(value) => Ok(value),
                     None => Err(Diagnostic::runtime(
                         codes::KEY,
@@ -1563,7 +1598,7 @@ impl Engine {
                 let entries = obj.entries.borrow().clone();
                 let mut position = None;
                 for (i, (key, _)) in entries.iter().enumerate() {
-                    if self.equal(&index, key, span)? {
+                    if key_identical(&index, key) {
                         position = Some(i);
                         break;
                     }
@@ -1580,19 +1615,19 @@ impl Engine {
         }
     }
 
-    pub fn dict_lookup(
-        &mut self,
-        dict: &DictObj,
-        key: &Value,
-        span: Span,
-    ) -> Result<Option<Value>, Diagnostic> {
-        let entries = dict.entries.borrow().clone();
-        for (candidate, value) in entries {
-            if self.equal(key, &candidate, span)? {
-                return Ok(Some(value));
-            }
-        }
-        Ok(None)
+    pub fn dict_lookup(&self, dict: &DictObj, key: &Value) -> Option<Value> {
+        let entries = dict.entries.borrow();
+        entries
+            .iter()
+            .find(|(candidate, _)| key_identical(key, candidate))
+            .map(|(_, value)| value.clone())
+    }
+
+    /// Dictionary key identity: type first, then equality inside the type.
+    /// Numbers compare exactly across int/float (`1` = `1.0`, `-0.0` = `0.0`),
+    /// while `true` and `1` are distinct keys.
+    pub fn key_identical(&self, left: &Value, right: &Value) -> bool {
+        key_identical(left, right)
     }
 
     fn validate_key(&self, key: &Value, span: Span) -> Result<(), Diagnostic> {
@@ -1664,7 +1699,7 @@ impl Engine {
             let snapshot = obj.entries.borrow().clone();
             let mut position = None;
             for (i, (candidate, _)) in snapshot.iter().enumerate() {
-                if self.equal(&key, candidate, span)? {
+                if key_identical(&key, candidate) {
                     position = Some(i);
                     break;
                 }
@@ -2397,6 +2432,21 @@ fn stream_closed_error(span: Span) -> Diagnostic {
         "stream is closed after an error",
         span,
     )
+}
+
+/// Type-first key identity used by dictionaries, `in` and `group_by`.
+fn key_identical(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::None, Value::None) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Str(a), Value::Str(b)) => a.text == b.text,
+        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => {
+            cmp_int_float(*a, *b) == Some(Ordering::Equal)
+        }
+        _ => false,
+    }
 }
 
 fn guard_mutation(iterating: bool, span: Span) -> Result<(), Diagnostic> {

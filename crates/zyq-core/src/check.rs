@@ -1,0 +1,377 @@
+//! `zyq check`: static analysis of syntax (done by the parser), scopes and
+//! declared capabilities. It never executes the program.
+//!
+//! Capabilities actually used can only be observed at run time; the checker
+//! reports only what is statically visible (direct references and calls).
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::{
+    AssignTarget, Block, ElseBranch, Expr, ExprKind, FuncBody, IterBody, Program, Stmt, StmtKind,
+    StringPiece,
+};
+use crate::diagnostic::{codes, Diagnostic};
+use crate::host::Capability;
+use crate::span::Span;
+
+pub struct CheckOptions<'a> {
+    /// Names available before the program runs (standard library, `stdin`).
+    pub globals: &'a HashSet<String>,
+    /// Declared capabilities; `None` means the host grants everything.
+    pub capabilities: Option<&'a HashSet<Capability>>,
+    /// Maps a global name to the capability it needs.
+    pub capability_of: fn(&str) -> Option<Capability>,
+}
+
+struct BindingKind {
+    is_const: bool,
+}
+
+struct Checker<'a> {
+    scopes: Vec<HashMap<String, BindingKind>>,
+    function_depth: usize,
+    loop_depth: usize,
+    diagnostics: Vec<Diagnostic>,
+    deferred_captures: Vec<(String, Span)>,
+    all_declared: HashSet<String>,
+    globals: &'a HashSet<String>,
+    capabilities: Option<&'a HashSet<Capability>>,
+    capability_of: fn(&str) -> Option<Capability>,
+}
+
+/// Returns every static diagnostic, in source order.
+pub fn check_program(program: &Program, options: &CheckOptions<'_>) -> Vec<Diagnostic> {
+    let mut checker = Checker {
+        scopes: vec![HashMap::new()],
+        function_depth: 0,
+        loop_depth: 0,
+        diagnostics: Vec::new(),
+        deferred_captures: Vec::new(),
+        all_declared: HashSet::new(),
+        globals: options.globals,
+        capabilities: options.capabilities,
+        capability_of: options.capability_of,
+    };
+    checker.hoist(&program.stmts);
+    for stmt in &program.stmts {
+        checker.check_stmt(stmt);
+    }
+    // A function body may capture a name declared later (closures capture by
+    // reference); only names declared nowhere are errors.
+    let deferred = std::mem::take(&mut checker.deferred_captures);
+    for (name, span) in deferred {
+        if !checker.all_declared.contains(&name) && !checker.globals.contains(&name) {
+            checker.diagnostics.push(Diagnostic::runtime(
+                codes::UNDEFINED,
+                format!("undefined name `{name}`"),
+                span,
+            ));
+        }
+    }
+    checker.diagnostics
+}
+
+impl Checker<'_> {
+    fn declare(&mut self, name: &str, is_const: bool) {
+        self.all_declared.insert(name.to_string());
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_string(), BindingKind { is_const });
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<&BindingKind> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(binding) = scope.get(name) {
+                return Some(binding);
+            }
+        }
+        None
+    }
+
+    fn hoist(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            if let StmtKind::FuncDecl { name, .. } = &stmt.kind {
+                self.declare(name, false);
+            }
+        }
+    }
+
+    fn require_capability(&mut self, capability: Capability, span: Span) {
+        if let Some(allowed) = self.capabilities {
+            if !allowed.contains(&capability) {
+                self.diagnostics.push(Diagnostic::runtime(
+                    codes::CAPABILITY,
+                    format!(
+                        "capability `{}` is required but not declared",
+                        capability.name()
+                    ),
+                    span,
+                ));
+            }
+        }
+    }
+
+    fn check_name(&mut self, name: &str, span: Span) {
+        if self.lookup(name).is_some() {
+            return;
+        }
+        if self.globals.contains(name) {
+            if let Some(capability) = (self.capability_of)(name) {
+                self.require_capability(capability, span);
+            }
+            return;
+        }
+        if self.function_depth > 0 {
+            self.deferred_captures.push((name.to_string(), span));
+            return;
+        }
+        self.diagnostics.push(Diagnostic::runtime(
+            codes::UNDEFINED,
+            format!("undefined name `{name}`"),
+            span,
+        ));
+    }
+
+    fn check_block(&mut self, block: &Block) {
+        self.scopes.push(HashMap::new());
+        self.hoist(&block.stmts);
+        for stmt in &block.stmts {
+            self.check_stmt(stmt);
+        }
+        self.scopes.pop();
+    }
+
+    fn check_body(&mut self, body: &FuncBody) {
+        match body {
+            FuncBody::Expr(expr) => self.check_expr(expr),
+            FuncBody::Block(block) => self.check_block(block),
+        }
+    }
+
+    fn check_stmt(&mut self, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::Emit(exprs) => {
+                for expr in exprs {
+                    self.check_expr(expr);
+                }
+            }
+            StmtKind::Const { name, value } => {
+                self.check_expr(value);
+                self.declare(name, true);
+            }
+            StmtKind::Local { name, value } => {
+                self.check_expr(value);
+                self.declare(name, false);
+            }
+            StmtKind::FuncDecl { params, body, .. } => {
+                self.scopes.push(HashMap::new());
+                for param in params {
+                    self.declare(param, false);
+                }
+                self.function_depth += 1;
+                let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
+                self.check_body(body);
+                self.loop_depth = saved_loop_depth;
+                self.function_depth -= 1;
+                self.scopes.pop();
+            }
+            StmtKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.check_expr(cond);
+                self.check_block(then_block);
+                match else_branch {
+                    Some(ElseBranch::Block(block)) => self.check_block(block),
+                    Some(ElseBranch::If(stmt)) => self.check_stmt(stmt),
+                    None => {}
+                }
+            }
+            StmtKind::While { cond, body } => {
+                self.check_expr(cond);
+                self.loop_depth += 1;
+                self.check_block(body);
+                self.loop_depth -= 1;
+            }
+            StmtKind::Iter { var, source, body } => {
+                self.check_expr(source);
+                self.scopes.push(HashMap::new());
+                self.declare(var, false);
+                self.loop_depth += 1;
+                match body {
+                    IterBody::Block(block) => self.check_block(block),
+                    IterBody::Stmt(stmt) => self.check_stmt(stmt),
+                }
+                self.loop_depth -= 1;
+                self.scopes.pop();
+            }
+            StmtKind::Return(value) => {
+                if self.function_depth == 0 {
+                    self.diagnostics.push(Diagnostic::runtime(
+                        codes::RETURN,
+                        "`return` outside a function",
+                        stmt.span,
+                    ));
+                }
+                if let Some(value) = value {
+                    self.check_expr(value);
+                }
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                if self.loop_depth == 0 {
+                    let keyword = if matches!(stmt.kind, StmtKind::Break) {
+                        "break"
+                    } else {
+                        "continue"
+                    };
+                    self.diagnostics.push(Diagnostic::runtime(
+                        codes::BREAK,
+                        format!("`{keyword}` outside a loop"),
+                        stmt.span,
+                    ));
+                }
+            }
+            StmtKind::Assign { target, value } => {
+                self.check_expr(value);
+                match target {
+                    AssignTarget::Name(name) => {
+                        let existing = self.lookup(name).map(|binding| binding.is_const);
+                        match existing {
+                            Some(true) => self.diagnostics.push(Diagnostic::runtime(
+                                codes::CONST,
+                                format!("cannot reassign constant `{name}`"),
+                                stmt.span,
+                            )),
+                            Some(false) => {}
+                            None => self.declare(name, false),
+                        }
+                    }
+                    AssignTarget::Index { base, index } => {
+                        self.check_expr(base);
+                        self.check_expr(index);
+                    }
+                }
+            }
+            StmtKind::Expr(expr) => self.check_expr(expr),
+        }
+    }
+
+    fn check_expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::NoneLit
+            | ExprKind::BoolLit(_)
+            | ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_) => {}
+            ExprKind::StrLit(pieces) => {
+                for piece in pieces {
+                    if let StringPiece::Expr(expr) = piece {
+                        self.check_expr(expr);
+                    }
+                }
+            }
+            ExprKind::Ident(name) => self.check_name(name, expr.span),
+            ExprKind::List(items) => {
+                for item in items {
+                    self.check_expr(item);
+                }
+            }
+            ExprKind::Dict(entries) => {
+                for (key, value) in entries {
+                    self.check_expr(key);
+                    self.check_expr(value);
+                }
+            }
+            ExprKind::Lambda { params, body } => {
+                self.scopes.push(HashMap::new());
+                for param in params {
+                    self.declare(param, false);
+                }
+                self.function_depth += 1;
+                let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
+                self.check_body(body);
+                self.loop_depth = saved_loop_depth;
+                self.function_depth -= 1;
+                self.scopes.pop();
+            }
+            ExprKind::Unary { operand, .. } => self.check_expr(operand),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.check_expr(lhs);
+                self.check_expr(rhs);
+            }
+            ExprKind::Range { start, end, step } => {
+                self.check_expr(start);
+                self.check_expr(end);
+                if let Some(step) = step {
+                    self.check_expr(step);
+                }
+            }
+            ExprKind::Pipe { source, stage, .. } => {
+                self.check_expr(source);
+                self.check_expr(stage);
+            }
+            ExprKind::Call { callee, args } => {
+                self.check_expr(callee);
+                for arg in args {
+                    self.check_expr(arg);
+                }
+            }
+            ExprKind::Index { base, index } => {
+                self.check_expr(base);
+                self.check_expr(index);
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                self.check_expr(cond);
+                self.check_block(then_block);
+                self.check_block(else_block);
+            }
+            ExprKind::Block(block) => self.check_block(block),
+            ExprKind::Reduction { operand, .. } => self.check_expr(operand),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::Parser;
+    use std::collections::HashSet;
+
+    fn no_capability(_: &str) -> Option<Capability> {
+        None
+    }
+
+    fn diagnostics(source: &str) -> Vec<Diagnostic> {
+        let program = Parser::parse_program(source).unwrap();
+        let globals = HashSet::new();
+        let options = CheckOptions {
+            globals: &globals,
+            capabilities: None,
+            capability_of: no_capability,
+        };
+        check_program(&program, &options)
+    }
+
+    #[test]
+    fn forward_capture_is_not_an_error() {
+        assert!(diagnostics("f()=x\nx=1\n>f()").is_empty());
+    }
+
+    #[test]
+    fn truly_undefined_names_are_reported() {
+        let found = diagnostics("f()=x");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, codes::UNDEFINED);
+    }
+
+    #[test]
+    fn break_inside_a_function_does_not_see_the_outer_loop() {
+        let found = diagnostics("i:1..1 { f()={break}; f() }");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, codes::BREAK);
+    }
+}
