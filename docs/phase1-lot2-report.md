@@ -261,3 +261,84 @@ Limites restantes : inchangées (pas de bac à sable de chemins, arithmétique
 directe sur flux non fusionnée, interruptions de lecture non simulées,
 `write` non atomique, garde de profondeur et arène O(n) documentées,
 ARMv7 non exécuté).
+
+## Clôture lot 2 — résidu BUG-06
+
+Correction finale du 2026-12-23.
+
+- Base vérifiée : head `856e22c4ed47f222a2d66bbc3878b3f0acd926e1`.
+- SHA du commit de correction : `70713ad57d2ca5b9773533fd0454df8b37a472a3`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### Résidu corrigé
+
+La localisation couvrait les appels natifs mais pas les chemins d'exécution
+des boucles et des réductions. Désormais :
+
+- boucle d'itération : erreur de tirage localisée sur l'expression source ;
+- réduction `+/`/`*/` : erreur localisée sur l'expression de réduction ;
+- chaînes dérivées : localisation sur le span de la chaîne avant
+  propagation ;
+- pipelines imbriqués, affichage et interpolation : même convention ;
+- `Diagnostic::localize` ne remplace jamais un span déjà renseigné
+  (test unitaire dédié).
+
+Sorties réelles (release) :
+
+```
+$ printf 'ok\n\xff' | zyq --json -e 'x=1; i:stdin { >i }'
+ok
+{"code":"E_IO",...,"span":{"start":7,"end":12,"line":1,"column":8,"end_line":1,"end_column":13}}
+
+$ printf '1\n\xff' | zyq --json -e 'x=1; >+/(stdin|num)'
+{"code":"E_IO",...,"span":{"start":9,"end":18,"line":1,"column":10,"end_line":1,"end_column":19}}
+```
+
+### Validation ARM64 (cinq commandes)
+
+```
+cargo fmt --all -- --check        → exit 0, aucune sortie
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 149/149 (45 CLI, 57 core, 10 capacités, 37 sémantique)
+cargo test --workspace --release → 149/149
+cargo build --release            → OK
+```
+
+146 tests du lot 2-bis conservés, 3 nouveaux, aucun supprimé ni affaibli.
+
+### Qualification x86-64
+
+Cible `x86_64-unknown-linux-musl` (statique), exécutée sous `qemu-x86_64` :
+
+```
+cargo test -p zyq-core -p zyq-std --target x86_64-unknown-linux-musl
+  zyq-core  unittests          57 passed
+  zyq-std   capabilities.rs    10 passed
+  zyq-std   semantics.rs       37 passed
+  (104 tests x86-64, 0 échec)
+
+cargo build -p zyq-cli --target x86_64-unknown-linux-musl → OK
+qemu-x86_64 …/zyq -e '2+3*4'                              → 14
+printf 'a\nERROR\nb\n' | qemu-x86_64 …/zyq -e '>count(stdin|?contains(_,"ERROR"))' → 1
+qemu-x86_64 …/zyq -e 'a=[2,4,6]; >a|(_*2)*2+1'            → [9, 17, 25]
+```
+
+Les tests CLI complets ne sont pas exécutés sous x86-64 : ils relancent le
+binaire sans binfmt/qemu enregistré. La qualification x86-64 couvre donc
+104 tests en processus et un smoke test CLI réel ; ARM64 couvre la suite
+complète. ARMv7 reste à qualifier.
+
+### Binaire ARM64 final
+
+- Taille : `1 140 872` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `1093ca51d67443b32a001afc19e57b4e338b756fbe849689ea624d6b251d17ac`.
+
+### Critères de clôture
+
+Conformité fonctionnelle, non-régression, qualification technique et
+documentation sont couvertes par ce rapport. Le commit final est poussé sur
+la branche dédiée ; les audits indépendants de Muse et ChatGPT, puis la
+validation de Rom, restent nécessaires avant toute fusion. Aucun lot 3
+n'est engagé.
