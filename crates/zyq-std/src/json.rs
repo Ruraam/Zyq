@@ -102,7 +102,9 @@ impl<'a> JsonParser<'a> {
 
     fn parse_value(&mut self, engine: &mut Engine) -> Result<Value, Diagnostic> {
         engine.checkpoint(self.span)?;
-        if self.depth >= JSON_DEPTH_LIMIT {
+        // The limit counts containers, identically for parsing and
+        // serialization: 128 nested containers are allowed, 129 are not.
+        if matches!(self.peek(), Some(b'[' | b'{')) && self.depth >= JSON_DEPTH_LIMIT {
             return Err(Diagnostic::runtime(
                 codes::DEPTH,
                 "JSON nesting is too deep",
@@ -404,7 +406,7 @@ impl JsonWriter {
         pretty: bool,
         indent: usize,
     ) -> Result<(), Diagnostic> {
-        if depth > JSON_DEPTH_LIMIT {
+        if matches!(value, Value::List(_) | Value::Dict(_)) && depth >= JSON_DEPTH_LIMIT {
             return Err(Diagnostic::runtime(
                 codes::DEPTH,
                 "JSON nesting is too deep",

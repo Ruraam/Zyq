@@ -35,9 +35,9 @@ pour les erreurs, JSON (même code, même position). `fb` = fallback.
 
 | ID | Programme complet | Fixtures/capacités | stdout exact | stderr / position | Code | Propriétés |
 |---|---|---|---|---|---|---|
-| J01 | `>from_json("{\"a\":1}")` | — | `{"a": 1}` | — | 0 | null/objets/ordre |
+| J01 | `>from_json("\{\"a\":1}")` | — | `{"a": 1}` | — | 0 | null/objets/ordre |
 | J02 | `>from_json("9007199254740993")` | — | `9007199254740993` | — | 0 | i64 exact >2^53 |
-| J03 | `from_json("{\"a\":1,\"a\":2}")` | — | — | `E_JSON` offset 7, clé `a` dupliquée | 1 | clé dupliquée refusée |
+| J03 | `from_json("\{\"a\":1,\"a\":2}")` | — | — | `E_JSON` offset 7, clé `a` dupliquée | 1 | clé dupliquée refusée |
 | J04 | `>from_json("bad") ?? "fb"` | — | `fb` | `last_error()` = `E_JSON` | 0 | lecture récupérable |
 | J05 | `x=1e308*10.0; n=x-x; to_json(n)` | — | — | `E_JSON` non récupérable | 1 | NaN refusé, jamais null |
 | J06 | `d={}; d["self"]=d; to_json(d)` | — | — | `E_JSON` | 1 | cycle refusé |

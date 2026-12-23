@@ -207,3 +207,56 @@ fn coalesce_never_hides_programming_or_resource_errors() {
         .unwrap();
     assert_eq!(engine.emitted_lines(), vec!["0"]);
 }
+
+#[test]
+fn depth_limit_is_consistent_between_parse_and_serialize() {
+    // 128 nested lists round-trip through both directions.
+    assert_eq!(
+        ok("a=1; i:1..128 { a=[a] }; s=to_json(a); b=from_json(s); >a==b"),
+        "true"
+    );
+    // 129 containers are refused by the serializer.
+    assert_eq!(
+        error("a=1; i:1..129 { a=[a] }; to_json(a)").code,
+        codes::DEPTH
+    );
+    // 128 nested arrays parse; 129 are refused.
+    let deep = format!("{}1{}", "[".repeat(128), "]".repeat(128));
+    assert_eq!(ok(&format!(r#">type(from_json("{deep}"))"#)), "list");
+    let deeper = format!("{}1{}", "[".repeat(129), "]".repeat(129));
+    let diagnostic = error(&format!(r#"from_json("{deeper}")"#));
+    assert_eq!(diagnostic.code, codes::DEPTH);
+    assert!(!diagnostic.recoverable);
+}
+
+#[test]
+fn serialization_respects_resource_limits() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.run("x=list(1..100000)").unwrap();
+    engine.set_fuel(4);
+    assert_eq!(engine.run("to_json(x)").unwrap_err().code, codes::FUEL);
+
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.run("x=[1,2,3]").unwrap();
+    engine.set_deadline(std::time::Instant::now());
+    assert_eq!(
+        engine.run("to_json_pretty(x)").unwrap_err().code,
+        codes::DEADLINE
+    );
+
+    let mut engine = Engine::new();
+    install(&mut engine);
+    let long = "a".repeat(10_000);
+    engine.run(&format!("x={{\"k\":\"{long}\"}}")).unwrap();
+    engine.set_memory_limit(Some(1024));
+    assert_eq!(engine.run("to_json(x)").unwrap_err().code, codes::MEMORY);
+
+    // Resource diagnostics are never recovered by ??.
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.run("x=list(1..100000)").unwrap();
+    engine.set_fuel(4);
+    assert_eq!(engine.run("to_json(x) ?? 0").unwrap_err().code, codes::FUEL);
+}
