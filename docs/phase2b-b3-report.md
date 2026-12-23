@@ -267,3 +267,66 @@ différé, `flatten`/`enumerate` hors types spécifiés = `E_TYPE`, recherche
 de clé linéaire, mémoire approximative, Bionic natif et ARMv7 non
 qualifiés, B4–B5 non engagés. Audits indépendants Muse et ChatGPT requis
 sur ce commit ; fusion et B4 après validation de Rom.
+
+## B3-quater — budgets des branches matérialisées
+
+Correction exclusivement B3-R01 du 2026-12-23.
+
+- Base vérifiée : head `f7fb2b46893499be4b724add966a1478a14fba60`.
+- SHA du commit de correction : `6b3477cd620a9248c37680491b071284c4396e51`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+Les parcours et copies internes des branches matérialisées de
+`flatten_value`, `zip_values` et `enumerate_value` consomment désormais le
+budget coopératif (checkpoints fuel/échéance à granularité bornée, tous
+les 256 éléments), en plus des contrôles mémoire qui ne les remplacent pas.
+La copie d'une sous-liste entière par `flatten` est découpée élément par
+élément : elle ne peut plus échapper au budget.
+
+Tests ciblés avec collections construites **avant** application des
+limites, pour isoler le travail réel des primitives :
+
+```
+x=list(1..100000)
+set_fuel(4) ; flatten([x]) / zip(x,x) / enumerate(x)  → E_FUEL
+                  (et avec ?? [] : E_FUEL, non récupéré)
+x=list(1..1000000)
+set_deadline_after(1 ms) ; flatten([x])                → E_DEADLINE
+limite mémoire ; flatten([sub])                        → E_MEMORY
+                  (et avec ?? [] : E_MEMORY, non récupéré)
+```
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 262/262
+cargo test --workspace --release → 262/262
+cargo build --release            → OK
+```
+
+Détail ARM64 : 73 CLI, 86 core, 21 capacités, 13 collections, 16 JSON,
+42 sémantique, 11 chaînes. Les 260 tests précédents sont conservés ;
+2 nouveaux, aucun supprimé, ignoré ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 86 core, 21 capacités, 13 collections, 16 JSON,
+42 sémantique, 11 chaînes, soit **189 tests x86-64** sans échec. ARMv7
+explicitement non qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 464 768` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `cd2522effdd74c763ccd14285130c9276f00d553e9c6f892dfcd2ccae6725599`.
+
+### Limites restantes
+
+Inchangées : un élément supplémentaire peut être consommé avant `E_LENGTH`
+différé, `flatten`/`enumerate` hors types spécifiés = `E_TYPE`, recherche
+de clé linéaire, mémoire approximative, Bionic natif et ARMv7 non
+qualifiés, B4–B5 non engagés. Audits indépendants Muse et ChatGPT requis
+sur ce commit ; fusion et B4 après validation de Rom.
