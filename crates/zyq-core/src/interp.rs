@@ -545,6 +545,23 @@ impl Engine {
 
     fn run_inner(&mut self, source: &str) -> Result<RunOutcome, Diagnostic> {
         self.current_source = Some(Rc::from(source));
+        // Each evaluation re-checks the budget, even with no statement to run.
+        if self.fuel == Some(0) {
+            return Err(runtime_error(
+                codes::FUEL,
+                "fuel exhausted",
+                Span::default(),
+            ));
+        }
+        if let Some(deadline) = self.deadline {
+            if Instant::now() >= deadline {
+                return Err(runtime_error(
+                    codes::DEADLINE,
+                    "deadline exceeded",
+                    Span::default(),
+                ));
+            }
+        }
         let program = Parser::parse_program(source)?;
         let env = self.globals.clone();
         let outcome = self.exec_program(&program, &env)?;
@@ -607,6 +624,22 @@ impl Engine {
         }
         if self.memory_limit.is_some() && self.steps.is_multiple_of(32) {
             self.check_memory(span)?;
+        }
+        Ok(())
+    }
+
+    /// Checks the approximate memory budget including bytes that a native
+    /// is still materializing (not yet registered in the arena).
+    pub fn check_memory_hint(&self, hint: usize, span: Span) -> Result<(), Diagnostic> {
+        if let Some(limit) = self.memory_limit {
+            let used = self.arena.live_bytes().saturating_add(hint);
+            if used > limit {
+                return Err(runtime_error(
+                    codes::MEMORY,
+                    format!("instance memory limit exceeded (approximate): {used} > {limit} bytes"),
+                    span,
+                ));
+            }
         }
         Ok(())
     }
@@ -2200,6 +2233,7 @@ impl Engine {
         if core.failed.get() {
             return Err(stream_closed_error(core.span));
         }
+        self.tick(core.span)?;
         match self.stream_next_inner(core) {
             Ok(Some(value)) => Ok(Some(value)),
             Ok(None) => {
@@ -3653,6 +3687,30 @@ mod lot2_core_tests {
         assert_eq!(error.code, codes::IO);
         assert_eq!(error.span.start, 1, "span of the reduction");
     }
+
+    #[test]
+    fn fuel_covers_stream_traversal() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let lines: Vec<Result<String, &'static str>> =
+            (0..100).map(|i| Ok(i.to_string())).collect();
+        let stream = engine.make_line_stream(fake(lines, &pulls, &dropped), Span::default());
+        engine.set_fuel(4);
+        let mut iter = engine.iterate(&stream).unwrap();
+        let mut error = None;
+        loop {
+            match engine.next_item(&mut iter) {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(diagnostic) => {
+                    error = Some(diagnostic);
+                    break;
+                }
+            }
+        }
+        assert_eq!(error.unwrap().code, codes::FUEL);
+    }
 }
 
 #[cfg(test)]
@@ -3847,5 +3905,36 @@ mod lot4_tests {
             .run("a=1; b=1; i:1..2000 { a=[a]; b=[b] }; >a==b")
             .unwrap_err();
         assert_eq!(error.code, codes::DEPTH);
+    }
+    #[test]
+    fn an_expired_deadline_is_checked_on_each_new_evaluation() {
+        let mut engine = Engine::new();
+        engine.set_deadline(std::time::Instant::now());
+        assert_eq!(engine.run("1+1").unwrap_err().code, codes::DEADLINE);
+        // Reused instance: the second evaluation must fail too.
+        assert_eq!(engine.run("1+1").unwrap_err().code, codes::DEADLINE);
+        // Even an evaluation with no statement to tick.
+        assert_eq!(engine.run("").unwrap_err().code, codes::DEADLINE);
+    }
+
+    #[test]
+    fn exhausted_fuel_fails_before_the_first_instruction() {
+        let mut engine = Engine::new();
+        engine.set_fuel(0);
+        assert_eq!(engine.run("").unwrap_err().code, codes::FUEL);
+    }
+
+    #[test]
+    fn memory_hint_accounts_in_progress_materialization() {
+        let mut engine = Engine::new();
+        engine.set_memory_limit(Some(1024));
+        assert_eq!(
+            engine
+                .check_memory_hint(2048, Span::default())
+                .unwrap_err()
+                .code,
+            codes::MEMORY
+        );
+        assert!(engine.check_memory_hint(512, Span::default()).is_ok());
     }
 }

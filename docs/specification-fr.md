@@ -196,8 +196,10 @@ capacités sont accordées par l'hôte uniquement. Les fonctions natives de
 l'hôte sont du code de confiance hors confinement ; une réentrée de `run`
 est `E_REENTRANT`, jamais une panique. Fuel, échéance et limite mémoire
 approximative optionnels arrêtent un programme emballé par
-`E_FUEL`/`E_DEADLINE`/`E_MEMORY` ; un appel natif bloquant n'est pas
-préempté. Le budget de profondeur d'appel est configurable. Les
+`E_FUEL`/`E_DEADLINE`/`E_MEMORY` ; le budget est revérifié au début de
+chaque évaluation et à chaque élément de flux/collection, et le contrôle
+mémoire inclut les matérialisations en cours. Un appel natif bloquant
+n'est pas préempté. Le budget de profondeur d'appel est configurable. Les
 traversées de valeurs (affichage, égalité structurelle, conversion hôte)
 sont bornées ; dépassement = `E_DEPTH`. Sans
 terminal ni `--repl`, `zyq` affiche l'usage et sort 2.

@@ -359,3 +359,20 @@ fn deferred_exit_is_returned_to_the_host() {
     let outcome = engine.run("list(1..3|(_+exit(7)))").unwrap();
     assert_eq!(outcome.exit.map(|signal| signal.0), Some(7));
 }
+
+#[test]
+fn fuel_covers_stream_filter_traversal() {
+    let state = state_with_stdin(
+        &(0..100)
+            .map(|i| format!("line{i}"))
+            .collect::<Vec<_>>()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    engine.set_fuel(4);
+    let error = engine.run(r#">count(stdin|?(_=="never"))"#).unwrap_err();
+    assert_eq!(error.code, codes::FUEL);
+}

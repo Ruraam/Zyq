@@ -107,12 +107,16 @@ fn int_arg(value: &Value, span: Span) -> Result<i64, Diagnostic> {
     }
 }
 
-fn collect(engine: &mut Engine, value: &Value) -> Result<Vec<Value>, Diagnostic> {
+fn collect(engine: &mut Engine, value: &Value, span: Span) -> Result<Vec<Value>, Diagnostic> {
     let mut iter = engine.iterate(value)?;
     let mut items = Vec::new();
     while let Some(item) = engine.next_item(&mut iter)? {
         items.push(item);
+        if items.len().is_multiple_of(256) {
+            engine.check_memory_hint(items.capacity() * std::mem::size_of::<Value>(), span)?;
+        }
     }
+    engine.check_memory_hint(items.capacity() * std::mem::size_of::<Value>(), span)?;
     Ok(items)
 }
 
@@ -217,7 +221,7 @@ fn last(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
             .map(|c| Value::str(c.to_string()))
             .ok_or_else(|| empty_error(span)),
         other => {
-            let items = collect(engine, other)?;
+            let items = collect(engine, other, span)?;
             items.into_iter().last().ok_or_else(|| empty_error(span))
         }
     }
@@ -282,7 +286,7 @@ fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
 }
 
 fn sort(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    let mut values = collect(engine, &args[0])?;
+    let mut values = collect(engine, &args[0], span)?;
     let mut failure = None;
     values.sort_by(|a, b| {
         if failure.is_none() {
@@ -355,7 +359,7 @@ fn unique_key(value: &Value, span: Span) -> Result<UniqueKey, Diagnostic> {
 }
 
 fn unique(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    let items = collect(engine, &args[0])?;
+    let items = collect(engine, &args[0], span)?;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for item in items {
@@ -435,6 +439,10 @@ fn map(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 out.push(engine.call_value(func, vec![item], span)?);
+                if out.len().is_multiple_of(256) {
+                    engine
+                        .check_memory_hint(out.capacity() * std::mem::size_of::<Value>(), span)?;
+                }
             }
             Ok(engine.make_list(out))
         }
@@ -462,6 +470,12 @@ fn filter(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
                 let keep = engine.call_value(func, vec![item.clone()], span)?;
                 if bool_arg(&keep, span)? {
                     out.push(item);
+                    if out.len().is_multiple_of(256) {
+                        engine.check_memory_hint(
+                            out.capacity() * std::mem::size_of::<Value>(),
+                            span,
+                        )?;
+                    }
                 }
             }
             Ok(engine.make_list(out))
@@ -532,26 +546,32 @@ fn group_by(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
 
 fn keys(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
-        Value::Dict(obj) => Ok(engine.make_list(
-            obj.entries
+        Value::Dict(obj) => {
+            let keys: Vec<Value> = obj
+                .entries
                 .borrow()
                 .iter()
                 .map(|(key, _)| key.clone())
-                .collect(),
-        )),
+                .collect();
+            engine.check_memory_hint(keys.capacity() * std::mem::size_of::<Value>(), span)?;
+            Ok(engine.make_list(keys))
+        }
         other => Err(type_error(span, "a dict", other.type_name())),
     }
 }
 
 fn values(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
-        Value::Dict(obj) => Ok(engine.make_list(
-            obj.entries
+        Value::Dict(obj) => {
+            let values: Vec<Value> = obj
+                .entries
                 .borrow()
                 .iter()
                 .map(|(_, value)| value.clone())
-                .collect(),
-        )),
+                .collect();
+            engine.check_memory_hint(values.capacity() * std::mem::size_of::<Value>(), span)?;
+            Ok(engine.make_list(values))
+        }
         other => Err(type_error(span, "a dict", other.type_name())),
     }
 }
@@ -561,7 +581,10 @@ fn items(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
         Value::Dict(obj) => {
             let entries = obj.entries.borrow().clone();
             let mut out = Vec::with_capacity(entries.len());
-            for (key, value) in entries {
+            for (index, (key, value)) in entries.into_iter().enumerate() {
+                if index > 0 && index.is_multiple_of(256) {
+                    engine.checkpoint(span)?;
+                }
                 out.push(engine.make_list(vec![key, value]));
             }
             Ok(engine.make_list(out))
@@ -632,8 +655,8 @@ fn copy(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     }
 }
 
-fn list(engine: &mut Engine, args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
-    let items = collect(engine, &args[0])?;
+fn list(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let items = collect(engine, &args[0], span)?;
     Ok(engine.make_list(items))
 }
 
@@ -788,13 +811,20 @@ fn split(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
     if separator.is_empty() {
         return Err(err(codes::RANGE, "split separator cannot be empty", span));
     }
-    let parts: Vec<Value> = text.split(separator).map(Value::str).collect();
+    let mut parts = Vec::new();
+    for part in text.split(separator) {
+        parts.push(Value::str(part));
+        if parts.len().is_multiple_of(256) {
+            engine.checkpoint(span)?;
+            engine.check_memory_hint(parts.capacity() * std::mem::size_of::<Value>(), span)?;
+        }
+    }
     Ok(engine.make_list(parts))
 }
 
 fn join(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let separator = string_arg(&args[1], span)?;
-    let items = collect(engine, &args[0])?;
+    let items = collect(engine, &args[0], span)?;
     let mut parts = Vec::with_capacity(items.len());
     for item in items {
         match item {
@@ -978,7 +1008,7 @@ fn env(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
 }
 
 fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    let argv_values = collect(engine, &args[0])?;
+    let argv_values = collect(engine, &args[0], span)?;
     let mut argv = Vec::with_capacity(argv_values.len());
     for value in argv_values {
         match value {
