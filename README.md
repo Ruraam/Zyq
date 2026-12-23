@@ -126,7 +126,7 @@ cargo build --release
 
 Phase 1 is complete. Lots 1–4 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public embeddable API with hardened fuel, deadline, memory, and depth limits — covered by 204 automated tests, audited independently, with zero external dependencies and no `unsafe`.
 
-Next: phase 2B — native JSON and a standard-library extension (22 functions), specified in [docs/specification-2b-en.md](docs/specification-2b-en.md) and pending joint audit before any implementation; roadmap in [docs/phase-2-roadmap.md](docs/phase-2-roadmap.md). Benchmarks come after correctness: ZYQ makes no performance claim it has not measured.
+Next: phase 2B — native JSON and a standard-library extension (24 functions), specified in [docs/specification-2b-en.md](docs/specification-2b-en.md) and pending joint audit before any implementation; roadmap in [docs/phase-2-roadmap.md](docs/phase-2-roadmap.md). Benchmarks come after correctness: ZYQ makes no performance claim it has not measured.
 
 ## Documentation
 
