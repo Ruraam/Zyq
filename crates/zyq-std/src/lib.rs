@@ -950,9 +950,15 @@ fn is_dir(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
     Ok(Value::Bool(engine.host_path_is_dir(path, span)?))
 }
 
-fn charge(engine: &mut Engine, work: &mut usize, span: Span) -> Result<(), Diagnostic> {
-    *work += 1;
-    if work.is_multiple_of(WORK_QUANTUM) {
+fn charge(
+    engine: &mut Engine,
+    work: &mut usize,
+    amount: usize,
+    span: Span,
+) -> Result<(), Diagnostic> {
+    *work += amount;
+    if *work >= WORK_QUANTUM {
+        *work = 0;
         engine.checkpoint(span)?;
     }
     Ok(())
@@ -966,7 +972,7 @@ fn basename(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     let mut end = bytes.len();
     while end > 0 && bytes[end - 1] == b'/' {
         end -= 1;
-        charge(engine, &mut work, span)?;
+        charge(engine, &mut work, 1, span)?;
     }
     let result = if end == 0 {
         if text.is_empty() {
@@ -978,12 +984,11 @@ fn basename(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
         let mut start = end;
         while start > 0 && bytes[start - 1] != b'/' {
             start -= 1;
-            charge(engine, &mut work, span)?;
+            charge(engine, &mut work, 1, span)?;
         }
         &text[start..end]
     };
-    engine.check_memory_hint(result.len(), span)?;
-    Ok(Value::str(result))
+    copy_result(engine, result, span)
 }
 
 /// Lexical dirname on Unix rules; no filesystem access, no normalization.
@@ -997,7 +1002,7 @@ fn dirname(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
     let mut end = bytes.len();
     while end > 0 && bytes[end - 1] == b'/' {
         end -= 1;
-        charge(engine, &mut work, span)?;
+        charge(engine, &mut work, 1, span)?;
     }
     let result = if end == 0 {
         "/"
@@ -1005,12 +1010,12 @@ fn dirname(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
         let mut start = end;
         while start > 0 && bytes[start - 1] != b'/' {
             start -= 1;
-            charge(engine, &mut work, span)?;
+            charge(engine, &mut work, 1, span)?;
         }
         let mut parent_end = start;
         while parent_end > 0 && bytes[parent_end - 1] == b'/' {
             parent_end -= 1;
-            charge(engine, &mut work, span)?;
+            charge(engine, &mut work, 1, span)?;
         }
         if parent_end == 0 {
             if text.starts_with('/') {
@@ -1022,21 +1027,24 @@ fn dirname(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
             &text[..parent_end]
         }
     };
-    engine.check_memory_hint(result.len(), span)?;
-    Ok(Value::str(result))
+    copy_result(engine, result, span)
 }
 
 fn join_path(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    let parts = collect(engine, &args[0], span)?;
-    let mut strings: Vec<&str> = Vec::with_capacity(parts.len());
+    // Exactly a list of strings: never consume a stream or another iterable.
+    let Value::List(obj) = &args[0] else {
+        return Err(type_error(span, "a list of strings", args[0].type_name()));
+    };
+    let parts = engine.snapshot_budgeted(obj, span)?;
+    for part in &parts {
+        if !matches!(part, Value::Str(_)) {
+            return Err(type_error(span, "a list of strings", part.type_name()));
+        }
+    }
     let mut total = 0usize;
     for part in &parts {
-        match part {
-            Value::Str(text) => {
-                total = total.saturating_add(text.text.len() + 1);
-                strings.push(&text.text);
-            }
-            other => return Err(type_error(span, "a list of strings", other.type_name())),
+        if let Value::Str(text) = part {
+            total = total.saturating_add(text.text.len() + 1);
         }
     }
     engine.check_memory_hint(total, span)?;
@@ -1044,16 +1052,19 @@ fn join_path(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, D
     out.try_reserve_exact(total)
         .map_err(|_| err(codes::MEMORY, "cannot allocate the joined path", span))?;
     let mut work = 0usize;
-    for (index, part) in strings.iter().enumerate() {
-        if part.starts_with('/') {
+    for (index, part) in parts.iter().enumerate() {
+        let Value::Str(text) = part else {
+            unreachable!("validated above")
+        };
+        if text.text.starts_with('/') {
             out.clear();
         } else if index > 0 && !out.is_empty() && !out.ends_with('/') {
             out.push('/');
-            charge(engine, &mut work, span)?;
+            charge(engine, &mut work, 1, span)?;
         }
-        for c in part.chars() {
+        for c in text.text.chars() {
             out.push(c);
-            charge(engine, &mut work, span)?;
+            charge(engine, &mut work, c.len_utf8(), span)?;
         }
     }
     Ok(Value::str(out))

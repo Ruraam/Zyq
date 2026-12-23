@@ -638,3 +638,29 @@ fn b4_host_file_primitives() {
         codes::CAPABILITY
     );
 }
+
+#[test]
+fn b4_join_path_requires_a_real_list_of_strings() {
+    let state = state_with_stdin(&["a", "b"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        engine.run("join_path(stdin)").unwrap_err().code,
+        codes::TYPE
+    );
+    // The stream was not consumed by the rejected call.
+    engine.run(">first(stdin)").unwrap();
+    assert_eq!(engine.emitted_lines(), vec!["a"]);
+
+    let mut engine = Engine::new();
+    install(&mut engine);
+    assert_eq!(engine.run("join_path(1..3)").unwrap_err().code, codes::TYPE);
+    assert_eq!(
+        engine.run(r#"join_path("abc")"#).unwrap_err().code,
+        codes::TYPE
+    );
+    assert_eq!(
+        engine.run(r#"join_path([1,"a"])"#).unwrap_err().code,
+        codes::TYPE
+    );
+}

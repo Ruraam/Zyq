@@ -658,8 +658,8 @@ fn call_fact(name: &str, declared: &HashSet<String>) -> Option<Fact> {
         "find_first" => "call find_first: early exit, O(k) predicate calls, O(1) memory",
         "append_file" => "call append_file: host I/O, eager, O(text), not atomic",
         "exists" | "is_file" | "is_dir" => "call: one metadata lookup, O(1) host operation",
-        "basename" | "dirname" => "call: lexical O(n) scan, O(k) result allocation",
-        "join_path" => "call join_path: lexical O(total length) time and memory",
+        "basename" | "dirname" => "call: lexical O(length) scan and bounded result copy",
+        "join_path" => "call join_path: lexical O(components + total length) time and memory",
         _ => return None,
     };
     Some(static_fact(text))

@@ -528,3 +528,25 @@ fn dirname_result_is_accounted() {
     engine.set_memory_limit(Some(1024));
     assert_eq!(engine.run("dirname(p)").unwrap_err().code, codes::MEMORY);
 }
+
+#[test]
+fn join_path_empty_components() {
+    assert_eq!(
+        ok(r#">join_path(["a","","b"]), len(join_path(["",""]))"#),
+        "a/b 0"
+    );
+}
+
+#[test]
+fn join_path_honors_a_deadline_during_processing() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine
+        .run(r#"parts=[]; i:1..300000 { append(parts,"abcdef") }"#)
+        .unwrap();
+    engine.set_deadline_after(std::time::Duration::from_millis(1));
+    assert_eq!(
+        engine.run("join_path(parts)").unwrap_err().code,
+        codes::DEADLINE
+    );
+}
