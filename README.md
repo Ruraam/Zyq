@@ -50,7 +50,13 @@ zyq -e '1..5|(_*_)'
 Count matching lines in a stream, without loading it:
 
 ```sh
-grep -r . /var/log/app.log | zyq -e '>count(stdin|?contains(_,"ERROR"))'
+zyq -e '>count(lines("app.log")|?contains(_,"ERROR"))'
+```
+
+One process, no `grep`: the file is read progressively, filtered lazily, and counted without ever materializing it. And `stdin` is a lazy line stream too, so ZYQ drops straight into Unix pipelines:
+
+```sh
+tail -f app.log | zyq -e '>count(stdin|?contains(_,"ERROR"))'
 ```
 
 Dictionaries keep insertion order; `get` takes a default instead of raising:
