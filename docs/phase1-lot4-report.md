@@ -252,3 +252,77 @@ préemptées), mémoire approximative sans anti-OOM absolu, profondeur de
 valeurs bornée à 128, arène amortie mais pire cas non O(1), captures de
 `check` conservatrices, recherche de clé linéaire, `run` sans sandbox,
 ARMv7 non exécuté.
+
+## Lot 4-ter — résidus des protections embarquées
+
+Corrections du 2026-12-23.
+
+- Base vérifiée : head `6efb614d455877346acc78a3519eb425c4527032`.
+- `main` à `75426f4c89bae79e6cfab67ff9c00fadac03ad21` (README/bannière),
+  préservée ; aucune fusion.
+- SHA du commit de correction : `098ffd98d4026422b0fdb1f2091e2a4b86a73f70`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### Résidu 1 — échéance sur instance réutilisée
+
+Chaque évaluation vérifie l'échéance et le fuel avant même de parser, y
+compris un programme vide. Une instance réutilisée après expiration échoue
+donc à nouveau, et une opération sans instruction (`run("")`) aussi.
+
+```
+set_deadline(Instant::now()); run("1+1") → E_DEADLINE ; run("1+1") → E_DEADLINE ; run("") → E_DEADLINE
+set_fuel(0); run("")                       → E_FUEL
+```
+
+### Résidu 2 — fuel des parcours de flux
+
+Chaque tirage de flux consomme le budget coopératif, y compris les chaînes
+`map`/`filter`/`take`/`drop` qui peuvent tirer plusieurs éléments pour un
+seul résultat. Les tests couvrent un flux filtré sous fuel borné (`E_FUEL`).
+Les fonctions natives externes de confiance restent hors préemption,
+documenté.
+
+### Résidu 3 — allocations temporaires
+
+Les matérialisations natives signalent leur capacité en cours de
+construction via `check_memory_hint`, en plus des contrôles périodiques et
+de la frontière hôte. Le modèle reste approximatif (objets d'arène
+enregistrés et hints explicites), sans garantie anti-OOM absolue.
+
+```
+set_memory_limit(1024); list(1..100000) → E_MEMORY
+check_memory_hint(2048) sous 1024       → E_MEMORY
+```
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 204/204
+cargo test --workspace --release → 204/204
+cargo build --release            → OK
+```
+
+Détail ARM64 : 68 CLI, 80 core, 14 capacités, 42 sémantique. Les 199 tests
+précédents sont conservés ; 5 nouveaux, aucun supprimé ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 80 core, 14 capacités, 42 sémantique, soit
+**136 tests x86-64** sans échec. ARMv7 explicitement non qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 317 736` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `3222ed291dd83b6ef2a90683786101f5e36e92395fefa68090f1a40c57278824`.
+
+### Limites restantes
+
+Inchangées : budget coopératif (natives externes bloquantes non
+préemptées), mémoire approximative sans anti-OOM absolu, profondeur de
+valeurs 128, arène amortie mais pire cas non O(1), captures de `check`
+conservatrices, recherche de clé linéaire, `run` sans sandbox, ARMv7 non
+exécuté.
