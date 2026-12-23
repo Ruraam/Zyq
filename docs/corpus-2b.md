@@ -67,6 +67,20 @@ spécification 2B, pas contre l'implémentation.
 
 ## B5 Mathématiques
 
+- `>clamp(15,0,10)` → `10` ; `clamp(5,10,0)` → `E_RANGE` ;
+  `>clamp(9007199254740993,9007199254740992.0,1e19)` → entier exact
+  `9007199254740993` (pas de conversion flottante) ; NaN → `E_DOMAIN`
+- `>sign(-3), sign(0.0), sign(-0.0)` → `-1 0 0` ; infinis → `-1`/`1` ;
+  NaN → `E_DOMAIN`
+- `>mean([1,2,3,4])` → `2.5` ; `mean([])` → `E_EMPTY` ;
+  `>mean([1e16,1,-1e16])` → `0.0` (ordre séquentiel) ;
+  `>mean([1e308,1e308])` → `inf` (débordement d'accumulation documenté) ;
+  `>mean([1e308*10,-1e308*10])` → `nan` (infinis opposés)
+- `>gcd(12,18), gcd(0,0), gcd(-12,18)` → `6 0 6` ;
+  `>lcm(4,6), lcm(0,5), lcm(-4,6)` → `12 0 12` ;
+  `gcd(-9223372036854775808,0)` → `E_OVERFLOW`
+
+
 - `>clamp(15,0,10)` → `10` ; `clamp(5,10,0)` → `E_RANGE`
 - `>sign(-3)` → `-1` ; `>sign(0.0)` → `0` ; NaN construit comme en B1,
   `sign(n)` → `E_DOMAIN`

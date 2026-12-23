@@ -164,6 +164,43 @@ temporaire, `d` = répertoire temporaire, `s` = lien symbolique.
 | F04f | `>len(join_path([])), join_path(["a",""]), join_path(["","a"])` | — | `0 a/ a` | — | 0 |
 | F04g | `>basename("x/y")` en embarqué sans hôte | aucune capacité | `y` | — | 0 |
 
+## B5 Mathématiques — scénarios exécutables précis (R02/R03)
+
+| ID | Programme complet | stdout exact | stderr | Code |
+|---|---|---|---|---|
+| M01a | `>clamp(15,0,10)` | `10` | — | 0 |
+| M01b | `>clamp(5,0,10)` | `5` | — | 0 |
+| M01c | `clamp(5,10,0)` | — | `E_RANGE` | 1 |
+| M01d | `>clamp(1.5,0,10), type(clamp(1.5,0,10))` | `1.5 float` | — | 0 |
+| M01e | `>clamp(9007199254740993,9007199254740992.0,1e19), type(clamp(9007199254740993,9007199254740992.0,1e19))` | `9007199254740993 int` | — | 0 |
+| M01f | `>clamp(-9223372036854775808,-9223372036854775808.0,0), type(clamp(-9223372036854775808,-9223372036854775808.0,0))` | `-9223372036854775808 int` | — | 0 |
+| M01g | `x=1e308*10.0; n=x-x; clamp(n,0,1)` | — | `E_DOMAIN` | 1 |
+| M02a | `>sign(-3), sign(0), sign(3)` | `-1 0 1` | — | 0 |
+| M02b | `>sign(-0.0), sign(0.0)` | `0 0` | — | 0 |
+| M02c | `>sign(1e308*10), sign(-1e308*10)` | `1 -1` | — | 0 |
+| M02d | `>type(sign(1.5))` | `int` | — | 0 |
+| M02e | `x=1e308*10.0; n=x-x; sign(n)` | — | `E_DOMAIN` | 1 |
+| M03a | `>mean([1,2,3,4])` | `2.5` | — | 0 |
+| M03b | `mean([])` | — | `E_EMPTY` | 1 |
+| M03c | `mean([1,"a"])` | — | `E_TYPE` | 1 |
+| M03d | `>mean([1e16,1,-1e16])` | `0.0` | — | 0 |
+| M03e | `x=1e308*10.0; n=x-x; >mean([n,1])` | `nan` | — | 0 |
+| M03f | `>mean([1e308*10,1])` | `inf` | — | 0 |
+| M03g | `>mean([1e308*10,-1e308*10])` | `nan` | — | 0 |
+| M03h | `>mean([1e308,1e308])` | `inf` | — | 0 |
+| M03i | limite mémoire 1 Kio : `>mean(1..100000)` | `50000.5` | — | 0 |
+| M03j | `>mean(stdin|num), first(stdin)` sur `1\n2\n3\n` | `2.0 none` | — | 0 |
+| M04a | `>gcd(12,18), gcd(0,0), gcd(-12,18), gcd(12,-18)` | `6 0 6 6` | — | 0 |
+| M04b | `>lcm(4,6), lcm(0,5), lcm(-4,6)` | `12 0 12` | — | 0 |
+| M04c | `gcd(-9223372036854775808,0)` | — | `E_OVERFLOW` | 1 |
+| M04d | `lcm(-9223372036854775808,1)` | — | `E_OVERFLOW` | 1 |
+| M04e | `gcd(1.5,2)` | — | `E_TYPE` | 1 |
+| M04f | `>gcd(9223372036854775807,9223372036854775806), lcm(9223372036854775807,2)` | `1` puis `E_OVERFLOW` | — | 0/1 |
+
+Budgets : fuel bas sur `mean(1..100000)` → `E_FUEL` ; échéance expirée →
+`E_DEADLINE` ; limite mémoire 1 Kio sur `mean(1..100000)` → succès ;
+fuel bas sur `gcd` de Fibonacci → `E_FUEL` ; jamais récupérés par `??`.
+
 ## Transversal
 
 - Fuel/échéance/mémoire dans chaque primitive, parcours internes

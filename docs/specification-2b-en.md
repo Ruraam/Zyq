@@ -166,13 +166,25 @@ is_nan is_inf`. No silent change of return types or numeric rules.
 - `sign(n)`: -1, 0, or 1; `sign(-0.0)` and `sign(0.0)` return 0;
   infinities return -1 and 1; `sign(NaN)` is `E_DOMAIN` (the numeric
   type is valid, the value is outside the domain).
-- `mean(coll)`: float result; `E_EMPTY` on empty collection; single
-  pass in iteration order, O(1) auxiliary memory; consumes streams
-  without materializing; accumulation is left-to-right float addition
-  then one division; a non-finite intermediate or final result is
-  returned as-is only if it comes from finite inputs overflowing —
-  documented in the corpus — and NaN input yields NaN, never a silent
-  finite value.
+- `mean(coll)`: float result; `E_EMPTY` on empty collection; `E_TYPE`
+  on a non-number element; consumes its collection exactly once (streams
+  without materializing), O(1) auxiliary memory. Each element is
+  converted to f64, accumulated sequentially left-to-right starting from
+  `0.0`, then divided by the element count. IEEE 754 is applied strictly:
+  no reassociation, no stabilization, no artificial finite result.
+
+  | Input | Result |
+  |---|---|
+  | empty | `E_EMPTY` |
+  | non-number element | `E_TYPE` |
+  | any NaN | NaN (propagated) |
+  | one infinity sign only | that infinity is preserved |
+  | both `+inf` and `-inf` | NaN |
+  | finite inputs whose accumulation overflows | the IEEE result (usually infinity), documented, never a stabilized finite value |
+  | otherwise | accumulated sum / count |
+
+  `mean([1e16,1,-1e16])` is `0.0` (the `1` is lost in the left-to-right
+  accumulation), never a re-associated value.
 - `gcd(a, b)`: integers only; result non-negative; `gcd(0,0)=0`;
   widened intermediate computation; `E_OVERFLOW` if the result
   exceeds i64.
