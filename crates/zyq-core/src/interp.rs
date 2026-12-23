@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::arena::Arena;
@@ -11,11 +11,12 @@ use crate::ast::{
     Program, ReduceOp, Stmt, StmtKind, StringPiece, UnaryOp,
 };
 use crate::diagnostic::{codes, Diagnostic};
+use crate::host::{Capability, Host, LineSource};
 use crate::parser::Parser;
 use crate::span::Span;
 use crate::value::{
     Binding, Closure, DictObj, EnvData, EnvRef, ListObj, NativeDef, NativeFn, RangeVal, SeqKind,
-    SeqVal, StrVal, Value,
+    SeqVal, StrVal, StreamCore, StreamKind, Value,
 };
 
 /// Conservative default for callers with an ordinary thread stack. Hosts
@@ -105,6 +106,9 @@ enum IterInner {
         seq: Rc<SeqVal>,
         state: Option<Box<SeqState>>,
     },
+    Stream {
+        core: Rc<StreamCore>,
+    },
 }
 
 enum SeqState {
@@ -166,6 +170,11 @@ pub struct Engine {
     max_call_depth: usize,
     last_error: Option<Value>,
     args: Vec<String>,
+    host: Option<Box<dyn Host>>,
+    capabilities: HashSet<Capability>,
+    required_capabilities: HashSet<Capability>,
+    used_capabilities: RefCell<HashSet<Capability>>,
+    stdin_unavailable: Option<String>,
 }
 
 impl Default for Engine {
@@ -194,6 +203,11 @@ impl Engine {
             max_call_depth: DEFAULT_MAX_CALL_DEPTH,
             last_error: None,
             args: Vec::new(),
+            host: None,
+            capabilities: HashSet::new(),
+            required_capabilities: HashSet::new(),
+            used_capabilities: RefCell::new(HashSet::new()),
+            stdin_unavailable: None,
         }
     }
 
@@ -225,6 +239,132 @@ impl Engine {
 
     pub fn args(&self) -> &[String] {
         &self.args
+    }
+
+    /// Installs the outside world for this instance.
+    pub fn set_host(&mut self, host: Box<dyn Host>) {
+        self.host = Some(host);
+    }
+
+    pub fn grant_capability(&mut self, capability: Capability) {
+        self.capabilities.insert(capability);
+    }
+
+    pub fn grant_capabilities(&mut self, capabilities: impl IntoIterator<Item = Capability>) {
+        self.capabilities.extend(capabilities);
+    }
+
+    pub fn grant_all_capabilities(&mut self) {
+        self.capabilities.extend(Capability::ALL);
+    }
+
+    pub fn has_capability(&self, capability: Capability) -> bool {
+        self.capabilities.contains(&capability)
+    }
+
+    /// What the program (or its manifest) declares it needs.
+    pub fn set_required_capabilities(
+        &mut self,
+        capabilities: impl IntoIterator<Item = Capability>,
+    ) {
+        self.required_capabilities = capabilities.into_iter().collect();
+    }
+
+    pub fn required_capabilities(&self) -> Vec<Capability> {
+        let mut caps: Vec<_> = self.required_capabilities.iter().copied().collect();
+        caps.sort_by_key(|cap| cap.name());
+        caps
+    }
+
+    pub fn granted_capabilities(&self) -> Vec<Capability> {
+        let mut caps: Vec<_> = self.capabilities.iter().copied().collect();
+        caps.sort_by_key(|cap| cap.name());
+        caps
+    }
+
+    /// Capabilities actually exercised at run time (runtime observation).
+    pub fn used_capabilities(&self) -> Vec<Capability> {
+        let mut caps: Vec<_> = self.used_capabilities.borrow().iter().copied().collect();
+        caps.sort_by_key(|cap| cap.name());
+        caps
+    }
+
+    pub fn require_capability(&self, capability: Capability, span: Span) -> Result<(), Diagnostic> {
+        if self.has_capability(capability) {
+            self.used_capabilities.borrow_mut().insert(capability);
+            Ok(())
+        } else {
+            Err(runtime_error(
+                codes::CAPABILITY,
+                format!("capability `{}` is not granted", capability.name()),
+                span,
+            ))
+        }
+    }
+
+    /// The reason a program cannot use `stdin` (consumed program, denied
+    /// capability, or no host). Iterating `stdin` reports it.
+    pub fn set_stdin_unavailable(&mut self, reason: impl Into<String>) {
+        self.stdin_unavailable = Some(reason.into());
+    }
+
+    pub fn set_global(&mut self, name: &str, value: Value) {
+        declare(&self.globals, name, value, false);
+    }
+
+    fn host_mut(&mut self, span: Span) -> Result<&mut Box<dyn Host>, Diagnostic> {
+        self.host.as_mut().ok_or_else(|| {
+            runtime_error(
+                codes::CAPABILITY,
+                "no host is installed for this instance",
+                span,
+            )
+        })
+    }
+
+    pub fn host_stdin_lines(&mut self, span: Span) -> Result<Box<dyn LineSource>, Diagnostic> {
+        self.require_capability(Capability::Stdin, span)?;
+        let host = self.host_mut(span)?;
+        host.stdin_lines().map_err(|d| d.localize(span))
+    }
+
+    pub fn host_open_lines(
+        &mut self,
+        path: &str,
+        span: Span,
+    ) -> Result<Box<dyn LineSource>, Diagnostic> {
+        self.require_capability(Capability::FsRead, span)?;
+        let host = self.host_mut(span)?;
+        host.open_lines(path).map_err(|d| d.localize(span))
+    }
+
+    pub fn host_read_file(&mut self, path: &str, span: Span) -> Result<String, Diagnostic> {
+        self.require_capability(Capability::FsRead, span)?;
+        let host = self.host_mut(span)?;
+        host.read_file(path).map_err(|d| d.localize(span))
+    }
+
+    pub fn host_write_file(
+        &mut self,
+        path: &str,
+        data: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.require_capability(Capability::FsWrite, span)?;
+        let host = self.host_mut(span)?;
+        host.write_file(path, data).map_err(|d| d.localize(span))
+    }
+
+    pub fn host_list_dir(&mut self, path: &str, span: Span) -> Result<Vec<String>, Diagnostic> {
+        self.require_capability(Capability::FsRead, span)?;
+        let host = self.host_mut(span)?;
+        host.list_dir(path).map_err(|d| d.localize(span))
+    }
+
+    pub fn host_env_var(&mut self, name: &str, span: Span) -> Result<Option<String>, Diagnostic> {
+        self.require_capability(Capability::Env, span)?;
+        let host = self.host_mut(span)?;
+        host.env_var(name).map_err(|d| d.localize(span))
     }
 
     pub fn register_native(
@@ -259,6 +399,7 @@ impl Engine {
         self.arena.teardown();
         self.globals = new_env(None);
         self.last_error = None;
+        self.host = None;
     }
 
     pub fn arena_allocations(&self) -> u64 {
@@ -368,7 +509,10 @@ impl Engine {
                 let mut rendered = Vec::with_capacity(exprs.len());
                 for expr in exprs {
                     let value = self.eval(expr, env)?;
-                    rendered.push(self.format_value(&value).map_err(Signal::Error)?);
+                    rendered.push(
+                        self.format_value(&value)
+                            .map_err(|diagnostic| Signal::Error(diagnostic.localize(expr.span)))?,
+                    );
                 }
                 self.output
                     .line(&rendered.join(" "))
@@ -427,7 +571,9 @@ impl Engine {
                 let source_value = self.eval(source, env)?;
                 let mut iter = self.make_iter(&source_value).map_err(Signal::Error)?;
                 loop {
-                    let item = self.next_item(&mut iter).map_err(Signal::Error)?;
+                    let item = self
+                        .next_item(&mut iter)
+                        .map_err(|diagnostic| Signal::Error(diagnostic.localize(source.span)))?;
                     let Some(item) = item else {
                         break;
                     };
@@ -489,19 +635,29 @@ impl Engine {
                         StringPiece::Text(part) => text.push_str(part),
                         StringPiece::Expr(expr) => {
                             let value = self.eval(expr, env)?;
-                            text.push_str(&self.format_value(&value).map_err(Signal::Error)?);
+                            text.push_str(&self.format_value(&value).map_err(|diagnostic| {
+                                Signal::Error(diagnostic.localize(expr.span))
+                            })?);
                         }
                     }
                 }
                 Ok(Value::str(text))
             }
-            ExprKind::Ident(name) => lookup(env, name).ok_or_else(|| {
-                Signal::Error(runtime_error(
+            ExprKind::Ident(name) => match lookup(env, name) {
+                Some(value) => Ok(value),
+                None if name == "stdin" => Err(Signal::Error(runtime_error(
+                    codes::CAPABILITY,
+                    self.stdin_unavailable
+                        .clone()
+                        .unwrap_or_else(|| "stdin is not available in this instance".to_string()),
+                    expr.span,
+                ))),
+                None => Err(Signal::Error(runtime_error(
                     codes::UNDEFINED,
                     format!("undefined name `{name}`"),
                     expr.span,
-                ))
-            }),
+                ))),
+            },
             ExprKind::List(items) => {
                 let mut values = Vec::with_capacity(items.len());
                 for item in items {
@@ -723,7 +879,7 @@ impl Engine {
                         span,
                     ));
                 }
-                (def.func)(self, &args, span)
+                (def.func)(self, &args, span).map_err(|diagnostic| diagnostic.localize(span))
             }
             other => Err(runtime_error(
                 codes::TYPE,
@@ -772,6 +928,7 @@ impl Engine {
                 };
                 Ok(self.alloc_seq(kind, span))
             }
+            Value::Stream(_) => Ok(self.stream_map(source.clone(), stage, filter, span)),
             other => Err(runtime_error(
                 codes::TYPE,
                 format!("pipe on a scalar value of type {}", other.type_name()),
@@ -1029,7 +1186,13 @@ impl Engine {
             ReduceOp::Sum => Value::Int(0),
             ReduceOp::Product => Value::Int(1),
         };
-        while let Some(item) = self.next_item(&mut iter)? {
+        loop {
+            let item = self
+                .next_item(&mut iter)
+                .map_err(|diagnostic| diagnostic.localize(span))?;
+            let Some(item) = item else {
+                break;
+            };
             let bin = match op {
                 ReduceOp::Sum => BinOp::Add,
                 ReduceOp::Product => BinOp::Mul,
@@ -1152,6 +1315,7 @@ impl Engine {
                     }
                 }
             }
+            (Value::Stream(a), Value::Stream(b)) => Ok(Rc::ptr_eq(a, b)),
             (Value::Func(a), Value::Func(b)) => Ok(Rc::ptr_eq(a, b)),
             (Value::Native(a), Value::Native(b)) => Ok(Rc::ptr_eq(a, b)),
             _ => Ok(false),
@@ -1224,9 +1388,15 @@ impl Engine {
                 }
                 Ok(Value::Bool(false))
             }
-            Value::Seq(_) => {
+            Value::Seq(_) | Value::Stream(_) => {
                 let mut iter = self.make_iter(collection)?;
-                while let Some(item) = self.next_item(&mut iter)? {
+                loop {
+                    let item = self
+                        .next_item(&mut iter)
+                        .map_err(|diagnostic| diagnostic.localize(span))?;
+                    let Some(item) = item else {
+                        break;
+                    };
                     if self.equal(needle, &item, span)? {
                         return Ok(Value::Bool(true));
                     }
@@ -1522,6 +1692,46 @@ impl Engine {
         self.alloc_seq(kind, span)
     }
 
+    pub fn alloc_stream(&mut self, kind: StreamKind, span: Span) -> Value {
+        let core = StreamCore::new(kind, span);
+        self.arena.register(&core);
+        Value::Stream(core)
+    }
+
+    pub fn make_line_stream(&mut self, source: Box<dyn LineSource>, span: Span) -> Value {
+        self.alloc_stream(StreamKind::Host(source), span)
+    }
+
+    pub fn stream_map(&mut self, source: Value, func: Value, filter: bool, span: Span) -> Value {
+        let kind = if filter {
+            StreamKind::Filter { source, func }
+        } else {
+            StreamKind::Map { source, func }
+        };
+        self.alloc_stream(kind, span)
+    }
+
+    pub fn stream_take(&mut self, source: Value, count: i64, span: Span) -> Value {
+        self.alloc_stream(
+            StreamKind::Take {
+                source,
+                remaining: count,
+            },
+            span,
+        )
+    }
+
+    pub fn stream_drop(&mut self, source: Value, count: i64, span: Span) -> Value {
+        self.alloc_stream(
+            StreamKind::Drop {
+                source,
+                remaining: count,
+                dropped: false,
+            },
+            span,
+        )
+    }
+
     fn alloc_closure(&mut self, closure: Closure) -> Value {
         let rc = Rc::new(closure);
         self.arena.register(&rc);
@@ -1564,6 +1774,7 @@ impl Engine {
                 seq: seq.clone(),
                 state: None,
             },
+            Value::Stream(core) => IterInner::Stream { core: core.clone() },
             other => {
                 return Err(type_error(
                     Span::default(),
@@ -1635,6 +1846,7 @@ impl Engine {
                     None => Ok(None),
                 }
             }
+            IterInner::Stream { core } => self.stream_next(core),
             IterInner::Seq { .. } => {
                 let span = match &iter.inner {
                     IterInner::Seq { seq, .. } => seq.span,
@@ -1747,6 +1959,109 @@ impl Engine {
                 }
             }
         }
+    }
+
+    fn stream_next(&mut self, core: &Rc<StreamCore>) -> Result<Option<Value>, Diagnostic> {
+        if core.failed.get() {
+            return Err(stream_closed_error(core.span));
+        }
+        match self.stream_next_inner(core) {
+            Ok(Some(value)) => Ok(Some(value)),
+            Ok(None) => {
+                // Exhausted: release the source chain.
+                if let Ok(mut kind) = core.kind.try_borrow_mut() {
+                    *kind = StreamKind::Closed;
+                }
+                Ok(None)
+            }
+            Err(diagnostic) => {
+                // Any error poisons the derived stream and releases its
+                // resources; later pulls are E_STREAM_CLOSED. Never
+                // overwrite an existing span.
+                core.failed.set(true);
+                if let Ok(mut kind) = core.kind.try_borrow_mut() {
+                    *kind = StreamKind::Closed;
+                }
+                Err(diagnostic.localize(core.span))
+            }
+        }
+    }
+
+    fn stream_next_inner(&mut self, core: &Rc<StreamCore>) -> Result<Option<Value>, Diagnostic> {
+        match stream_plan(core) {
+            PullPlan::Done => Ok(None),
+            PullPlan::Host => self.stream_next_host(core),
+            PullPlan::Map { source, func } => match self.next_stream_value(&source)? {
+                Some(value) => self.call_value(&func, vec![value], core.span).map(Some),
+                None => Ok(None),
+            },
+            PullPlan::Filter { source, func } => loop {
+                let Some(value) = self.next_stream_value(&source)? else {
+                    return Ok(None);
+                };
+                match self.call_value(&func, vec![value.clone()], core.span)? {
+                    Value::Bool(true) => return Ok(Some(value)),
+                    Value::Bool(false) => {}
+                    other => {
+                        return Err(type_error(core.span, "a bool", other.type_name()));
+                    }
+                }
+            },
+            PullPlan::Pull { source } => self.next_stream_value(&source),
+            PullPlan::Drop { source, skip } => {
+                for _ in 0..skip.max(0) {
+                    if self.next_stream_value(&source)?.is_none() {
+                        return Ok(None);
+                    }
+                }
+                self.next_stream_value(&source)
+            }
+        }
+    }
+
+    fn next_stream_value(&mut self, value: &Value) -> Result<Option<Value>, Diagnostic> {
+        match value {
+            Value::Stream(core) => self.stream_next(core),
+            other => Err(type_error(
+                Span::default(),
+                "a stream in a stream chain",
+                other.type_name(),
+            )),
+        }
+    }
+
+    fn stream_next_host(&mut self, core: &Rc<StreamCore>) -> Result<Option<Value>, Diagnostic> {
+        if core.pulling.replace(true) {
+            return Err(runtime_error(
+                codes::REENTRANT,
+                "stream is already being pulled",
+                core.span,
+            ));
+        }
+        let kind = core.kind.replace(StreamKind::Closed);
+        let result = match kind {
+            StreamKind::Host(mut source) => match source.next_line() {
+                Ok(Some(line)) => {
+                    core.kind.replace(StreamKind::Host(source));
+                    Ok(Some(Value::str(line)))
+                }
+                Ok(None) => Ok(None),
+                Err(diagnostic) => {
+                    core.failed.set(true);
+                    Err(diagnostic.localize(core.span))
+                }
+            },
+            other => {
+                core.kind.replace(other);
+                Err(runtime_error(
+                    codes::INTERNAL,
+                    "stream chain is inconsistent",
+                    core.span,
+                ))
+            }
+        };
+        core.pulling.set(false);
+        result
     }
 
     fn seq_state_init(&mut self, iter: &mut Iter) -> Result<(), Diagnostic> {
@@ -1869,6 +2184,7 @@ impl Engine {
                 format!("{{{}}}", parts.join(", "))
             }
             Value::Range(range) => range.display(),
+            Value::Stream(_) => "<stream>".to_string(),
             Value::Seq(seq) => {
                 let id = Rc::as_ptr(seq) as usize;
                 if seen.contains(&id) {
@@ -2020,6 +2336,67 @@ fn slice_indices(range: &RangeVal, len: usize, span: Span) -> Result<Vec<usize>,
         }
     }
     Ok(out)
+}
+
+enum PullPlan {
+    Host,
+    Map { source: Value, func: Value },
+    Filter { source: Value, func: Value },
+    Pull { source: Value },
+    Drop { source: Value, skip: i64 },
+    Done,
+}
+
+/// Inspects the shared stream state and reserves one pull. The borrow is
+/// released before any host read or user function call.
+fn stream_plan(core: &StreamCore) -> PullPlan {
+    let mut kind = core.kind.borrow_mut();
+    match &mut *kind {
+        StreamKind::Host(_) => PullPlan::Host,
+        StreamKind::Map { source, func } => PullPlan::Map {
+            source: source.clone(),
+            func: func.clone(),
+        },
+        StreamKind::Filter { source, func } => PullPlan::Filter {
+            source: source.clone(),
+            func: func.clone(),
+        },
+        StreamKind::Take { source, remaining } => {
+            if *remaining <= 0 {
+                PullPlan::Done
+            } else {
+                *remaining -= 1;
+                PullPlan::Pull {
+                    source: source.clone(),
+                }
+            }
+        }
+        StreamKind::Drop {
+            source,
+            remaining,
+            dropped,
+        } => {
+            let skip = if *dropped {
+                0
+            } else {
+                *dropped = true;
+                std::mem::take(remaining)
+            };
+            PullPlan::Drop {
+                source: source.clone(),
+                skip,
+            }
+        }
+        StreamKind::Closed => PullPlan::Done,
+    }
+}
+
+fn stream_closed_error(span: Span) -> Diagnostic {
+    runtime_error(
+        codes::STREAM_CLOSED,
+        "stream is closed after an error",
+        span,
+    )
 }
 
 fn guard_mutation(iterating: bool, span: Span) -> Result<(), Diagnostic> {
@@ -2656,5 +3033,295 @@ mod bug04_tests {
             run_lines(">(-9223372036854775807)^-9223372036854775807"),
             vec!["-0.0"]
         );
+    }
+}
+
+#[cfg(test)]
+mod lot2_core_tests {
+    use super::*;
+    use crate::host::Capability;
+    use std::cell::Cell;
+
+    struct FakeLines {
+        lines: Vec<Result<String, &'static str>>,
+        index: usize,
+        pulls: Rc<Cell<usize>>,
+        dropped: Rc<Cell<bool>>,
+    }
+
+    impl LineSource for FakeLines {
+        fn next_line(&mut self) -> Result<Option<String>, Diagnostic> {
+            self.pulls.set(self.pulls.get() + 1);
+            match self.lines.get(self.index) {
+                None => Ok(None),
+                Some(Ok(line)) => {
+                    let line = line.clone();
+                    self.index += 1;
+                    Ok(Some(line))
+                }
+                Some(Err(code)) => {
+                    self.index += 1;
+                    let diagnostic = runtime_error(code, "fake source error", Span::default());
+                    if *code == codes::IO {
+                        Err(diagnostic.recoverable())
+                    } else {
+                        Err(diagnostic)
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for FakeLines {
+        fn drop(&mut self) {
+            self.dropped.set(true);
+        }
+    }
+
+    fn fake(
+        lines: Vec<Result<String, &'static str>>,
+        pulls: &Rc<Cell<usize>>,
+        dropped: &Rc<Cell<bool>>,
+    ) -> Box<dyn LineSource> {
+        Box::new(FakeLines {
+            lines,
+            index: 0,
+            pulls: pulls.clone(),
+            dropped: dropped.clone(),
+        })
+    }
+
+    #[test]
+    fn stream_is_a_one_shot_shared_handle() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(
+            fake(
+                vec![Ok("a".to_string()), Ok("b".to_string())],
+                &pulls,
+                &dropped,
+            ),
+            Span::default(),
+        );
+        let mut first = engine.iterate(&stream).unwrap();
+        let value = engine.next_item(&mut first).unwrap().unwrap();
+        assert_eq!(engine.format_value(&value).unwrap(), "a");
+        drop(first);
+        let mut second = engine.iterate(&stream).unwrap();
+        let value = engine.next_item(&mut second).unwrap().unwrap();
+        assert_eq!(engine.format_value(&value).unwrap(), "b");
+        assert_eq!(pulls.get(), 2);
+    }
+
+    #[test]
+    fn take_zero_pulls_nothing() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(
+            fake(vec![Ok("a".to_string())], &pulls, &dropped),
+            Span::default(),
+        );
+        let zero = engine.stream_take(stream.clone(), 0, Span::default());
+        let mut iter = engine.iterate(&zero).unwrap();
+        assert!(engine.next_item(&mut iter).unwrap().is_none());
+        assert_eq!(pulls.get(), 0);
+        let mut iter = engine.iterate(&stream).unwrap();
+        assert!(engine.next_item(&mut iter).unwrap().is_some());
+        assert_eq!(pulls.get(), 1);
+    }
+
+    #[test]
+    fn dropping_the_last_reference_closes_the_source() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        {
+            let stream = engine.make_line_stream(
+                fake(vec![Ok("a".to_string())], &pulls, &dropped),
+                Span::default(),
+            );
+            let mut iter = engine.iterate(&stream).unwrap();
+            engine.next_item(&mut iter).unwrap();
+        }
+        assert!(dropped.get(), "source must close with its last reference");
+    }
+
+    #[test]
+    fn stream_error_closes_and_poisons_further_pulls() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::IO)], &pulls, &dropped),
+            Span::default(),
+        );
+        let mut iter = engine.iterate(&stream).unwrap();
+        let error = engine.next_item(&mut iter).unwrap_err();
+        assert_eq!(error.code, codes::IO);
+        assert!(dropped.get(), "source must close on error");
+        let second = engine.next_item(&mut iter).unwrap_err();
+        assert_eq!(second.code, codes::STREAM_CLOSED);
+    }
+
+    #[test]
+    fn capabilities_never_bypass_the_host() {
+        let mut engine = Engine::new();
+        let error = engine.host_read_file("x", Span::default()).unwrap_err();
+        assert_eq!(error.code, codes::CAPABILITY);
+        engine.grant_capability(Capability::FsRead);
+        let error = engine.host_read_file("x", Span::default()).unwrap_err();
+        assert_eq!(error.code, codes::CAPABILITY);
+    }
+
+    #[test]
+    fn deferred_capability_error_is_not_recovered() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::CAPABILITY)], &pulls, &dropped),
+            Span::default(),
+        );
+        engine.set_global("s", stream);
+        let error = engine.run(">+/s ?? 0").unwrap_err();
+        assert_eq!(error.code, codes::CAPABILITY);
+
+        let mut engine = Engine::new();
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::IO)], &pulls, &dropped),
+            Span::default(),
+        );
+        engine.set_global("s", stream);
+        engine.run(">+/s ?? 0").unwrap();
+        assert_eq!(engine.emitted_lines(), vec!["0"]);
+    }
+
+    #[test]
+    fn json_diagnostics_escape_and_match_text_positions() {
+        let message = "quote \" backslash \\ newline\n tab\t control \u{1} unicode é";
+        let diagnostic = Diagnostic::syntax(codes::SYNTAX, message, Span::new(2, 4))
+            .with_suggestion("try \\ this \"now\"");
+        let source = "éabc";
+        let json = diagnostic.render_json(source);
+        assert!(json.contains("\\\""), "{json}");
+        assert!(json.contains("\\\\"), "{json}");
+        assert!(json.contains("\\n"), "{json}");
+        assert!(json.contains("\\t"), "{json}");
+        assert!(json.contains("\\u0001"), "{json}");
+        assert!(json.contains('é'), "{json}");
+        assert!(json.contains("\"line\":1"), "{json}");
+        assert!(json.contains("\"column\":2"), "{json}");
+        assert!(json.contains("\"start\":2"), "{json}");
+        assert!(json.contains("\"end\":4"), "{json}");
+        assert!(diagnostic.render(source).contains("--> 1:2"));
+    }
+    #[test]
+    fn derived_stream_error_closes_the_chain_but_not_an_aliased_source() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(
+            fake(
+                vec![Ok("a".to_string()), Ok("b".to_string())],
+                &pulls,
+                &dropped,
+            ),
+            Span::default(),
+        );
+        let derived = engine.stream_map(stream.clone(), Value::Int(1), false, Span::default());
+        let mut iter = engine.iterate(&derived).unwrap();
+        let error = engine.next_item(&mut iter).unwrap_err();
+        assert_eq!(error.code, codes::TYPE);
+        let closed = engine.next_item(&mut iter).unwrap_err();
+        assert_eq!(closed.code, codes::STREAM_CLOSED);
+        // The source is still referenced by `stream` and keeps its position.
+        let mut source_iter = engine.iterate(&stream).unwrap();
+        let next = engine.next_item(&mut source_iter).unwrap().unwrap();
+        assert_eq!(engine.format_value(&next).unwrap(), "b");
+        assert!(!dropped.get());
+    }
+
+    #[test]
+    fn derived_stream_exhaustion_releases_the_source() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(fake(Vec::new(), &pulls, &dropped), Span::default());
+        let derived = engine.stream_map(stream, Value::Int(1), false, Span::default());
+        let mut iter = engine.iterate(&derived).unwrap();
+        assert!(engine.next_item(&mut iter).unwrap().is_none());
+        assert!(
+            dropped.get(),
+            "exhausted derived stream releases its source"
+        );
+    }
+
+    #[test]
+    fn derived_stream_error_releases_an_unaliased_source() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::IO)], &pulls, &dropped),
+            Span::default(),
+        );
+        let derived = engine.stream_map(stream, Value::Int(1), false, Span::default());
+        let mut iter = engine.iterate(&derived).unwrap();
+        assert!(engine.next_item(&mut iter).is_err());
+        assert!(dropped.get(), "errored derived stream releases its source");
+    }
+
+    fn consume_native(
+        engine: &mut Engine,
+        args: &[Value],
+        _span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let mut iter = engine.iterate(&args[0])?;
+        engine.next_item(&mut iter)?;
+        Ok(Value::None)
+    }
+
+    #[test]
+    fn deferred_host_error_uses_the_consuming_call_span() {
+        let mut engine = Engine::new();
+        engine.register_native("consume", 1, Some(1), consume_native);
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::IO)], &pulls, &dropped),
+            Span::default(),
+        );
+        engine.set_global("s", stream);
+        let error = engine.run(">consume(s)").unwrap_err();
+        assert_eq!(error.code, codes::IO);
+        assert_eq!(error.span.start, 1, "span of the consuming call");
+        assert!(error.span.end > error.span.start);
+    }
+    #[test]
+    fn loop_and_reduction_localize_deferred_errors() {
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+
+        let mut engine = Engine::new();
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::IO)], &pulls, &dropped),
+            Span::default(),
+        );
+        engine.set_global("s", stream);
+        let error = engine.run("i:s { >i }").unwrap_err();
+        assert_eq!(error.code, codes::IO);
+        assert_eq!(error.span.start, 2, "span of the iteration source");
+
+        let mut engine = Engine::new();
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::IO)], &pulls, &dropped),
+            Span::default(),
+        );
+        engine.set_global("s", stream);
+        let error = engine.run(">+/s").unwrap_err();
+        assert_eq!(error.code, codes::IO);
+        assert_eq!(error.span.start, 1, "span of the reduction");
     }
 }

@@ -5,6 +5,7 @@ use crate::span::{SourceMap, Span};
 /// Stable diagnostic codes used by the interpreter.
 pub mod codes {
     pub const SYNTAX: &str = "E_SYNTAX";
+    pub const USAGE: &str = "E_USAGE";
     pub const LITERAL: &str = "E_LITERAL";
     pub const PLACEHOLDER: &str = "E_PLACEHOLDER";
     pub const TYPE: &str = "E_TYPE";
@@ -24,6 +25,9 @@ pub mod codes {
     pub const CONVERT: &str = "E_CONVERT";
     pub const CAPABILITY: &str = "E_CAPABILITY";
     pub const IO: &str = "E_IO";
+    pub const ENV: &str = "E_ENV";
+    pub const STREAM_CLOSED: &str = "E_STREAM_CLOSED";
+    pub const REENTRANT: &str = "E_REENTRANT";
     pub const DEPTH: &str = "E_DEPTH";
     pub const RETURN: &str = "E_RETURN";
     pub const BREAK: &str = "E_BREAK";
@@ -80,6 +84,15 @@ impl Diagnostic {
         self
     }
 
+    /// Points an otherwise unlocated error (host I/O, deferred stream
+    /// errors) at the innermost relevant span.
+    pub fn localize(mut self, span: Span) -> Self {
+        if self.span == Span::default() {
+            self.span = span;
+        }
+        self
+    }
+
     pub fn exit_code(&self) -> i32 {
         match self.phase {
             Phase::Syntax => 2,
@@ -105,6 +118,54 @@ impl Diagnostic {
         }
         out
     }
+
+    /// Machine-readable rendering, strictly consistent with the text one.
+    pub fn render_json(&self, source: &str) -> String {
+        let map = SourceMap::new(source);
+        let (line, column) = map.line_col(source, self.span.start);
+        let (end_line, end_column) = map.line_col(source, self.span.end);
+        let mut out = String::from("{");
+        out.push_str("\"code\":");
+        push_json_string(&mut out, self.code);
+        out.push_str(",\"message\":");
+        push_json_string(&mut out, &self.message);
+        out.push_str(",\"phase\":");
+        push_json_string(
+            &mut out,
+            match self.phase {
+                Phase::Syntax => "syntax",
+                Phase::Runtime => "runtime",
+            },
+        );
+        out.push_str(&format!(
+            ",\"span\":{{\"start\":{},\"end\":{},\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{}}}",
+            self.span.start, self.span.end, line, column, end_line, end_column
+        ));
+        out.push_str(",\"suggestion\":");
+        match &self.suggestion {
+            Some(suggestion) => push_json_string(&mut out, suggestion),
+            None => out.push_str("null"),
+        }
+        out.push('}');
+        out
+    }
+}
+
+/// Escapes a string as a JSON string literal (UTF-8 kept as-is).
+pub fn push_json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 impl std::fmt::Display for Diagnostic {
@@ -114,3 +175,16 @@ impl std::fmt::Display for Diagnostic {
 }
 
 impl std::error::Error for Diagnostic {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn localize_never_overwrites_an_existing_span() {
+        let located = Diagnostic::runtime(codes::IO, "x", Span::new(5, 6));
+        assert_eq!(located.localize(Span::new(1, 2)).span, Span::new(5, 6));
+        let unlocated = Diagnostic::runtime(codes::IO, "x", Span::default());
+        assert_eq!(unlocated.localize(Span::new(1, 2)).span, Span::new(1, 2));
+    }
+}

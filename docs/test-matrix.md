@@ -41,7 +41,7 @@ V12 a été supprimé en consolidation et ne doit pas réapparaître.
 | I12 | nom indéfini | 1 | `>inconnu` | — | — | `E_UNDEFINED` | 1 |
 | I13a | réaffectation pendant itération | 1 | `a=[1,2]; s=0; i:a { s=s+i; a=[9] }; >s` | — | `3` | — | 0 |
 | I13b | mutation pendant itération | 1 | `a=[1,2]; i:a { append(a,3) }` | — | — | `E_MUTATION` | 1 |
-| I14 | capacité refusée | 2 | `>read("absent.txt")` embarqué sans fs.read | — | — | `E_CAPABILITY` | 1 |
+| I14 | capacité refusée | 2 | `>read("absent.txt")` embarqué sans fs.read | — | — | `E_CAPABILITY` sur `read` (1:2) | 1 |
 | I15 | séparateur manquant | 1 | `x=1 y=2` | — | — | `E_SYNTAX` sur `y` | 2 |
 | I16 | séparateur manquant | 1 | `>1 2` | — | — | `E_SYNTAX` sur `2` | 2 |
 | P01 | preuve -e | 1 | `zyq -e '2+3*4'` | — | `14` | — | 0 |

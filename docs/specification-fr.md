@@ -83,7 +83,9 @@ matérialiser. Propriété des flux : `first(s)` tire un élément et laisse
 `s` ouvert, le second `first(s)` rend le suivant ; `take/any/all` laissent
 le reste ; fermeture à épuisement, erreur ou dernière référence abandonnée
 — un flux temporaire se ferme après arrêt anticipé, un flux conservé reste
-ouvert. Mutation pendant itération `E_MUTATION`, réaffectation sans effet
+ouvert. Les chaînes dérivées `map`/`filter`/`take`/`drop` suivent la même
+règle : une erreur ferme le flux dérivé et libère sa chaîne source, la source
+restant ouverte tant qu'une autre référence la maintient en vie. Mutation pendant itération `E_MUTATION`, réaffectation sans effet
 sur l'itération en cours. Dictionnaires en ordre d'insertion, clés
 none/bool/int/float/str, `1`=`1.0`, NaN refusé.
 
@@ -98,18 +100,41 @@ tranches (`a[r]` avec une plage) exigent des bornes non négatives en v1
 l'intervalle d'indices valide. Toute sémantique de tranche supplémentaire
 est spécifiée avant extension.
 
+Flux de lignes : `stdin` et `lines(path)` rendent les lignes sans leur
+terminateur `\n` ou `\r\n` ; les lignes vides sont rendues et une dernière
+ligne sans terminateur l'est aussi. L'UTF-8 invalide est un `E_IO`
+opérationnel. `lines` ouvre paresseusement au premier tirage : `s=lines("absent") ?? []`
+garde un flux dont la consommation ultérieure échoue, tandis que
+`n=count(lines("absent")) ?? 0` récupère le `E_IO` au moment du tirage. Un
+flux est un handle partagé à consommation unique : `take(0,s)` ne tire
+rien et deux `first(s)` rendent deux éléments successifs. Les ressources se
+ferment à épuisement, sur erreur (`E_STREAM_CLOSED` ensuite) ou à
+l'abandon de la dernière référence. `zyq -` lit le programme sur stdin, le
+flux `stdin` est alors indisponible (`E_CAPABILITY`). L'hôte décide de la
+politique de chemins : la CLI v1 n'implémente aucun bac à sable de chemins et
+les permissions du système s'appliquent ; un manifeste de capacités ne
+restreint que des classes de capacités. L'arithmétique directe sur un flux
+(`stream + 1`) n'est pas fusionnée en v1 : `E_TYPE`, à écrire `s|(_+1)`.
+
 ## 9. Erreurs et `??`
 
 Syntaxe et programmation jamais récupérables ; opérationnelles et `none`
 récupérables par `??` paresseux, diagnostic par `last_error()`. Pas de
-try/catch en v1. Diagnostics à code stable, position, suggestion.
+try/catch en v1. Diagnostics à code stable, position, suggestion. Erreurs
+différées de flux localisées sur l'expression qui a créé le flux si elle
+existe (`lines(path)`), sinon sur l'appel qui consomme (`count(stdin)`) ;
+`E_STREAM_CLOSED` suit la même règle.
 
 ## 10. Bibliothèque standard v1
 
 `append` mute, `concat` pur, `+` jamais concaténation,
 `split` pas du CSV, `len(str)` O(1). Capacités : `stdin`, `lines`, `read`,
 `write`, `list_dir`, `env`, `args`, `run` sans shell à sorties plafonnées,
-`exit` en `ExitSignal` embarqué sans tuer l'hôte.
+`exit` en `ExitSignal` embarqué sans tuer l'hôte. Fonctions d'hôte :
+`read(path)` rend le fichier entier en chaîne ; `write(path,texte)` crée ou
+tronque puis écrit, et n'est **pas atomique** ; `list_dir(path)` rend les
+noms triés ; `env(name)` rend la variable ou un `E_ENV` opérationnel. Noms
+de capacités : `fs.read`, `fs.write`, `env`, `args`, `stdin`.
 
 ## 11. CLI et capacités
 
@@ -118,6 +143,14 @@ REPL avec `ans`, `zyq -` programme sur stdin, `expand`, `check` statique.
 Diagnostics stderr, codes 0/1/2, pipe fermé propre. Capacités
 requises/accordées/utilisées distinctes, intersection seulement, sans
 manifeste CLI accorde tout et embarqué le calcul pur. Instances séparées.
+`--json` rend les diagnostics en JSON sur stderr (`code`, `message`,
+`phase`, `span` en offsets UTF-8 avec ligne et colonne en points de code base
+1, `suggestion`). `--manifest <fichier>` restreint les capacités accordées à
+celles listées (séparées par espaces ou virgules, commentaires `#`) ; pour un
+script, `<script>.manifest` est découvert automatiquement. Sans manifeste, la
+CLI accorde tout. Un manifeste ne peut que restreindre : un script ne
+s'accorde jamais de permission. Requises, accordées et utilisées sont
+distinctes.
 
 ## 12. Extensions futures
 

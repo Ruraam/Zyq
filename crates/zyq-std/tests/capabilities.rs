@@ -1,0 +1,296 @@
+//! Capability, host and stream integration tests for the standard library.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use zyq_core::host::{Host, LineSource};
+use zyq_core::{codes, Capability, Diagnostic, Engine, Span, Value};
+use zyq_std::install;
+
+#[derive(Default, Clone)]
+struct MemoryState {
+    stdin: Vec<String>,
+    files: HashMap<String, String>,
+    dirs: HashMap<String, Vec<String>>,
+    env: HashMap<String, String>,
+}
+
+#[derive(Clone)]
+struct MemoryHost {
+    state: Rc<RefCell<MemoryState>>,
+}
+
+struct MemoryLines {
+    lines: Vec<String>,
+    index: usize,
+    missing: Option<String>,
+}
+
+impl LineSource for MemoryLines {
+    fn next_line(&mut self) -> Result<Option<String>, Diagnostic> {
+        if let Some(path) = &self.missing {
+            return Err(Diagnostic::runtime(
+                codes::IO,
+                format!("cannot open `{path}`"),
+                Span::default(),
+            )
+            .recoverable());
+        }
+        if self.index < self.lines.len() {
+            let line = self.lines[self.index].clone();
+            self.index += 1;
+            Ok(Some(line))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+impl Host for MemoryHost {
+    fn stdin_lines(&mut self) -> Result<Box<dyn LineSource>, Diagnostic> {
+        Ok(Box::new(MemoryLines {
+            lines: self.state.borrow().stdin.clone(),
+            index: 0,
+            missing: None,
+        }))
+    }
+
+    fn open_lines(&mut self, path: &str) -> Result<Box<dyn LineSource>, Diagnostic> {
+        // Deliberately lazy: a missing file only fails on the first pull.
+        let state = self.state.borrow();
+        match state.files.get(path) {
+            Some(content) => Ok(Box::new(MemoryLines {
+                lines: content.lines().map(str::to_string).collect(),
+                index: 0,
+                missing: None,
+            })),
+            None => Ok(Box::new(MemoryLines {
+                lines: Vec::new(),
+                index: 0,
+                missing: Some(path.to_string()),
+            })),
+        }
+    }
+
+    fn read_file(&mut self, path: &str) -> Result<String, Diagnostic> {
+        let state = self.state.borrow();
+        let value = state.files.get(path).cloned();
+        drop(state);
+        value.ok_or_else(|| {
+            Diagnostic::runtime(codes::IO, format!("cannot read `{path}`"), Span::default())
+                .recoverable()
+        })
+    }
+
+    fn write_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic> {
+        self.state
+            .borrow_mut()
+            .files
+            .insert(path.to_string(), data.to_string());
+        Ok(())
+    }
+
+    fn list_dir(&mut self, path: &str) -> Result<Vec<String>, Diagnostic> {
+        let state = self.state.borrow();
+        let entries = state.dirs.get(path).cloned();
+        drop(state);
+        entries.ok_or_else(|| {
+            Diagnostic::runtime(codes::IO, format!("cannot list `{path}`"), Span::default())
+                .recoverable()
+        })
+    }
+
+    fn env_var(&mut self, name: &str) -> Result<Option<String>, Diagnostic> {
+        Ok(self.state.borrow().env.get(name).cloned())
+    }
+}
+
+fn make_engine(state: &Rc<RefCell<MemoryState>>, capabilities: &[Capability]) -> Engine {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_host(Box::new(MemoryHost {
+        state: state.clone(),
+    }));
+    engine.grant_capabilities(capabilities.iter().copied());
+    engine
+}
+
+fn install_stdin(engine: &mut Engine) -> Result<(), Diagnostic> {
+    let source = engine.host_stdin_lines(Span::default())?;
+    let stream = engine.make_line_stream(source, Span::default());
+    engine.set_global("stdin", stream);
+    Ok(())
+}
+
+fn eval(mut engine: Engine, source: &str) -> Result<String, Diagnostic> {
+    let outcome = engine.run(source)?;
+    let mut lines = engine.emitted_lines();
+    if let Some(value) = outcome.last_value {
+        if !matches!(value, Value::None) {
+            lines.push(engine.format_value(&value)?);
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
+fn state_with_stdin(lines: &[&str]) -> Rc<RefCell<MemoryState>> {
+    let state = MemoryState {
+        stdin: lines.iter().map(|line| line.to_string()).collect(),
+        ..MemoryState::default()
+    };
+    Rc::new(RefCell::new(state))
+}
+
+#[test]
+fn matrix_v14_stdin_pipeline() {
+    let state = state_with_stdin(&["ERROR a", "ok", "ERROR b"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, r#">count(stdin|?contains(_,"ERROR"))"#).unwrap(),
+        "2"
+    );
+}
+
+#[test]
+fn matrix_v15_env_with_coalesce() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(
+        eval(engine, r#"port=num(env("PORT")) ?? 8080; >port"#).unwrap(),
+        "8080"
+    );
+}
+
+#[test]
+fn matrix_i14_capability_denied_in_embedded_mode() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    let error = engine.run(r#">read("absent.txt")"#).unwrap_err();
+    assert_eq!(error.code, codes::CAPABILITY);
+}
+
+#[test]
+fn capability_denial_is_never_recovered_by_coalesce() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &[]);
+    assert_eq!(
+        eval(engine, r#">read("/a") ?? "fallback""#)
+            .unwrap_err()
+            .code,
+        codes::CAPABILITY
+    );
+    let engine = make_engine(&state, &[]);
+    assert_eq!(
+        eval(engine, r#">env("X") ?? "fallback""#).unwrap_err().code,
+        codes::CAPABILITY
+    );
+    let engine = make_engine(&state, &[]);
+    assert_eq!(
+        eval(engine, r#">args() ?? []"#).unwrap_err().code,
+        codes::CAPABILITY
+    );
+}
+
+#[test]
+fn lines_open_is_deferred_and_both_forms_differ() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(
+        eval(engine, r#"s=lines("absent.txt") ?? []; >type(s)"#).unwrap(),
+        "stream"
+    );
+
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(
+        eval(
+            engine,
+            r#"n=count(lines("absent.txt")) ?? 0; >n, last_error()["code"]"#
+        )
+        .unwrap(),
+        "0 E_IO"
+    );
+
+    // The stored stream still fails when it is consumed later.
+    let engine = make_engine(&state, &Capability::ALL);
+    let error = eval(engine, r#"s=lines("absent.txt") ?? []; >count(s)"#).unwrap_err();
+    assert_eq!(error.code, codes::IO);
+}
+
+#[test]
+fn files_environment_and_args() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    {
+        let mut state = state.borrow_mut();
+        state
+            .dirs
+            .insert("/d".to_string(), vec!["a".to_string(), "b".to_string()]);
+        state.env.insert("PORT".to_string(), "9000".to_string());
+    }
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(
+        eval(
+            engine,
+            r#"write("/f","héllo"); >read("/f"), list_dir("/d"), env("PORT")"#
+        )
+        .unwrap(),
+        "héllo [\"a\", \"b\"] 9000"
+    );
+
+    let mut engine = make_engine(&state, &Capability::ALL);
+    engine.set_args(vec!["one".to_string(), "two".to_string()]);
+    assert_eq!(eval(engine, ">args()").unwrap(), "[\"one\", \"two\"]");
+}
+
+#[test]
+fn stream_handle_is_shared_and_one_shot() {
+    let state = state_with_stdin(&["a", "b"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(eval(engine, ">first(stdin), first(stdin)").unwrap(), "a b");
+
+    let state = state_with_stdin(&["a", "b"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, "s=stdin; >list(s), list(s)").unwrap(),
+        "[\"a\", \"b\"] []"
+    );
+}
+
+#[test]
+fn take_zero_does_not_consume_the_stream() {
+    let state = state_with_stdin(&["a", "b"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, ">count(take(0,stdin)), first(stdin)").unwrap(),
+        "0 a"
+    );
+}
+
+#[test]
+fn required_granted_used_are_distinct() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    state
+        .borrow_mut()
+        .files
+        .insert("/f".to_string(), "x".to_string());
+    let mut engine = make_engine(&state, &[Capability::FsRead]);
+    engine.set_required_capabilities([Capability::FsRead, Capability::Env]);
+    assert_eq!(engine.granted_capabilities(), vec![Capability::FsRead]);
+    assert_eq!(
+        engine.required_capabilities(),
+        vec![Capability::Env, Capability::FsRead]
+    );
+    engine.run(r#">read("/f")"#).unwrap();
+    assert_eq!(engine.used_capabilities(), vec![Capability::FsRead]);
+}
+
+#[test]
+fn env_error_is_recoverable() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(eval(engine, r#">env("NOPE") ?? "d""#).unwrap(), "d");
+}

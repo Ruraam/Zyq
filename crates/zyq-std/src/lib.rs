@@ -7,7 +7,7 @@ use zyq_core::ast::{format_float, BinOp};
 use zyq_core::codes;
 use zyq_core::interp::{type_error, Engine};
 use zyq_core::value::{SeqKind, Value};
-use zyq_core::{Diagnostic, Span};
+use zyq_core::{Capability, Diagnostic, Span};
 
 /// Installs every standard function on an engine instance.
 pub fn install(engine: &mut Engine) {
@@ -63,16 +63,22 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("is_inf", 1, Some(1), is_inf);
     engine.register_native("last_error", 0, Some(0), last_error);
     engine.register_native("args", 0, Some(0), args);
+    engine.register_native("lines", 1, Some(1), lines);
+    engine.register_native("read", 1, Some(1), read);
+    engine.register_native("write", 2, Some(2), write);
+    engine.register_native("list_dir", 1, Some(1), list_dir);
+    engine.register_native("env", 1, Some(1), env);
 
-    // Capability-gated functions belong to lot 2; they exist as denied
-    // capabilities so that the boundary is explicit, never simulated.
-    for name in ["env", "lines", "read", "write", "list_dir", "run"] {
-        engine.register_native(name, 0, None, capability_denied);
-    }
+    // `run` belongs to lot 3: an explicit capability refusal, never simulated.
+    engine.register_native("run", 0, None, capability_denied);
 }
 
 fn err(code: &'static str, message: impl Into<String>, span: Span) -> Diagnostic {
-    Diagnostic::runtime(code, message, span)
+    let diagnostic = Diagnostic::runtime(code, message, span);
+    match code {
+        codes::CONVERT | codes::IO | codes::ENV => diagnostic.recoverable(),
+        _ => diagnostic,
+    }
 }
 
 fn bool_arg(value: &Value, span: Span) -> Result<bool, Diagnostic> {
@@ -222,6 +228,7 @@ fn take(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
                 .take(count_to_usize(n))
                 .collect::<String>(),
         )),
+        source @ Value::Stream(_) => Ok(engine.stream_take(source.clone(), n, span)),
         source @ (Value::Range(_) | Value::Seq(_)) => Ok(engine.make_seq(
             SeqKind::Take {
                 source: source.clone(),
@@ -250,6 +257,7 @@ fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
                 .skip(count_to_usize(n))
                 .collect::<String>(),
         )),
+        source @ Value::Stream(_) => Ok(engine.stream_drop(source.clone(), n, span)),
         source @ (Value::Range(_) | Value::Seq(_)) => Ok(engine.make_seq(
             SeqKind::Drop {
                 source: source.clone(),
@@ -409,6 +417,9 @@ fn map(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
             }
             Ok(engine.make_list(out))
         }
+        source @ Value::Stream(_) => {
+            Ok(engine.stream_map(source.clone(), func.clone(), false, span))
+        }
         source if source.is_iterable() => Ok(engine.make_seq(
             SeqKind::Map {
                 source: source.clone(),
@@ -433,6 +444,9 @@ fn filter(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
                 }
             }
             Ok(engine.make_list(out))
+        }
+        source @ Value::Stream(_) => {
+            Ok(engine.stream_map(source.clone(), func.clone(), true, span))
         }
         source if source.is_iterable() => Ok(engine.make_seq(
             SeqKind::Filter {
@@ -893,13 +907,52 @@ fn last_error(engine: &mut Engine, _args: &[Value], _span: Span) -> Result<Value
     Ok(engine.last_error_value())
 }
 
-fn args(engine: &mut Engine, _args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
+fn args(engine: &mut Engine, _args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.require_capability(Capability::Args, span)?;
     let items: Vec<Value> = engine
         .args()
         .iter()
         .map(|a| Value::str(a.clone()))
         .collect();
     Ok(engine.make_list(items))
+}
+
+fn lines(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let path = string_arg(&args[0], span)?;
+    let source = engine.host_open_lines(path, span)?;
+    Ok(engine.make_line_stream(source, span))
+}
+
+fn read(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let path = string_arg(&args[0], span)?;
+    let text = engine.host_read_file(path, span)?;
+    Ok(Value::str(text))
+}
+
+fn write(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let path = string_arg(&args[0], span)?;
+    let data = string_arg(&args[1], span)?;
+    engine.host_write_file(path, data, span)?;
+    Ok(Value::None)
+}
+
+fn list_dir(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let path = string_arg(&args[0], span)?;
+    let entries = engine.host_list_dir(path, span)?;
+    let values = entries.into_iter().map(Value::str).collect();
+    Ok(engine.make_list(values))
+}
+
+fn env(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let name = string_arg(&args[0], span)?;
+    match engine.host_env_var(name, span)? {
+        Some(value) => Ok(Value::str(value)),
+        None => Err(err(
+            codes::ENV,
+            format!("environment variable `{name}` is not set"),
+            span,
+        )),
+    }
 }
 
 fn capability_denied(

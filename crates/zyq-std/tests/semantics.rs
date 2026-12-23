@@ -364,3 +364,27 @@ fn ranges_at_i64_limits() {
         "[-9223372036854775808, -9223372036854775807, -9223372036854775806]"
     );
 }
+
+#[test]
+fn coalesce_categories_and_laziness() {
+    for (program, expected) in [
+        (r#">num("x") ?? 0"#, "0"),
+        (r#"d={"a":1}; >d["z"] ?? 1"#, "1"),
+        (">[1][5] ?? 2", "2"),
+        (">none ?? 7", "7"),
+        (">none ?? none ?? 3", "3"),
+    ] {
+        assert_eq!(ok(program), expected, "{program}");
+    }
+    for program in [
+        r#">1+"a" ?? 0"#,
+        ">inconnu ?? 0",
+        ">1/0 ?? 0",
+        ">9223372036854775807+1 ?? 0",
+        "f(x)=x; >f() ?? 0",
+    ] {
+        assert!(eval(program).is_err(), "{program} must not be recovered");
+    }
+    assert_eq!(ok("x=0; f()={x=x+1; 5}; v=1 ?? f(); >x"), "0");
+    assert_eq!(ok("x=0; f()={x=x+1; 5}; v=none ?? f(); >x"), "1");
+}
