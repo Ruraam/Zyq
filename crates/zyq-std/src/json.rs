@@ -160,10 +160,11 @@ impl<'a> JsonParser<'a> {
             items.push(value);
             self.account(engine, std::mem::size_of::<Value>())?;
             self.skip_ws();
+            let separator = self.pos;
             match self.bump() {
                 Some(b',') => self.skip_ws(),
                 Some(b']') => break,
-                _ => return Err(self.error("expected `,` or `]`")),
+                _ => return Err(read_error(self.span, separator, "expected `,` or `]`")),
             }
         }
         self.depth -= 1;
@@ -197,18 +198,24 @@ impl<'a> JsonParser<'a> {
                 ));
             }
             self.skip_ws();
+            let colon = self.pos;
             if self.bump() != Some(b':') {
-                return Err(self.error("expected `:` after object key"));
+                return Err(read_error(
+                    self.span,
+                    colon,
+                    "expected `:` after object key",
+                ));
             }
             self.skip_ws();
             let value = self.parse_value(engine)?;
             entries.push((Value::str(key), value));
             self.account(engine, std::mem::size_of::<(Value, Value)>())?;
             self.skip_ws();
+            let separator = self.pos;
             match self.bump() {
                 Some(b',') => {}
                 Some(b'}') => break,
-                _ => return Err(self.error("expected `,` or `}`")),
+                _ => return Err(read_error(self.span, separator, "expected `,` or `}`")),
             }
         }
         self.depth -= 1;
@@ -234,9 +241,10 @@ impl<'a> JsonParser<'a> {
                     return Ok(out);
                 }
                 b'\\' => {
+                    let escape_start = self.pos;
                     self.pos += 1;
                     let Some(escape) = self.bump() else {
-                        return Err(self.error("unterminated escape"));
+                        return Err(read_error(self.span, escape_start, "unterminated escape"));
                     };
                     match escape {
                         b'"' => out.push('"'),
@@ -247,8 +255,14 @@ impl<'a> JsonParser<'a> {
                         b'n' => out.push('\n'),
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
-                        b'u' => out.push(self.parse_unicode_escape()?),
-                        _ => return Err(self.error("invalid escape sequence")),
+                        b'u' => out.push(self.parse_unicode_escape(escape_start)?),
+                        _ => {
+                            return Err(read_error(
+                                self.span,
+                                escape_start,
+                                "invalid escape sequence",
+                            ));
+                        }
                     }
                 }
                 0x00..=0x1f => return Err(self.error("control character in string")),
@@ -271,37 +285,54 @@ impl<'a> JsonParser<'a> {
     fn hex4(&mut self) -> Result<u32, Diagnostic> {
         let mut value = 0u32;
         for _ in 0..4 {
+            let digit_position = self.pos;
             let Some(byte) = self.bump() else {
-                return Err(self.error("truncated `\\u` escape"));
+                return Err(read_error(
+                    self.span,
+                    digit_position,
+                    "truncated `\\u` escape",
+                ));
             };
             let digit = match byte {
                 b'0'..=b'9' => (byte - b'0') as u32,
                 b'a'..=b'f' => (byte - b'a' + 10) as u32,
                 b'A'..=b'F' => (byte - b'A' + 10) as u32,
-                _ => return Err(self.error("invalid `\\u` escape")),
+                _ => {
+                    return Err(read_error(
+                        self.span,
+                        digit_position,
+                        "invalid `\\u` escape",
+                    ));
+                }
             };
             value = value * 16 + digit;
         }
         Ok(value)
     }
 
-    fn parse_unicode_escape(&mut self) -> Result<char, Diagnostic> {
+    fn parse_unicode_escape(&mut self, escape_start: usize) -> Result<char, Diagnostic> {
         let first = self.hex4()?;
         let code = if (0xD800..=0xDBFF).contains(&first) {
-            if self.bump() != Some(b'\\') || self.bump() != Some(b'u') {
-                return Err(self.error("high surrogate without a low surrogate"));
+            if !self.bytes[self.pos..].starts_with(b"\\u") {
+                return Err(read_error(
+                    self.span,
+                    self.pos,
+                    "high surrogate without a low surrogate",
+                ));
             }
+            self.pos += 2;
             let second = self.hex4()?;
             if !(0xDC00..=0xDFFF).contains(&second) {
-                return Err(self.error("invalid low surrogate"));
+                return Err(read_error(self.span, escape_start, "invalid low surrogate"));
             }
             0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
         } else if (0xDC00..=0xDFFF).contains(&first) {
-            return Err(self.error("lone low surrogate"));
+            return Err(read_error(self.span, escape_start, "lone low surrogate"));
         } else {
             first
         };
-        char::from_u32(code).ok_or_else(|| self.error("invalid Unicode escape"))
+        char::from_u32(code)
+            .ok_or_else(|| read_error(self.span, escape_start, "invalid Unicode escape"))
     }
 
     fn parse_number(&mut self, engine: &mut Engine) -> Result<Value, Diagnostic> {

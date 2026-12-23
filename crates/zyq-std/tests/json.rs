@@ -260,3 +260,27 @@ fn serialization_respects_resource_limits() {
     engine.set_fuel(4);
     assert_eq!(engine.run("to_json(x) ?? 0").unwrap_err().code, codes::FUEL);
 }
+
+#[test]
+fn error_offsets_point_at_the_offending_byte() {
+    let cases = [
+        (r#"from_json("[1 2]")"#, 3),
+        (r#"from_json("[1,2}")"#, 4),
+        (r#"from_json("\{\"a\" 1}")"#, 5),
+        (r#"from_json("\{\"a\":1 2}")"#, 7),
+        (r#"from_json("\{1:2}")"#, 1),
+        (r#"from_json("\"\\q\"")"#, 1),
+        (r#"from_json("\"\\u12x4\"")"#, 5),
+        (r#"from_json("\"\\udc00\"")"#, 1),
+        (r#"from_json("[1")"#, 2),
+    ];
+    for (program, offset) in cases {
+        let diagnostic = error(program);
+        assert_eq!(diagnostic.code, codes::JSON, "{program}");
+        assert!(
+            diagnostic.message.contains(&format!("byte {offset}")),
+            "{program}: expected byte {offset}, got {}",
+            diagnostic.message
+        );
+    }
+}
