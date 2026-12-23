@@ -313,3 +313,87 @@ descendants, `expand` syntaxique, `check` statique (captures avant
 résolues de façon conservatrice), garde de profondeur, arène O(n), ARMv7
 non exécuté. Le REPL signale désormais une entrée incomplète à EOF avec le
 code 2.
+
+## Lot 3-bis final — résidus BUG-10 et fermetures imbriquées
+
+Corrections ciblées du 2026-12-23.
+
+- Base vérifiée : head `f164fe731acc030d22c4d01a217dcae0e64618ec`.
+- `main` a avancé de `cf536f9` à `ebe85a6` (README uniquement, poussé par
+  Muse sur demande de Rom) : cette évolution est préservée pour la future
+  fusion, aucun écrasement, et `main` n'a pas été touchée ici.
+- SHA du commit de correction : `224718d5acbb87927393d2b4bb07ee76829eaf47`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### BUG-10 résiduel — complexités d'indexation
+
+`expand` distingue désormais l'index entier, le masque booléen et la
+tranche, au lieu d'annoncer O(1) dans tous les cas :
+
+```
+>[1,2,3][1]                 → [static] index on list with an int: O(1)
+>[1,2,3][[true,false,true]]  → [static] index on list with a bool mask: O(n) scan, O(k) result allocation
+>[1,2,3][1..2]               → [static] index on list with a range: O(k) slice, O(k) result allocation
+```
+
+Forme de base ou d'indice inconnue : `value-dependent`, jamais une
+complexité devinée.
+
+### REPL — origine des diagnostics des fermetures imbriquées
+
+Les corps de fonctions sauvegardent et restaurent `current_source` : une
+fermeture créée dans une fonction hérite de la source de l'entrée qui a
+défini cette fonction, pas de l'entrée courante. La sortie sur erreur
+restaure aussi l'état.
+
+```
+$ printf 'f()=()->missing\ng=f()\ng()\n' | zyq --repl
+E_UNDEFINED: undefined name `missing`
+ --> 1:9
+  |
+1 | f()=()->missing
+  |         ^
+```
+
+JSON : `"span":{"start":8,"end":15,"line":1,"column":9,...}`, cohérent
+avec l'entrée de définition.
+
+### Test hermétique
+
+`bug08_repl_honors_granted_capabilities` n'utilise plus `/etc/hostname` :
+un fichier temporaire au contenu connu est créé par le test, et l'assertion
+reste stricte (contenu exact).
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 183/183
+cargo test --workspace --release → 183/183
+cargo build --release            → OK
+```
+
+Détail ARM64 : 67 CLI, 64 core, 12 capacités, 40 sémantique. Les 181 tests
+précédents sont conservés ; 2 nouveaux, aucun supprimé ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 64 tests core, 12 capacités, 40 sémantique,
+soit **116 tests x86-64** sans échec ; binaire CLI x86-64 reconstruit et
+smoke-testé (masque/tranche dans `expand`, origine des fermetures dans le
+REPL). Les tests CLI complets restent ARM64 (relance du binaire sans
+binfmt). ARMv7 reste à qualifier.
+
+### Binaire ARM64
+
+- Taille : `1 314 544` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `a36dd4ecd7da9f4d86dd468a2de805843fd1b73db26eb0ed5a0f6402ad3507a0`.
+
+### Limites restantes
+
+Inchangées : recherche de clé linéaire, `run` sans sandbox ni contrôle des
+descendants, `expand` syntaxique, `check` statique et conservateur sur les
+captures avant, garde de profondeur, arène O(n), ARMv7 non exécuté.
