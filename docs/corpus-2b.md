@@ -41,7 +41,9 @@ spécification 2B, pas contre l'implémentation.
   `flatten([s])` ne tire rien du flux `s` (test d'absence de tirage,
   identité du handle, références multiples, flux épuisé, liste
   cyclique) ; `flatten(42)` → `E_TYPE`
-- `>zip([1,2],["a","b"])` → `[[1, "a"], [2, "b"]]`
+- `>zip([1,2],["a","b"])` → `[[1, "a"], [2, "b"]]` ; zip accepte
+  listes, plages, séquences et flux dans les deux sens, un opérande
+  flux rendant un flux paresseux à consommation unique
 - `zip([1,2,3],["a"])` → `E_LENGTH` immédiat
 - `>enumerate(["a","b"])` → `[[0, "a"], [1, "b"]]`
 - `>find_first(1..100,(_%7==0))` → `7` ; absence → `none` ;

@@ -110,7 +110,11 @@ copy`.
   as a length difference is observed — immediately for collections of
   known length, deferred for streams; consumption of one extra
   element from the longer side, when it happens, is documented.
-  Lazy on streams/sequences; no unjustified materialization.
+  Lazy on streams/sequences; no unjustified materialization. Lists,
+  ranges, sequences and streams are accepted in both positions: if at
+  least one operand is a stream, the result is a lazy one-shot stream;
+  otherwise the rules above apply. No silent truncation and no implicit
+  materialization.
 - `enumerate(coll)`: pairs `[index, value]`, 0-based; lazy on
   streams and sequences.
 - `find_first(coll, predicate)`: first matching element, stopping
@@ -119,6 +123,11 @@ copy`.
   whose value is `none` is indistinguishable from no match; exclude
   `none` in the predicate when that distinction matters. No extra
   structure is introduced for this case.
+
+B3 primitives charge traversals, copies and collection snapshots to the
+cooperative budget with a bounded granularity (256 elements); temporary
+buffers are released and not accounted afterwards. Memory accounting is
+approximate and no absolute anti-OOM guarantee is claimed.
 
 ## B4 — Files and paths
 

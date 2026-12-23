@@ -651,6 +651,11 @@ fn call_fact(name: &str, declared: &HashSet<String>) -> Option<Fact> {
         "repeat" => {
             "call repeat: eager, O(produced size) time and memory; size checked before allocation"
         }
+        "sort_by" => "call sort_by: materializes, stable, O(n log n) comparisons, O(n) memory",
+        "flatten" => "call flatten: one level; list eager, range/seq lazy seq, stream lazy stream",
+        "zip" => "call zip: lazy on seq/stream, eager list on lists; E_LENGTH on length mismatch",
+        "enumerate" => "call enumerate: lazy on seq/stream, eager list on list",
+        "find_first" => "call find_first: early exit, O(k) predicate calls, O(1) memory",
         _ => return None,
     };
     Some(static_fact(text))
@@ -856,6 +861,18 @@ mod tests {
         assert!(!out.contains("average"), "{out}");
         let out = expanded(r#">repeat("a",3)"#);
         assert!(out.contains("O(produced size)"), "{out}");
+    }
+
+    #[test]
+    fn collection_primitive_complexities() {
+        let out = expanded(">sort_by([3,1],len)");
+        assert!(out.contains("stable, O(n log n)"), "{out}");
+        let out = expanded(">flatten([1,[2]])");
+        assert!(out.contains("one level"), "{out}");
+        let out = expanded(">zip([1],[2])");
+        assert!(out.contains("E_LENGTH"), "{out}");
+        let out = expanded(">find_first([1],(_>0))");
+        assert!(out.contains("early exit"), "{out}");
     }
 
     #[test]

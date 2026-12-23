@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::arena::Clearable;
 use crate::ast::{BinOp, FuncBody, UnaryOp};
 use crate::host::LineSource;
-use crate::interp::Engine;
+use crate::interp::{Engine, Iter};
 use crate::span::Span;
 
 /// Interned-ish string with a cached code-point length (`len(str)` is O(1)).
@@ -177,6 +177,16 @@ pub enum SeqKind {
         source: Value,
         count: i64,
     },
+    Flatten {
+        source: Value,
+    },
+    Zip {
+        left: Value,
+        right: Value,
+    },
+    Enumerate {
+        source: Value,
+    },
 }
 
 #[derive(Debug)]
@@ -211,6 +221,23 @@ pub enum StreamKind {
         source: Value,
         remaining: i64,
         dropped: bool,
+    },
+    Flatten {
+        source: Value,
+        pending: Vec<Value>,
+        index: usize,
+    },
+    Zip {
+        left: Value,
+        right: Value,
+    },
+    Enumerate {
+        source: Value,
+        index: i128,
+    },
+    /// Wraps a non-stream iterable as a one-shot stream (used by zip).
+    Iter {
+        iter: Option<Iter>,
     },
     Closed,
 }
@@ -426,6 +453,13 @@ impl Clearable for StreamCore {
     }
 
     fn heap_size(&self) -> usize {
-        64
+        let mut size = 64;
+        if let Ok(kind) = self.kind.try_borrow() {
+            if let StreamKind::Flatten { pending, .. } = &*kind {
+                // Persistent buffer: counted for its whole lifetime.
+                size += pending.capacity() * std::mem::size_of::<Value>();
+            }
+        }
+        size
     }
 }

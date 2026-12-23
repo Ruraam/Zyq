@@ -114,7 +114,11 @@ items get copy`.
 - `zip(a, b)` : couples `[x, y]` ; `E_LENGTH` dès qu'une différence
   de longueur est constatée — immédiate pour longueurs connues,
   différée pour les flux ; consommation éventuelle d'un élément
-  supplémentaire documentée. Paresseux sur flux/séquences.
+  supplémentaire documentée. Paresseux sur flux/séquences. Listes,
+  plages, séquences et flux sont acceptés dans les deux positions : si au
+  moins un opérande est un flux, le résultat est un flux paresseux à
+  consommation unique ; sinon les règles ci-dessus s'appliquent. Aucune
+  troncature silencieuse, aucune matérialisation implicite.
 - `enumerate(coll)` : couples `[index, valeur]`, base 0 ; paresseux
   sur flux et séquences.
 - `find_first(coll, predicate)` : première correspondance, arrêt
@@ -122,6 +126,12 @@ items get copy`.
   erreur de type structurée. **Ambiguïté documentée** : une valeur
   trouvée égale à `none` est indistinguable d'une absence ; exclure
   `none` dans le prédicat si la distinction compte.
+
+Les primitives B3 facturent parcours, copies et snapshots de collections
+au budget coopératif à granularité bornée (256 éléments) ; les tampons
+temporaires sont libérés et non comptés ensuite. La comptabilisation
+mémoire est approximative et aucune garantie anti-OOM absolue n'est
+prétendue.
 
 ## B4 — Fichiers et chemins
 
