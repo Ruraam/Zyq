@@ -181,3 +181,63 @@ mémoire approximative, profondeur JSON 128, valeurs paresseuses refusées
 par `to_json`, recherche de clé linéaire, Bionic natif et ARMv7 non
 qualifiés, B2–B5 non engagés. Audits indépendants Muse et ChatGPT requis
 sur ce commit ; fusion et B2 après validation de Rom.
+
+## B1-ter — offsets exacts des diagnostics JSON
+
+Correction minimale du 2026-12-23.
+
+- Base vérifiée : head `078fd57138a667af298ee0a9d994f8fc960b0213`.
+- SHA du commit de correction : `5c15fc2a18621c561e33e0e7c405b003980e4a67`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+Le séparateur, les deux-points et le début d'échappement fautifs sont
+mémorisés avant consommation ; le diagnostic pointe donc l'octet fautif,
+plus l'octet suivant.
+
+Offsets exacts vérifiés par test :
+
+```
+from_json("[1 2]")        → byte 3
+from_json("[1,2}")        → byte 4
+from_json("\{\"a\" 1}")   → byte 5
+from_json("\{\"a\":1 2}") → byte 7
+from_json("\{1:2}")       → byte 1
+from_json("\"\\q\"")      → byte 1
+from_json("\"\\u12x4\"")  → byte 5
+from_json("\"\\udc00\"")  → byte 1
+from_json("[1")          → byte 2
+```
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 224/224
+cargo test --workspace --release → 224/224
+cargo build --release            → OK
+```
+
+Détail ARM64 : 71 CLI, 81 core, 14 capacités, 16 JSON, 42 sémantique. Les
+223 tests précédents sont conservés ; 1 nouveau, aucun supprimé, ignoré ni
+affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 81 core, 14 capacités, 16 JSON, 42 sémantique,
+soit **153 tests x86-64** sans échec. ARMv7 explicitement non qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 391 856` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `2dbef61bbea004abf3747411852ca8a5aa6c832937cd08387fed818cfb5a256c`.
+
+### Limites restantes
+
+Inchangées : span `from_json` = appel avec offset exact dans le message,
+mémoire approximative, profondeur JSON 128, valeurs paresseuses refusées
+par `to_json`, recherche de clé linéaire, Bionic natif et ARMv7 non
+qualifiés, B2–B5 non engagés. Audits indépendants Muse et ChatGPT requis
+sur ce commit ; fusion et B2 après validation de Rom.
