@@ -69,6 +69,10 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("starts_with", 2, Some(2), starts_with);
     engine.register_native("ends_with", 2, Some(2), ends_with);
     engine.register_native("replace", 3, Some(3), replace);
+    engine.register_native("trim_start", 1, Some(1), trim_start);
+    engine.register_native("trim_end", 1, Some(1), trim_end);
+    engine.register_native("find", 2, Some(2), find);
+    engine.register_native("repeat", 2, Some(2), repeat);
     engine.register_native("abs", 1, Some(1), abs);
     engine.register_native("floor", 1, Some(1), floor);
     engine.register_native("ceil", 1, Some(1), ceil);
@@ -855,6 +859,148 @@ fn contains(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
         }
         other => Err(type_error(span, "a string or list", other.type_name())),
     }
+}
+
+/// Cooperative work quantum: one checkpoint per this many units of real
+/// work (characters scanned/copied, positions compared, bytes repeated).
+const WORK_QUANTUM: usize = 256;
+
+/// Copies a string result in chunks that participate in the budget.
+fn copy_result(engine: &mut Engine, text: &str, span: Span) -> Result<Value, Diagnostic> {
+    engine.check_memory_hint(text.len(), span)?;
+    let mut out = String::new();
+    out.try_reserve_exact(text.len())
+        .map_err(|_| err(codes::MEMORY, "cannot allocate the string result", span))?;
+    let mut copied = 0usize;
+    for c in text.chars() {
+        out.push(c);
+        copied += 1;
+        if copied.is_multiple_of(WORK_QUANTUM) {
+            engine.checkpoint(span)?;
+        }
+    }
+    Ok(Value::str(out))
+}
+
+fn trim_start(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let mut start = text.len();
+    let mut scanned = 0usize;
+    for (index, c) in text.char_indices() {
+        scanned += 1;
+        if scanned.is_multiple_of(WORK_QUANTUM) {
+            engine.checkpoint(span)?;
+        }
+        if !c.is_whitespace() {
+            start = index;
+            break;
+        }
+    }
+    copy_result(engine, &text[start..], span)
+}
+
+fn trim_end(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let mut end = 0usize;
+    let mut scanned = 0usize;
+    for (index, c) in text.char_indices().rev() {
+        scanned += 1;
+        if scanned.is_multiple_of(WORK_QUANTUM) {
+            engine.checkpoint(span)?;
+        }
+        if !c.is_whitespace() {
+            end = index + c.len_utf8();
+            break;
+        }
+    }
+    copy_result(engine, &text[..end], span)
+}
+
+fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let needle = string_arg(&args[1], span)?;
+    if needle.is_empty() {
+        return Ok(Value::Int(0));
+    }
+    let text_bytes = text.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let mut code_points = 0usize;
+    let mut byte_index = 0usize;
+    // Every byte comparison is charged to the cooperative budget, so the
+    // O(n·m) worst case is really bounded, not just the outer positions.
+    let mut work = 0usize;
+    while byte_index < text_bytes.len() {
+        let available = text_bytes.len() - byte_index;
+        let limit = needle_bytes.len().min(available);
+        let mut matches = true;
+        for offset in 0..limit {
+            work += 1;
+            if work.is_multiple_of(WORK_QUANTUM) {
+                engine.checkpoint(span)?;
+            }
+            if text_bytes[byte_index + offset] != needle_bytes[offset] {
+                matches = false;
+                break;
+            }
+        }
+        if matches && needle_bytes.len() <= available {
+            return i64::try_from(code_points).map(Value::Int).map_err(|_| {
+                err(
+                    codes::OVERFLOW,
+                    "code point index does not fit in an int",
+                    span,
+                )
+            });
+        }
+        let c = text[byte_index..].chars().next().expect("char boundary");
+        byte_index += c.len_utf8();
+        code_points += 1;
+    }
+    Ok(Value::None)
+}
+
+fn repeat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let count = int_arg(&args[1], span)?;
+    if count < 0 {
+        return Err(err(codes::RANGE, "repeat count cannot be negative", span));
+    }
+    if text.is_empty() {
+        // Immediate, no traversal, whatever the count.
+        return Ok(Value::str(""));
+    }
+    let count = usize::try_from(count).map_err(|_| {
+        err(
+            codes::OVERFLOW,
+            "repeat count does not fit in usize on this target",
+            span,
+        )
+    })?;
+    let total = text.len().checked_mul(count).ok_or_else(|| {
+        err(
+            codes::OVERFLOW,
+            "repeated string size overflows usize",
+            span,
+        )
+    })?;
+    engine.check_memory_hint(total, span)?;
+    let mut out = String::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| err(codes::MEMORY, "cannot allocate the repeated string", span))?;
+    // Bound the work between two checks, even for one huge copy: the
+    // copy itself is chunked by bytes, on character boundaries.
+    let mut chunk = 0usize;
+    for _ in 0..count {
+        for c in text.chars() {
+            out.push(c);
+            chunk += c.len_utf8();
+            if chunk >= WORK_QUANTUM {
+                chunk = 0;
+                engine.checkpoint(span)?;
+            }
+        }
+    }
+    Ok(Value::str(out))
 }
 
 fn starts_with(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

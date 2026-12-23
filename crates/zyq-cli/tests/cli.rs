@@ -1623,3 +1623,11 @@ fn b1_expand_and_check() {
     assert!(json_valid(err.trim()), "{err}");
     assert!(err.contains("E_ARITY"), "{err}");
 }
+
+#[test]
+fn b2_strings_cli() {
+    assert_case("S01a", r#">trim_start("  ab ")"#, Some("ab "), None, 0);
+    assert_case("S02a", r#">find("héllo","l")"#, Some("2"), None, 0);
+    assert_case("S03a", r#">repeat("ab",3)"#, Some("ababab"), None, 0);
+    assert_case("S03d", r#"repeat("ab",-1)"#, None, Some("E_RANGE"), 1);
+}
