@@ -9,7 +9,7 @@ syntaxe ZYQ réelle est utilisée (`and`, jamais `&&`).
 
 ## Décisions et exclusions
 
-Décisions : 22 nouvelles fonctions en cinq sous-lots (B1–B5) ; refus
+Décisions : 24 nouvelles fonctions en cinq sous-lots (B1–B5) ; refus
 explicites plutôt que conversions silencieuses ; `find_first` rend la
 valeur ou `none` (ambiguïté documentée) ; `sign(NaN)` est `E_DOMAIN` ;
 `min`/`max` gardent leurs signatures sur collection ; `bool` et
@@ -51,7 +51,19 @@ Rust stable, sans dépendance externe. Conformité RFC 8259.
   après la valeur de premier niveau = erreur.
 - Aller-retour : `from_json(to_json(v))` égale `v` pour toute valeur
   acceptée ; `to_json(from_json(s))` est la forme compacte canonique.
-- Complexité O(n) temps et mémoire ; aucune capacité requise.
+- Complexité O(n) temps et mémoire pour la valeur produite, sauf
+  détection des clés dupliquées : avec la recherche linéaire actuelle
+  elle peut devenir quadratique sur les gros objets. L'implémentation
+  doit utiliser un index temporaire pendant l'analyse ou documenter
+  la complexité réelle dans `expand` ; ce lot ne réécrit pas les
+  dictionnaires. Aucune capacité requise.
+- Codes d'erreur : JSON invalide, clés dupliquées et nombres hors
+  limites sont des erreurs de données `E_JSON`, opérationnelles et
+  récupérables par `??`, positionnées sur le décalage fautif. Les
+  valeurs non sérialisables (cycles, NaN, infinis, clés non
+  textuelles) sont des erreurs de programmation `E_JSON`, non
+  récupérables. Les limites de ressources gardent leurs codes
+  (`E_DEPTH`, `E_MEMORY`, `E_FUEL`, `E_DEADLINE`), jamais récupérables.
 
 ## B2 — Chaînes
 
@@ -77,10 +89,22 @@ items get copy`.
   exactement une fois par élément ; clés mutuellement comparables
   selon les règles de `sort`, sinon erreur de type structurée ;
   entrée non mutée ; matérialisant, O(n log n), O(n) mémoire.
-- `flatten(coll)` : un seul niveau ; éléments non-collections en
-  erreur de type structurée ; paresseux sur `seq`/flux quand la
-  représentation le permet, sinon matérialisant — comportement exact
-  par type d'entrée dans la matrice de tests.
+- `flatten(coll)` : aplatit exclusivement les sous-listes immédiates,
+  un seul niveau. Les éléments non-listes sont conservés sans
+  transformation : aucun parcours récursif, aucune décomposition des
+  chaînes, aucune consommation implicite des flux imbriqués. Entrées :
+  list → liste matérialisée ; range/`seq` → `seq` paresseuse ; stream
+  → stream paresseux à consommation unique ; autres types → `E_TYPE`.
+  `flatten([1,[2,3],4])` rend `[1,2,3,4]`. Seul le conteneur
+  extérieur est parcouru : un flux élément est conservé comme handle
+  partagé, sans tirage, duplication, réinitialisation ni
+  matérialisation — `flatten(stream)` transforme paresseusement le
+  flux extérieur, `flatten([stream])` conserve le flux intérieur
+  intact ; sa consommation exige une opération explicite comme
+  `list(s)`. Ranges, `seq`, chaînes et dictionnaires imbriqués sont
+  également conservés. Ordre, alias, erreurs différées et budgets
+  préservés. Pas de `flatten_deep`, pas de récursion implicite, pas de
+  fusion automatique de flux. `expand` annonce cette sémantique.
 - `zip(a, b)` : couples `[x, y]` ; `E_LENGTH` dès qu'une différence
   de longueur est constatée — immédiate pour longueurs connues,
   différée pour les flux ; consommation éventuelle d'un élément
@@ -116,12 +140,16 @@ ni de règles numériques. `min([a,b])` / `max([a,b])` conservés, pas de
 surcharge binaire redondante.
 
 - `clamp(value, min, max)` : `E_RANGE` si `min > max`, aucune
-  inversion automatique ; promotion numérique existante.
+  inversion automatique ; NaN en argument donne `E_DOMAIN` ;
+  comparaisons int/float exactes au-delà de 2^53.
 - `sign(n)` : -1, 0 ou 1 ; `sign(-0.0)` et `sign(0.0)` rendent 0 ;
   les infinis rendent -1 et 1 ; `sign(NaN)` est `E_DOMAIN`.
 - `mean(coll)` : résultat float ; `E_EMPTY` sur collection vide ;
-  un seul parcours, mémoire auxiliaire O(1) ; consomme les flux sans
-  matérialiser ; dépassement selon promotion float, documenté.
+  un seul parcours dans l'ordre d'itération, mémoire auxiliaire O(1) ;
+  consomme les flux sans matérialiser ; accumulation flottante de
+  gauche à droite puis une division ; un résultat non fini issu
+  d'entrées finies est documenté au corpus ; NaN en entrée rend NaN,
+  jamais une valeur finie silencieuse.
 - `gcd(a, b)` : entiers uniquement ; résultat positif ou nul ;
   `gcd(0,0)=0` ; intermédiaires élargis ; `E_OVERFLOW` au-delà de i64.
 - `lcm(a, b)` : entiers uniquement ; résultat positif ou nul ; zéro
