@@ -330,3 +330,76 @@ différé, `flatten`/`enumerate` hors types spécifiés = `E_TYPE`, recherche
 de clé linéaire, mémoire approximative, Bionic natif et ARMv7 non
 qualifiés, B4–B5 non engagés. Audits indépendants Muse et ChatGPT requis
 sur ce commit ; fusion et B4 après validation de Rom.
+
+## B3-quinquies — dernier résidu B3-R01 (snapshots)
+
+Correction du 2026-12-23.
+
+- Base vérifiée : head `a085383b83c8e98078830f73bc940dad6d5e0575`.
+- `main` a avancé à `1ebc985fb32011d1f09de12e934e78729420dfcc`
+  (README uniquement) : préservée, non touchée, aucun écrasement.
+- SHA du commit de correction : `720995dad32f72773d809e34e871c538aed9b594`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### Résidu
+
+Les copies préalables `list_snapshot` étaient intégrales avant tout
+checkpoint. Nouvelle gestion commune `Engine::snapshot_budgeted` pour le
+périmètre B3 :
+
+- copie élément par élément, checkpoint fuel/échéance et contrôle mémoire
+  tous les 256 éléments (granularité maximale documentée) ;
+- dimensions connues et budget mémoire vérifiés **avant** allocation
+  (`try_reserve_exact`, échec structuré `E_MEMORY`) ;
+- le tampon temporaire est rendu et n'est pas compté artificiellement après
+  usage ;
+- utilisée par `flatten`, `zip`, `enumerate`, et les tampons `flatten` des
+  séquences et des flux.
+
+Relecture de l'ensemble des chemins B3-R01 : `sort_by` (collecte par
+itérateur, comparaisons et copies de fusion, comparaisons de chaînes),
+`flatten` (source, sous-listes, sortie, tampons de flux), `zip` (snapshots
+listes, branches seq/flux), `enumerate` (liste, tampons de flux),
+`find_first` (tirage et appels de prédicat). Aucune nouvelle primitive
+hors B3 n'est durcie.
+
+Tests : snapshot de 10 000 éléments sous fuel 4 → `E_FUEL` ; sous limite
+mémoire → `E_MEMORY` ; succès puis libération (mémoire vivante inchangée) ;
+collections préconstruites, vides et sous-listes vides ; erreurs non
+récupérées par `??`.
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 263/263
+cargo test --workspace --release → 263/263
+cargo build --release            → OK
+```
+
+Détail ARM64 : 73 CLI, 87 core, 21 capacités, 13 collections, 16 JSON,
+42 sémantique, 11 chaînes. Les 262 tests précédents sont conservés ;
+1 nouveau, aucun supprimé, ignoré ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 87 core, 21 capacités, 13 collections, 16 JSON,
+42 sémantique, 11 chaînes, soit **190 tests x86-64** sans échec. ARMv7
+explicitement non qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 465 184` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `f0a4c721be3948cb122f32ad8cd61dd784dba77fa41593e11f1a511aa483c7db`.
+
+### Limites restantes
+
+Inchangées : un élément supplémentaire peut être consommé avant `E_LENGTH`
+différé, `flatten`/`enumerate` hors types spécifiés = `E_TYPE`, recherche
+de clé linéaire, mémoire approximative sans anti-OOM absolu, Bionic natif
+et ARMv7 non qualifiés, B4–B5 non engagés. Avec les critères de Rom
+couverts, B3-R01 est clôturé ; audits indépendants Muse et ChatGPT requis
+sur ce commit, puis validation de Rom avant fusion et B4.
