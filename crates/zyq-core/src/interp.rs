@@ -2046,15 +2046,29 @@ impl Engine {
                 for item in items {
                     match item {
                         Value::List(inner) => {
-                            out.extend(list_snapshot(&inner));
+                            // Copy element by element: a whole sub-list copy
+                            // must not escape the cooperative budget.
+                            for value in list_snapshot(&inner) {
+                                out.push(value);
+                                if out.len().is_multiple_of(256) {
+                                    self.checkpoint(span)?;
+                                    self.check_memory_hint(
+                                        out.capacity() * std::mem::size_of::<Value>(),
+                                        span,
+                                    )?;
+                                }
+                            }
                         }
-                        other => out.push(other),
-                    }
-                    if out.len().is_multiple_of(256) {
-                        self.check_memory_hint(
-                            out.capacity() * std::mem::size_of::<Value>(),
-                            span,
-                        )?;
+                        other => {
+                            out.push(other);
+                            if out.len().is_multiple_of(256) {
+                                self.checkpoint(span)?;
+                                self.check_memory_hint(
+                                    out.capacity() * std::mem::size_of::<Value>(),
+                                    span,
+                                )?;
+                            }
+                        }
                     }
                 }
                 Ok(self.make_list(out))
@@ -2110,6 +2124,7 @@ impl Engine {
                 for (a, b) in left_items.into_iter().zip(right_items) {
                     out.push(self.alloc_list(vec![a, b]));
                     if out.len().is_multiple_of(256) {
+                        self.checkpoint(span)?;
                         self.check_memory_hint(
                             out.capacity() * std::mem::size_of::<Value>(),
                             span,
@@ -2150,6 +2165,7 @@ impl Engine {
                     })?;
                     out.push(self.alloc_list(vec![Value::Int(index), item]));
                     if out.len().is_multiple_of(256) {
+                        self.checkpoint(span)?;
                         self.check_memory_hint(
                             out.capacity() * std::mem::size_of::<Value>(),
                             span,

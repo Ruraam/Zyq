@@ -184,4 +184,45 @@ fn flatten_buffer_is_accounted() {
         engine.run("flatten([sub])").unwrap_err().code,
         codes::MEMORY
     );
+    assert_eq!(
+        engine.run("flatten([sub]) ?? []").unwrap_err().code,
+        codes::MEMORY
+    );
+}
+
+#[test]
+fn materialized_branches_consume_the_budget() {
+    for program in ["flatten([x])", "zip(x,x)", "enumerate(x)"] {
+        let mut engine = Engine::new();
+        install(&mut engine);
+        engine.run("x=list(1..100000)").unwrap();
+        engine.set_fuel(4);
+        assert_eq!(
+            engine.run(program).unwrap_err().code,
+            codes::FUEL,
+            "{program}"
+        );
+
+        let mut engine = Engine::new();
+        install(&mut engine);
+        engine.run("x=list(1..100000)").unwrap();
+        engine.set_fuel(4);
+        assert_eq!(
+            engine.run(&format!("{program} ?? []")).unwrap_err().code,
+            codes::FUEL,
+            "{program}"
+        );
+    }
+}
+
+#[test]
+fn flatten_copy_honors_a_deadline_during_processing() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.run("x=list(1..1000000)").unwrap();
+    engine.set_deadline_after(std::time::Duration::from_millis(1));
+    assert_eq!(
+        engine.run("flatten([x])").unwrap_err().code,
+        codes::DEADLINE
+    );
 }
