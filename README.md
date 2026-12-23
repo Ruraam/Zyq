@@ -66,6 +66,13 @@ zyq -e 'd={"a":1}; >get(d,"z",10)'
 # 10
 ```
 
+JSON is native — parse, shape, and write back in one process:
+
+```sh
+zyq -e 'd=from_json(read("data.json")); >to_json(d["items"]|?(_["price"]>10)|(_["name"]))'
+# ["b"]
+```
+
 Group data in one expression:
 
 ```sh
@@ -124,9 +131,9 @@ cargo build --release
 
 ## Status
 
-Phase 1 is complete. Lots 1–4 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public embeddable API with hardened fuel, deadline, memory, and depth limits — covered by 204 automated tests, audited independently, with zero external dependencies and no `unsafe`.
+Phase 1 is complete. Lots 1–4 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public embeddable API with hardened fuel, deadline, memory, and depth limits — covered by 224 automated tests, audited independently, with zero external dependencies and no `unsafe`.
 
-Next: phase 2B — native JSON and a standard-library extension (24 functions), specified in [docs/specification-2b-en.md](docs/specification-2b-en.md) and pending joint audit before any implementation; roadmap in [docs/phase-2-roadmap.md](docs/phase-2-roadmap.md). Benchmarks come after correctness: ZYQ makes no performance claim it has not measured.
+Phase 2B is under way: native JSON (`from_json`, `to_json`, `to_json_pretty`) is implemented and merged; the remaining standard-library extension (21 functions) is specified in [docs/specification-2b-en.md](docs/specification-2b-en.md), roadmap in [docs/phase-2-roadmap.md](docs/phase-2-roadmap.md). Benchmarks come after correctness: ZYQ makes no performance claim it has not measured.
 
 ## Documentation
 
