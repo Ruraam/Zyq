@@ -134,13 +134,18 @@ fn int_arg(value: &Value, span: Span) -> Result<i64, Diagnostic> {
 fn collect(engine: &mut Engine, value: &Value, span: Span) -> Result<Vec<Value>, Diagnostic> {
     let mut iter = engine.iterate(value)?;
     let mut items = Vec::new();
+    let mut guard = engine.temporary_guard();
+    let mut accounted = 0usize;
     while let Some(item) = engine.next_item(&mut iter)? {
         items.push(item);
-        if items.len().is_multiple_of(256) {
-            engine.check_memory_hint(items.capacity() * std::mem::size_of::<Value>(), span)?;
+        let current = items.capacity() * std::mem::size_of::<Value>();
+        if current > accounted {
+            guard.grow(current - accounted);
+            accounted = current;
+            engine.check_temporary_memory(span)?;
         }
     }
-    engine.check_memory_hint(items.capacity() * std::mem::size_of::<Value>(), span)?;
+    std::mem::drop(guard);
     Ok(items)
 }
 
@@ -849,14 +854,35 @@ fn split(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
 fn join(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let separator = string_arg(&args[1], span)?;
     let items = collect(engine, &args[0], span)?;
+    let mut guard = engine.temporary_guard();
     let mut parts = Vec::with_capacity(items.len());
+    let mut accounted = 0usize;
     for item in items {
         match item {
-            Value::Str(text) => parts.push(text.text.clone()),
+            Value::Str(text) => {
+                let bytes = text.text.len() + std::mem::size_of::<String>();
+                parts.push(text.text.clone());
+                guard.grow(bytes);
+                accounted += bytes;
+                if accounted >= 256 {
+                    accounted = 0;
+                    engine.check_temporary_memory(span)?;
+                }
+            }
             other => return Err(type_error(span, "a list of strings", other.type_name())),
         }
     }
-    Ok(Value::str(parts.join(separator)))
+    let total = parts.iter().map(String::len).sum::<usize>().saturating_add(
+        separator
+            .len()
+            .saturating_mul(parts.len().saturating_sub(1)),
+    );
+    guard.grow(total);
+    engine.check_temporary_memory(span)?;
+    let joined = parts.join(separator);
+    std::mem::drop(guard);
+    engine.check_memory_hint(joined.len(), span)?;
+    Ok(Value::str(joined))
 }
 
 fn contains(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -1199,13 +1225,42 @@ fn ends_with(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, 
     ))
 }
 
-fn replace(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn replace(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let text = string_arg(&args[0], span)?;
     let from = string_arg(&args[1], span)?;
     let to = string_arg(&args[2], span)?;
     if from.is_empty() {
         return Err(err(codes::RANGE, "replace pattern cannot be empty", span));
     }
+    // Budgeted occurrence count: the result size is known before allocation.
+    let mut matches = 0usize;
+    let mut index = 0usize;
+    let mut work = 0usize;
+    while index < text.len() {
+        if text[index..].starts_with(from) {
+            matches += 1;
+            index += from.len();
+        } else {
+            let c = text[index..].chars().next().expect("char boundary");
+            index += c.len_utf8();
+        }
+        work += 1;
+        if work.is_multiple_of(WORK_QUANTUM) {
+            engine.checkpoint(span)?;
+        }
+    }
+    let removed = matches
+        .checked_mul(from.len())
+        .ok_or_else(|| err(codes::OVERFLOW, "replace result size overflows", span))?;
+    let added = matches
+        .checked_mul(to.len())
+        .ok_or_else(|| err(codes::OVERFLOW, "replace result size overflows", span))?;
+    let estimated = text
+        .len()
+        .checked_sub(removed)
+        .and_then(|size| size.checked_add(added))
+        .ok_or_else(|| err(codes::OVERFLOW, "replace result size overflows", span))?;
+    engine.check_memory_hint(estimated, span)?;
     Ok(Value::str(text.replace(from, to)))
 }
 
@@ -1430,6 +1485,7 @@ fn lines(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
 fn read(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let path = string_arg(&args[0], span)?;
     let text = engine.host_read_file(path, span)?;
+    engine.check_memory_hint(text.len(), span)?;
     Ok(Value::str(text))
 }
 
@@ -1443,6 +1499,11 @@ fn write(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
 fn list_dir(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let path = string_arg(&args[0], span)?;
     let entries = engine.host_list_dir(path, span)?;
+    let total = entries
+        .iter()
+        .map(|entry| entry.len().saturating_add(std::mem::size_of::<String>()))
+        .sum::<usize>();
+    engine.check_memory_hint(total, span)?;
     let values = entries.into_iter().map(Value::str).collect();
     Ok(engine.make_list(values))
 }
@@ -1450,7 +1511,10 @@ fn list_dir(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
 fn env(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let name = string_arg(&args[0], span)?;
     match engine.host_env_var(name, span)? {
-        Some(value) => Ok(Value::str(value)),
+        Some(value) => {
+            engine.check_memory_hint(value.len(), span)?;
+            Ok(Value::str(value))
+        }
         None => Err(err(
             codes::ENV,
             format!("environment variable `{name}` is not set"),
@@ -1474,6 +1538,7 @@ fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
         return Err(err(codes::TYPE, "run requires a non-empty argv", span));
     }
     let output = engine.host_run_process(&argv, span)?;
+    engine.check_memory_hint(output.out.len().saturating_add(output.err.len()), span)?;
     let mut entries = Vec::new();
     match (output.code, output.signal) {
         (Some(code), _) => entries.push((Value::str("code"), Value::Int(code))),

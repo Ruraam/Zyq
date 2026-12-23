@@ -208,8 +208,10 @@ held across user/native calls; re-entrancy is `E_REENTRANT`, never a panic.
 Cyclic collections: equality by visited pairs, display `[...]`/`{...}`,
 copy as above, diagnostics bounded. Arena registration is amortized O(1)
 (periodic scan plus a free list). An optional per-instance memory limit is
-accounted approximately over registered heap objects; exceeding it is a
-structured `E_MEMORY`, with no absolute anti-OOM guarantee.
+accounted approximately over registered heap objects and cumulative
+temporary native buffers (nested materializations add up, buffers are
+released on drop); exceeding it is a structured `E_MEMORY`, with no
+absolute anti-OOM guarantee.
 
 ## 7. Numerics
 
@@ -263,7 +265,8 @@ are specified before being extended.
 
 Line streams: `stdin` and `lines(path)` yield lines without their `\n` or
 `\r\n` terminator; empty lines are yielded and a final line without a
-terminator is still yielded. Invalid UTF-8 is an operational `E_IO`.
+terminator is still yielded. Invalid UTF-8 is an operational `E_IO`, and a line longer than 8 MiB is
+also an operational `E_IO` (bounded line memory).
 `lines` opens lazily on the first pull, so `s=lines("absent") ?? []` keeps a
 stream whose later consumption fails, while
 `n=count(lines("absent")) ?? 0` recovers the `E_IO` at pull time. A stream

@@ -2139,3 +2139,18 @@ fn d2_deep_inputs_are_structured_in_every_mode() {
     assert!(!err.contains("panicked"), "{err}");
     assert!(!err.contains("overflowed"), "{err}");
 }
+
+#[test]
+fn d3_overlong_stream_lines_are_rejected() {
+    let dir = TempDir::new("d3-line");
+    let path = dir.join("long.txt");
+    let mut data = vec![b'a'; 8 * 1024 * 1024 + 1];
+    data.push(b'\n');
+    std::fs::write(&path, data).unwrap();
+    let program = format!(r#">first(lines("{}"))"#, path.display());
+    let output = zyq_raw(&["--allow-all", "-e", &program]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("E_IO"), "{err}");
+    assert!(err.contains("maximum length"), "{err}");
+}

@@ -691,3 +691,35 @@ fn first_on_an_exhausted_stream_is_empty_error() {
     let error = eval(engine, "list(stdin); first(stdin)").unwrap_err();
     assert_eq!(error.code, codes::EMPTY);
 }
+
+#[test]
+fn d3_materializations_are_accounted() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    state
+        .borrow_mut()
+        .files
+        .insert("/f".to_string(), "a".repeat(10_000));
+
+    let mut engine = make_engine(&state, &Capability::ALL);
+    engine.set_memory_limit(Some(1024));
+    assert_eq!(
+        eval(engine, r#"read("/f")"#).unwrap_err().code,
+        codes::MEMORY
+    );
+
+    let mut engine = make_engine(&state, &Capability::ALL);
+    engine.run(r#"x=repeat("a",10000)"#).unwrap();
+    engine.set_memory_limit(Some(1024));
+    assert_eq!(
+        engine.run(r#"join([x,x],",")"#).unwrap_err().code,
+        codes::MEMORY
+    );
+
+    let mut engine = make_engine(&state, &Capability::ALL);
+    engine.run(r#"x=repeat("a",10000)"#).unwrap();
+    engine.set_memory_limit(Some(1024));
+    assert_eq!(
+        engine.run(r#"replace(x,"a","bb")"#).unwrap_err().code,
+        codes::MEMORY
+    );
+}
