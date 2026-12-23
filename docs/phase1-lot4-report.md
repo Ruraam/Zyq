@@ -138,3 +138,117 @@ matrice de tests mise à jour.
 Audits indépendants Muse et ChatGPT requis sur le commit final ; fusion
 après validation de Rom et vérification de `main` après fusion. Lot 4 sans
 autorisation supplémentaire pour d'autres chantiers.
+
+## Lot 4-bis — protections embarquées
+
+Corrections du 2026-12-23.
+
+- Base vérifiée : head `0d6011221dce4a99ac419e45fae4066d8800a06b`.
+- `main` à `75426f4c89bae79e6cfab67ff9c00fadac03ad21` (README/bannière),
+  préservée sans écrasement ; aucune fusion.
+- SHA du commit de correction : `682e2a7afd0daacd316bb0d2377c64faeb3b6e6f`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### BUG-13 — fuel et échéance incomplets
+
+`next_item()` consomme désormais un tick par élément, ce qui couvre
+`count`, les réductions `+/`/`*/`, les matérialisations `list(...)`,
+`sort`, `unique`, `group_by` et les parcours de flux/séquences. Une
+échéance déjà expirée échoue dès le premier tick.
+
+```
+$ zyq -e '…'  (API)  set_fuel(4); count(1..100000)      → E_FUEL
+                     set_fuel(4); +/(1..100000)         → E_FUEL
+                     set_fuel(4); len(list(1..100000))  → E_FUEL
+                     set_deadline(Instant::now()); 1+1  → E_DEADLINE
+```
+
+Les fonctions natives de l'hôte restent du code de confiance non
+préempté : un appel bloquant n'est pas contrôlé (documenté).
+
+### BUG-14 — limite mémoire en fin d'évaluation
+
+Le budget est vérifié pendant les matérialisations (ticks par élément) et
+à la frontière de retour vers l'hôte.
+
+```
+$ set_memory_limit(1024); a=list(1..100000)  → E_MEMORY
+$ set_memory_limit(1024); a=[1..50 littéral] → E_MEMORY (une instruction)
+$ set_memory_limit(1024); a=[1]; >len(a)     → 1
+```
+
+Comptabilisation approximative sur les objets d'arène enregistrés,
+aucune garantie anti-OOM absolue.
+
+### BUG-15 — débordement de pile dans to_host_value
+
+Profondeur bornée (`MAX_VALUE_DEPTH = 128`) pour l'affichage, l'égalité
+structurelle et `to_host_value` : diagnostic `E_DEPTH` structuré, hôte
+vivant, au lieu d'un code 134.
+
+### BUG-16 — ExitSignal différé
+
+Un `exit` déclenché pendant la matérialisation paresseuse (affichage
+implicite, REPL, `list(...)`) est honoré :
+
+```
+$ zyq -e '1..3|(_+exit(7))'          → code 7
+$ zyq -e '>1..3|(_+exit(7))'         → code 7
+$ printf '1..3|(_+exit(7))\n' | zyq --repl → code 7
+```
+
+En embarqué, `format_value` rend le diagnostic `E_EXIT` porteur du signal
+(`exit_signal()`), sans jamais terminer l'hôte ; `list(...)` rend
+`RunOutcome.exit`.
+
+### BUG-17 — intersection des capacités
+
+Le moteur distingue désormais :
+
+- `granted` : ce que l'hôte accorde ;
+- `required` : le périmètre déclaré (manifeste) ;
+- effectif = `required ∩ granted` si un périmètre est déclaré, sinon
+  `granted`.
+
+```
+grant_all + required [fs.read]        → fs.read oui, env non
+grant [fs.read] + required [fs.read, env] → fs.read oui, env non
+grant [fs.read] sans périmètre        → fs.read oui, env non
+```
+
+Un hôte sans manifeste conserve donc la possibilité d'accorder
+explicitement des capacités. Refus toujours non récupérable.
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 199/199
+cargo test --workspace --release → 199/199
+cargo build --release            → OK
+```
+
+Détail ARM64 : 68 CLI, 76 core, 13 capacités, 42 sémantique. Les 190 tests
+précédents sont conservés ; 9 nouveaux, aucun supprimé ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 76 core, 13 capacités, 42 sémantique, soit
+**131 tests x86-64** sans échec ; exemples `embedding` et `limits`
+recompilés et exécutés avec les mêmes sorties. ARMv7 reste à qualifier.
+
+### Binaire ARM64
+
+- Taille : `1 318 648` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `0fb89f5babdf8a8a92494749e029dffd92092f98d630204b9d02dda57c5c8b92`.
+
+### Limites restantes
+
+Inchangées et complétées : budget coopératif (natives bloquantes non
+préemptées), mémoire approximative sans anti-OOM absolu, profondeur de
+valeurs bornée à 128, arène amortie mais pire cas non O(1), captures de
+`check` conservatrices, recherche de clé linéaire, `run` sans sandbox,
+ARMv7 non exécuté.
