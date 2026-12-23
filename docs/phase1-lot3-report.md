@@ -397,3 +397,58 @@ binfmt). ARMv7 reste à qualifier.
 Inchangées : recherche de clé linéaire, `run` sans sandbox ni contrôle des
 descendants, `expand` syntaxique, `check` statique et conservateur sur les
 captures avant, garde de profondeur, arène O(n), ARMv7 non exécuté.
+
+## Étiquette de complexité des tranches de liste (audit final)
+
+Correction du 2026-12-23, réserve mineure de l'audit final ChatGPT
+confirmée par Muse dans le code.
+
+- Base vérifiée : `cb32c6c84df056bc219c9cb9e8f9ec0d0b88e546`.
+- `main` à `ebe85a6` (README), non touchée et à préserver à la fusion.
+- SHA du commit de correction : `95db17181fdd079270322a32d739253736691c93`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+`index_value()` clone la liste entière (`list_snapshot`) avant de
+sélectionner une tranche. `expand` annonce donc le coût réel :
+
+```
+$ zyq expand -e '>[1,2,3][1..2]'
+  - [static] index on list with a range: O(n+k) time and O(n+k) extra memory (whole-source snapshot plus result)
+```
+
+Aucun changement de comportement, aucune optimisation. Le test associé
+vérifie `O(n+k) time`, `O(n+k) extra memory` et l'absence de l'ancienne
+étiquette `O(k) slice`.
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 183/183
+cargo test --workspace --release → 183/183
+cargo build --release            → OK
+```
+
+Les 183 tests existants sont conservés (aucun test supprimé ni affaibli).
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 64 core, 12 capacités, 40 sémantique, soit
+**116 tests x86-64** sans échec ; binaire CLI x86-64 reconstruit et
+smoke-testé sur l'étiquette corrigée. ARMv7 reste à qualifier.
+
+### Binaire ARM64
+
+- Taille : `1 314 544` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `68c192a4266fcecd7950a92c827450c73d2f39af73411073b51ae3f31fa35875`.
+
+### Limites restantes
+
+Inchangées. Dette d'implémentation consignée pour la phase d'optimisation :
+l'indexation par tranche (et par masque) clone la collection source
+entière avant sélection ; l'étiquette de `expand` reflète maintenant ce
+coût. Recherche de clé linéaire, `run` sans sandbox, `expand` syntaxique,
+`check` statique, garde de profondeur, arène O(n), ARMv7 non exécuté.
