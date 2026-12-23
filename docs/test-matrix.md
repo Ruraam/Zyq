@@ -117,3 +117,28 @@ pas un plafond.
 | D1-07 | séparateur `--` | `zyq --allow-all -e '>args()' -- --allow env` | `["--allow", "env"]` |
 | D1-08 | capacité inconnue | `zyq --allow nope -e 1` | `E_USAGE`, code 2 |
 | D1-09 | REPL, refus par défaut | `zyq --repl` puis `>read(f)` | `E_CAPABILITY` |
+
+## Tests D2 profondeur syntaxique
+
+| ID | Sujet | Entrée | Attendu |
+|---|---|---|---|
+| D2-01 | 11 constructions imbriquées (200) | parenthèses, listes, dicts, appels, unaires, puissances, blocs, interpolations, else-if, lambdas, itérations | `E_SYNTAX`, code 2, aucun panic/134, en API, CLI, REPL, check et expand |
+| D2-02 | niveau modéré (20) | mêmes constructions | parse sans erreur |
+
+## Tests D3 ressources
+
+| ID | Sujet | Programme | Attendu |
+|---|---|---|---|
+| D3-01 | temporaires cumulés | deux `TemporaryGuard` simultanés | `E_MEMORY` au-delà du plafond, libération au drop |
+| D3-02 | matérialisations | `read`, `join`, `replace` sous plafond mémoire | `E_MEMORY` structuré |
+| D3-03 | ligne de flux | ligne de 8 Mio + 1 octet | `E_IO`, mémoire bornée |
+
+## Tests D4 CLI et processus
+
+| ID | Sujet | Invocation | Attendu |
+|---|---|---|---|
+| D4-01 | limites appliquées | `--fuel`, `--memory`, `--deadline` | `E_FUEL`/`E_MEMORY`/`E_DEADLINE`, code 1 |
+| D4-02 | validation stricte | valeurs `-1`, `+1`, `1_0`, ` 1`, > u64 | erreur d'usage, code 2 (JSON si `--json`) |
+| D4-03 | timeout de run | `--run-timeout` sur enfant direct | `E_TIMEOUT` récupérable par `??`, enfant tué et récupéré |
+| D4-04 | descendants et pipes | timeout avec descendant retenant les pipes | retour immédiat sans joindre les lecteurs |
+| D4-05 | budget REPL par saisie | `--repl --fuel` et `--repl --deadline` | budget réinitialisé à chaque entrée |
