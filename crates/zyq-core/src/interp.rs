@@ -1453,7 +1453,23 @@ impl Engine {
             (Value::Float(a), Value::Int(b)) => cmp_int_float(*b, *a)
                 .map(Ordering::reverse)
                 .ok_or_else(|| type_error(span, "orderable values", "NaN")),
-            (Value::Str(a), Value::Str(b)) => Ok(a.text.cmp(&b.text)),
+            (Value::Str(a), Value::Str(b)) => {
+                let left = a.text.as_bytes();
+                let right = b.text.as_bytes();
+                let common = left.len().min(right.len());
+                let mut work = 0usize;
+                for index in 0..common {
+                    work += 1;
+                    if work.is_multiple_of(256) {
+                        self.checkpoint(span)?;
+                    }
+                    match left[index].cmp(&right[index]) {
+                        Ordering::Equal => {}
+                        other => return Ok(other),
+                    }
+                }
+                Ok(left.len().cmp(&right.len()))
+            }
             (Value::Bool(a), Value::Bool(b)) => Ok(a.cmp(b)),
             _ => Err(type_error(
                 span,
@@ -1944,29 +1960,68 @@ impl Engine {
                 )?;
             }
         }
-        let mut failure = None;
-        pairs.sort_by(|(left, _), (right, _)| {
-            if failure.is_none() {
-                if let Err(diagnostic) = self.checkpoint(span) {
-                    failure = Some(diagnostic);
-                    return Ordering::Equal;
-                }
-            }
-            match self.compare_order(left, right, span) {
-                Ok(ordering) => ordering,
-                Err(diagnostic) => {
-                    if failure.is_none() {
-                        failure = Some(diagnostic);
-                    }
-                    Ordering::Equal
-                }
-            }
-        });
-        if let Some(diagnostic) = failure {
-            return Err(diagnostic);
-        }
+        self.merge_sort(&mut pairs, span)?;
         let values: Vec<Value> = pairs.into_iter().map(|(_, value)| value).collect();
         Ok(self.make_list(values))
+    }
+
+    /// Stable merge sort that aborts on the first comparison or budget error.
+    /// No comparison is performed after an error and no partial result is
+    /// exposed.
+    fn merge_sort(
+        &mut self,
+        items: &mut Vec<(Value, Value)>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let len = items.len();
+        if len <= 1 {
+            return Ok(());
+        }
+        self.check_memory_hint(len * std::mem::size_of::<(Value, Value)>() * 2, span)?;
+        let mut buffer: Vec<(Value, Value)> = Vec::new();
+        buffer.try_reserve_exact(len).map_err(|_| {
+            runtime_error(
+                codes::MEMORY,
+                "cannot allocate the stable sort buffer",
+                span,
+            )
+        })?;
+        buffer.resize(len, (Value::None, Value::None));
+        let mut width = 1usize;
+        while width < len {
+            let mut start = 0usize;
+            while start < len {
+                let mid = (start + width).min(len);
+                let end = (start + 2 * width).min(len);
+                let (mut i, mut j, mut k) = (start, mid, start);
+                while i < mid && j < end {
+                    self.checkpoint(span)?;
+                    let ordering = self.compare_order(&items[i].0, &items[j].0, span)?;
+                    if ordering == Ordering::Greater {
+                        buffer[k] = items[j].clone();
+                        j += 1;
+                    } else {
+                        buffer[k] = items[i].clone();
+                        i += 1;
+                    }
+                    k += 1;
+                }
+                while i < mid {
+                    buffer[k] = items[i].clone();
+                    i += 1;
+                    k += 1;
+                }
+                while j < end {
+                    buffer[k] = items[j].clone();
+                    j += 1;
+                    k += 1;
+                }
+                start = end;
+            }
+            std::mem::swap(items, &mut buffer);
+            width *= 2;
+        }
+        Ok(())
     }
 
     /// `flatten`: one level of immediate sub-lists.
@@ -2041,18 +2096,33 @@ impl Engine {
                 let mut out = Vec::with_capacity(left_items.len());
                 for (a, b) in left_items.into_iter().zip(right_items) {
                     out.push(self.alloc_list(vec![a, b]));
+                    if out.len().is_multiple_of(256) {
+                        self.check_memory_hint(
+                            out.capacity() * std::mem::size_of::<Value>(),
+                            span,
+                        )?;
+                    }
                 }
                 Ok(self.make_list(out))
             }
-            (Value::Stream(_), Value::Stream(_)) => {
+            _ if matches!(left, Value::Stream(_)) || matches!(right, Value::Stream(_)) => {
+                let left = self.wrap_as_stream(left, span)?;
+                let right = self.wrap_as_stream(right, span)?;
                 Ok(self.alloc_stream(StreamKind::Zip { left, right }, span))
             }
-            (Value::Stream(_), _) | (_, Value::Stream(_)) => Err(type_error(
-                span,
-                "two streams for a stream zip",
-                "stream and non-stream",
-            )),
             _ => Ok(self.alloc_seq(SeqKind::Zip { left, right }, span)),
+        }
+    }
+
+    /// Wraps any iterable as a one-shot lazy stream (used by zip when one
+    /// operand is a stream).
+    fn wrap_as_stream(&mut self, value: Value, span: Span) -> Result<Value, Diagnostic> {
+        match value {
+            Value::Stream(_) => Ok(value),
+            other => {
+                let iter = self.make_iter(&other)?;
+                Ok(self.alloc_stream(StreamKind::Iter { iter: Some(iter) }, span))
+            }
         }
     }
 
@@ -2453,7 +2523,12 @@ impl Engine {
                         }
                         match self.next_item(inner)? {
                             Some(Value::List(obj)) => {
-                                *pending = list_snapshot(&obj);
+                                let items = list_snapshot(&obj);
+                                self.check_memory_hint(
+                                    items.capacity() * std::mem::size_of::<Value>(),
+                                    span,
+                                )?;
+                                *pending = items;
                                 *index = 0;
                             }
                             Some(other) => return Ok(Some(other)),
@@ -2466,7 +2541,11 @@ impl Engine {
                         match (l, r) {
                             (Some(l), Some(r)) => Ok(Some(self.alloc_list(vec![l, r]))),
                             (None, None) => Ok(None),
-                            _ => Err(length_error(span, 0, 0)),
+                            _ => Err(runtime_error(
+                                codes::LENGTH,
+                                "length mismatch between zip operands",
+                                span,
+                            )),
                         }
                     }
                     SeqState::Enumerate { inner, index } => match self.next_item(inner)? {
@@ -2547,6 +2626,10 @@ impl Engine {
                     PullPlan::Flatten { source } => match self.next_stream_value(&source)? {
                         Some(Value::List(obj)) => {
                             let items = list_snapshot(&obj);
+                            self.check_memory_hint(
+                                items.capacity() * std::mem::size_of::<Value>(),
+                                core.span,
+                            )?;
                             if let Ok(mut kind) = core.kind.try_borrow_mut() {
                                 if let StreamKind::Flatten { pending, index, .. } = &mut *kind {
                                     *pending = items;
@@ -2572,13 +2655,51 @@ impl Engine {
                 match (l, r) {
                     (Some(l), Some(r)) => Ok(Some(self.alloc_list(vec![l, r]))),
                     (None, None) => Ok(None),
-                    _ => Err(length_error(core.span, 0, 0)),
+                    _ => Err(runtime_error(
+                        codes::LENGTH,
+                        "length mismatch between zip operands",
+                        core.span,
+                    )),
                 }
             }
             PullPlan::Enumerate { source, index } => match self.next_stream_value(&source)? {
                 Some(item) => Ok(Some(self.alloc_list(vec![Value::Int(index), item]))),
                 None => Ok(None),
             },
+            PullPlan::Overflow => Err(runtime_error(
+                codes::OVERFLOW,
+                "enumerate index overflow",
+                core.span,
+            )),
+            PullPlan::Iter => {
+                if core.pulling.replace(true) {
+                    return Err(runtime_error(
+                        codes::REENTRANT,
+                        "stream is already being pulled",
+                        core.span,
+                    ));
+                }
+                let mut taken = {
+                    let mut kind = core.kind.borrow_mut();
+                    match &mut *kind {
+                        StreamKind::Iter { iter } => iter.take(),
+                        _ => None,
+                    }
+                };
+                let result = match taken.as_mut() {
+                    Some(iter) => self.next_item(iter),
+                    None => Ok(None),
+                };
+                if let Ok(Some(_)) = &result {
+                    if let Ok(mut kind) = core.kind.try_borrow_mut() {
+                        if let StreamKind::Iter { iter } = &mut *kind {
+                            *iter = taken;
+                        }
+                    }
+                }
+                core.pulling.set(false);
+                result
+            }
         }
     }
 
@@ -3002,6 +3123,8 @@ enum PullPlan {
     Flatten { source: Value },
     Zip { left: Value, right: Value },
     Enumerate { source: Value, index: i64 },
+    Iter,
+    Overflow,
     Value(Value),
     Done,
 }
@@ -3066,13 +3189,18 @@ fn stream_plan(core: &StreamCore) -> PullPlan {
             right: right.clone(),
         },
         StreamKind::Enumerate { source, index } => {
-            let current = *index;
-            *index = index.saturating_add(1);
-            PullPlan::Enumerate {
-                source: source.clone(),
-                index: current,
+            if *index == i64::MAX {
+                PullPlan::Overflow
+            } else {
+                let current = *index;
+                *index += 1;
+                PullPlan::Enumerate {
+                    source: source.clone(),
+                    index: current,
+                }
             }
         }
+        StreamKind::Iter { .. } => PullPlan::Iter,
         StreamKind::Closed => PullPlan::Done,
     }
 }
@@ -4048,6 +4176,27 @@ mod lot2_core_tests {
             }
         }
         assert_eq!(error.unwrap().code, codes::FUEL);
+    }
+
+    #[test]
+    fn enumerate_stream_overflow_is_an_error() {
+        let mut engine = Engine::new();
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+        let source = engine.make_line_stream(
+            fake(vec![Ok("a".to_string())], &pulls, &dropped),
+            Span::default(),
+        );
+        let stream = engine.alloc_stream(
+            StreamKind::Enumerate {
+                source,
+                index: i64::MAX,
+            },
+            Span::default(),
+        );
+        let mut iter = engine.iterate(&stream).unwrap();
+        let error = engine.next_item(&mut iter).unwrap_err();
+        assert_eq!(error.code, codes::OVERFLOW);
     }
 }
 

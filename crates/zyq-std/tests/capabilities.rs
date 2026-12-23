@@ -472,3 +472,105 @@ fn c06_enumerate_stream_is_lazy() {
         r#"[[0, "a"], [1, "b"]]"#
     );
 }
+
+#[test]
+fn b3_bis_generalized_zip_with_streams() {
+    let state = state_with_stdin(&["a", "b"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, "z=zip([1,2],stdin); >list(z), type(z)").unwrap(),
+        r#"[[1, "a"], [2, "b"]] stream"#
+    );
+
+    let state = state_with_stdin(&["a", "b"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, "z=zip(stdin,[1,2]); >list(z)").unwrap(),
+        r#"[["a", 1], ["b", 2]]"#
+    );
+
+    let state = state_with_stdin(&["a", "b", "c"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, "z=zip(1..3,stdin); >list(z)").unwrap(),
+        r#"[[1, "a"], [2, "b"], [3, "c"]]"#
+    );
+
+    let state = state_with_stdin(&["a", "b", "c"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, "z=zip(1..3|(_*10),stdin); >list(z)").unwrap(),
+        r#"[[10, "a"], [20, "b"], [30, "c"]]"#
+    );
+}
+
+#[test]
+fn b3_bis_zip_mismatch_messages_and_edges() {
+    let state = state_with_stdin(&["a", "b"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    let error = eval(engine, "z=zip([1],stdin); list(z)").unwrap_err();
+    assert_eq!(error.code, codes::LENGTH);
+    assert!(!error.message.contains("0 and 0"), "{}", error.message);
+    assert!(error.message.contains("zip"), "{}", error.message);
+
+    let state = state_with_stdin(&["a"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, "z=zip([1,2],stdin); list(z)")
+            .unwrap_err()
+            .code,
+        codes::LENGTH
+    );
+
+    let state = state_with_stdin(&[]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(eval(engine, "z=zip([],stdin); >list(z)").unwrap(), "[]");
+
+    let state = state_with_stdin(&["a", "b", "c"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(
+            engine,
+            "z=zip(stdin,1..1000000000); >list(take(2,z)), first(stdin)"
+        )
+        .unwrap(),
+        "[[\"a\", 1], [\"b\", 2]] c"
+    );
+
+    let state = state_with_stdin(&["a", "b", "c"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, "s=stdin; z=zip(s,1..3); >list(z), list(s)").unwrap(),
+        "[[\"a\", 1], [\"b\", 2], [\"c\", 3]] []"
+    );
+
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(
+        eval(engine, r#"s=lines("/absent.txt"); z=zip([1],s); >list(z)"#)
+            .unwrap_err()
+            .code,
+        codes::IO
+    );
+}
+
+#[test]
+fn b3_bis_zip_pulls_are_charged() {
+    let state = state_with_stdin(&["a", "b"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    engine.set_fuel(4);
+    assert_eq!(
+        engine.run("count(zip(1..100000,stdin))").unwrap_err().code,
+        codes::FUEL
+    );
+}

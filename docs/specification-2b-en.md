@@ -110,8 +110,11 @@ copy`.
   as a length difference is observed — immediately for collections of
   known length, deferred for streams; consumption of one extra
   element from the longer side, when it happens, is documented.
-  Lazy on streams/sequences; no unjustified materialization. In v1, a
-  zip involving a stream requires two stream operands.
+  Lazy on streams/sequences; no unjustified materialization. Lists,
+  ranges, sequences and streams are accepted in both positions: if at
+  least one operand is a stream, the result is a lazy one-shot stream;
+  otherwise the rules above apply. No silent truncation and no implicit
+  materialization.
 - `enumerate(coll)`: pairs `[index, value]`, 0-based; lazy on
   streams and sequences.
 - `find_first(coll, predicate)`: first matching element, stopping

@@ -141,3 +141,47 @@ fn memory_limit_covers_collection_materialization() {
         codes::MEMORY
     );
 }
+
+#[test]
+fn zip_deferred_mismatch_has_a_real_message() {
+    let diagnostic = error("count(zip(1..3, 1..1000000000|(_)))");
+    assert_eq!(diagnostic.code, codes::LENGTH);
+    assert!(
+        !diagnostic.message.contains("0 and 0"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(diagnostic.message.contains("zip"), "{}", diagnostic.message);
+}
+
+#[test]
+fn sort_by_string_comparisons_are_charged() {
+    let long = "a".repeat(100_000);
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine
+        .run(&format!(r#"x="{}"; y="{}b""#, long, long))
+        .unwrap();
+    engine.set_fuel(4);
+    assert_eq!(
+        engine.run("sort_by([x,y],(_))").unwrap_err().code,
+        codes::FUEL
+    );
+    engine.set_fuel(4);
+    assert_eq!(
+        engine.run("sort_by([x,y],(_)) ?? []").unwrap_err().code,
+        codes::FUEL
+    );
+}
+
+#[test]
+fn flatten_buffer_is_accounted() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.run("sub=list(1..1000)").unwrap();
+    engine.set_memory_limit(Some(50 * 1024));
+    assert_eq!(
+        engine.run("flatten([sub])").unwrap_err().code,
+        codes::MEMORY
+    );
+}

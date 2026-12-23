@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::arena::Clearable;
 use crate::ast::{BinOp, FuncBody, UnaryOp};
 use crate::host::LineSource;
-use crate::interp::Engine;
+use crate::interp::{Engine, Iter};
 use crate::span::Span;
 
 /// Interned-ish string with a cached code-point length (`len(str)` is O(1)).
@@ -234,6 +234,10 @@ pub enum StreamKind {
     Enumerate {
         source: Value,
         index: i64,
+    },
+    /// Wraps a non-stream iterable as a one-shot stream (used by zip).
+    Iter {
+        iter: Option<Iter>,
     },
     Closed,
 }
