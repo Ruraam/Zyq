@@ -323,8 +323,14 @@ the host.
 Host functions: `read(path)` returns the whole file as a string;
 `write(path,text)` creates or truncates then writes, and is **not atomic**;
 `list_dir(path)` returns the sorted entry names; `env(name)` returns the
-variable or an operational `E_ENV`. Capability names are `fs.read`,
-`fs.write`, `env`, `args` and `stdin`.
+variable or an operational `E_ENV`. `run(argv)` spawns without a shell and
+returns `{"code","out","err"}`, plus `"signal"` when the child is signalled
+and `"truncated":true` when a channel exceeded the 1 MiB capture limit; the
+child's stdin is empty and both channels are drained concurrently. Spawn
+failure is operational. `exit(code)` terminates the CLI process; embedded
+instances raise `E_EXIT` until the public ExitSignal API (lot 4).
+Capability names are `fs.read`, `fs.write`, `env`, `args`, `stdin` and
+`process.run`.
 
 Function classes are normative metadata for future optimization and
 pipeline fusion: pure, mutating, engine-state, capability, and
@@ -353,6 +359,20 @@ comments); for script runs `<script>.manifest` is discovered
 automatically. Without a manifest the CLI grants everything and the script
 runs as the user. A manifest only restricts: a script never grants itself
 anything. Required, granted and used capabilities are distinct.
+
+`zyq expand` prints the desugared form and an execution plan: statically
+proved properties are tagged `static`, value-dependent ones
+`value-dependent`, and complexity is `unknown` when it cannot be
+determined. It never executes the program. `zyq check` analyzes syntax,
+scopes and declared capabilities without executing anything; capabilities
+actually used are only observable at run time. Both accept a file, `-e`
+or `-`. `check` exits 0 when clean and 2 when it reports diagnostics (1 for
+usage/I/O). With no argument on a terminal, `zyq` starts a REPL
+(`--repl` forces it): each expression is printed, the last non-`none`
+result is `ans`, errors keep the session and its state, and incomplete
+multi-line input is continued. In the REPL `stdin` is reserved for the
+REPL input. Without a terminal and without `--repl`, `zyq` prints usage and
+exits 2.
 
 ## 12. Future extensions
 

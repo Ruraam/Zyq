@@ -12,6 +12,18 @@ pub trait LineSource {
     fn next_line(&mut self) -> Result<Option<String>, Diagnostic>;
 }
 
+/// Captured result of one child process.
+#[derive(Clone, Debug, Default)]
+pub struct ProcessOutput {
+    /// Exit code, or `None` when the child was terminated by a signal.
+    pub code: Option<i64>,
+    pub signal: Option<i64>,
+    pub out: String,
+    pub err: String,
+    /// True when at least one channel exceeded the capture limit.
+    pub truncated: bool,
+}
+
 /// Everything the outside world offers to an instance.
 ///
 /// Implementations decide their own path policy; the engine only relays
@@ -24,6 +36,9 @@ pub trait Host {
     fn write_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic>;
     fn list_dir(&mut self, path: &str) -> Result<Vec<String>, Diagnostic>;
     fn env_var(&mut self, name: &str) -> Result<Option<String>, Diagnostic>;
+    /// Runs `argv` without a shell. stdin is the host's choice and must be
+    /// documented by the implementation.
+    fn run_process(&mut self, argv: &[String]) -> Result<ProcessOutput, Diagnostic>;
 }
 
 /// Capabilities an instance may hold. Names are the manifest vocabulary.
@@ -34,15 +49,17 @@ pub enum Capability {
     Env,
     Args,
     Stdin,
+    Process,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 5] = [
+    pub const ALL: [Capability; 6] = [
         Capability::FsRead,
         Capability::FsWrite,
         Capability::Env,
         Capability::Args,
         Capability::Stdin,
+        Capability::Process,
     ];
 
     pub fn name(self) -> &'static str {
@@ -52,6 +69,7 @@ impl Capability {
             Capability::Env => "env",
             Capability::Args => "args",
             Capability::Stdin => "stdin",
+            Capability::Process => "process.run",
         }
     }
 
@@ -62,6 +80,7 @@ impl Capability {
             "env" => Some(Capability::Env),
             "args" => Some(Capability::Args),
             "stdin" => Some(Capability::Stdin),
+            "process.run" => Some(Capability::Process),
             _ => None,
         }
     }

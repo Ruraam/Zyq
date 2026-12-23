@@ -134,7 +134,13 @@ existe (`lines(path)`), sinon sur l'appel qui consomme (`count(stdin)`) ;
 `read(path)` rend le fichier entier en chaîne ; `write(path,texte)` crée ou
 tronque puis écrit, et n'est **pas atomique** ; `list_dir(path)` rend les
 noms triés ; `env(name)` rend la variable ou un `E_ENV` opérationnel. Noms
-de capacités : `fs.read`, `fs.write`, `env`, `args`, `stdin`.
+de capacités : `fs.read`, `fs.write`, `env`, `args`, `stdin`,
+`process.run`. `run(argv)` lance sans shell et rend `{"code","out","err"}`
+(plus `"signal"` si l'enfant est tué par signal, `"truncated":true` au-delà
+de 1 Mio capturé par canal, les deux canaux vidés concurremment, stdin de
+l'enfant vide) ; l'échec de lancement est opérationnel. `exit(code)`
+termine le processus CLI ; embarqué, il lève `E_EXIT` jusqu'à l'API
+publique ExitSignal (lot 4).
 
 ## 11. CLI et capacités
 
@@ -151,6 +157,19 @@ script, `<script>.manifest` est découvert automatiquement. Sans manifeste, la
 CLI accorde tout. Un manifeste ne peut que restreindre : un script ne
 s'accorde jamais de permission. Requises, accordées et utilisées sont
 distinctes.
+
+`zyq expand` affiche la forme dépliée et un plan d'exécution : propriétés
+prouvées statiquement marquées `static`, dépendantes des valeurs
+`value-dependent`, complexité `unknown` si indéterminable. Il n'exécute
+jamais le programme. `zyq check` analyse syntaxe, portées et capacités
+déclarées sans rien exécuter ; les capacités réellement utilisées ne sont
+observables qu'à l'exécution. Les deux acceptent un fichier, `-e` ou `-`.
+`check` sort 0 si propre, 2 s'il rapporte des diagnostics (1 pour usage/E/S).
+Sans argument sur un terminal, `zyq` démarre un REPL (`--repl` le force) :
+chaque expression est affichée, le dernier résultat non `none` est `ans`,
+une erreur conserve la session et son état, une entrée multiligne incomplète
+est poursuivie. Dans le REPL, `stdin` est réservé à l'entrée du REPL. Sans
+terminal ni `--repl`, `zyq` affiche l'usage et sort 2.
 
 ## 12. Extensions futures
 

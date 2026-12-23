@@ -4,7 +4,9 @@
 
 pub mod arena;
 pub mod ast;
+pub mod check;
 pub mod diagnostic;
+pub mod expand;
 pub mod host;
 pub mod interp;
 pub mod lexer;
@@ -12,7 +14,9 @@ pub mod parser;
 pub mod span;
 pub mod value;
 
+pub use check::{check_program, CheckOptions};
 pub use diagnostic::{codes, Diagnostic, Phase};
+pub use expand::expand_program;
 pub use host::{Capability, Host, LineSource};
 pub use interp::{BufferOutput, Engine, Iter, Output, RunOutcome};
 pub use span::{SourceMap, Span};

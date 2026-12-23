@@ -11,7 +11,7 @@ use crate::ast::{
     Program, ReduceOp, Stmt, StmtKind, StringPiece, UnaryOp,
 };
 use crate::diagnostic::{codes, Diagnostic};
-use crate::host::{Capability, Host, LineSource};
+use crate::host::{Capability, Host, LineSource, ProcessOutput};
 use crate::parser::Parser;
 use crate::span::Span;
 use crate::value::{
@@ -175,6 +175,7 @@ pub struct Engine {
     required_capabilities: HashSet<Capability>,
     used_capabilities: RefCell<HashSet<Capability>>,
     stdin_unavailable: Option<String>,
+    process_exit_allowed: bool,
 }
 
 impl Default for Engine {
@@ -208,6 +209,7 @@ impl Engine {
             required_capabilities: HashSet::new(),
             used_capabilities: RefCell::new(HashSet::new()),
             stdin_unavailable: None,
+            process_exit_allowed: false,
         }
     }
 
@@ -312,6 +314,13 @@ impl Engine {
         declare(&self.globals, name, value, false);
     }
 
+    /// Sorted names currently bound at the global scope.
+    pub fn global_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.globals.borrow().vars.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
     fn host_mut(&mut self, span: Span) -> Result<&mut Box<dyn Host>, Diagnostic> {
         self.host.as_mut().ok_or_else(|| {
             runtime_error(
@@ -365,6 +374,26 @@ impl Engine {
         self.require_capability(Capability::Env, span)?;
         let host = self.host_mut(span)?;
         host.env_var(name).map_err(|d| d.localize(span))
+    }
+
+    pub fn host_run_process(
+        &mut self,
+        argv: &[String],
+        span: Span,
+    ) -> Result<ProcessOutput, Diagnostic> {
+        self.require_capability(Capability::Process, span)?;
+        let host = self.host_mut(span)?;
+        host.run_process(argv).map_err(|d| d.localize(span))
+    }
+
+    /// The CLI allows `exit(code)` to terminate the process; embedded
+    /// instances keep the host alive.
+    pub fn set_process_exit_allowed(&mut self, allowed: bool) {
+        self.process_exit_allowed = allowed;
+    }
+
+    pub fn process_exit_allowed(&self) -> bool {
+        self.process_exit_allowed
     }
 
     pub fn register_native(

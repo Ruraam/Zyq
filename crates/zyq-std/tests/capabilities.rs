@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use zyq_core::host::{Host, LineSource};
+use zyq_core::host::{Host, LineSource, ProcessOutput};
 use zyq_core::{codes, Capability, Diagnostic, Engine, Span, Value};
 use zyq_std::install;
 
@@ -103,6 +103,22 @@ impl Host for MemoryHost {
 
     fn env_var(&mut self, name: &str) -> Result<Option<String>, Diagnostic> {
         Ok(self.state.borrow().env.get(name).cloned())
+    }
+
+    fn run_process(&mut self, argv: &[String]) -> Result<ProcessOutput, Diagnostic> {
+        if argv.first().map(String::as_str) == Some("missing") {
+            return Err(
+                Diagnostic::runtime(codes::IO, "cannot run `missing`", Span::default())
+                    .recoverable(),
+            );
+        }
+        Ok(ProcessOutput {
+            code: Some(3),
+            signal: None,
+            out: argv.join("|"),
+            err: "err".to_string(),
+            truncated: true,
+        })
     }
 }
 
@@ -293,4 +309,31 @@ fn env_error_is_recoverable() {
     let state = Rc::new(RefCell::new(MemoryState::default()));
     let engine = make_engine(&state, &Capability::ALL);
     assert_eq!(eval(engine, r#">env("NOPE") ?? "d""#).unwrap(), "d");
+}
+
+#[test]
+fn run_uses_the_host_and_capability() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(
+        eval(engine, r#">run(["a","b"])"#).unwrap(),
+        "{\"code\": 3, \"out\": \"a|b\", \"err\": \"err\", \"truncated\": true}"
+    );
+
+    let engine = make_engine(&state, &[]);
+    assert_eq!(
+        eval(engine, r#">run(["a"]) ?? "x""#).unwrap_err().code,
+        codes::CAPABILITY
+    );
+
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(eval(engine, r#">run(["missing"]) ?? "no""#).unwrap(), "no");
+}
+
+#[test]
+fn exit_in_embedded_mode_does_not_kill_the_host() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &Capability::ALL);
+    let error = eval(engine, ">exit(0)").unwrap_err();
+    assert_eq!(error.code, codes::EXIT);
 }

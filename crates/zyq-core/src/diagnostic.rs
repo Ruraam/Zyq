@@ -27,6 +27,7 @@ pub mod codes {
     pub const IO: &str = "E_IO";
     pub const ENV: &str = "E_ENV";
     pub const STREAM_CLOSED: &str = "E_STREAM_CLOSED";
+    pub const EXIT: &str = "E_EXIT";
     pub const REENTRANT: &str = "E_REENTRANT";
     pub const DEPTH: &str = "E_DEPTH";
     pub const RETURN: &str = "E_RETURN";

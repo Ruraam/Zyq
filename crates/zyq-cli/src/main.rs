@@ -2,10 +2,10 @@
 
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::ExitCode;
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::process::{Command, ExitCode, Stdio};
 
-use zyq_core::host::{Capability, Host, LineSource};
+use zyq_core::host::{Capability, Host, LineSource, ProcessOutput};
 use zyq_core::interp::Output;
 use zyq_core::{codes, Diagnostic, Engine, Span, Value};
 use zyq_std::install;
@@ -41,12 +41,20 @@ fn write_stdout(text: &str) -> Result<(), Diagnostic> {
 }
 
 fn usage() -> &'static str {
-    "usage: zyq [--json] [--manifest <file>] -e <program> [args...]\n       zyq [--json] [--manifest <file>] <file.zyq> [args...]\n       zyq [--json] [--manifest <file>] - [args...]   (program on stdin)"
+    "usage: zyq [--json] [--manifest <file>] -e <program> [args...]\n       zyq [--json] [--manifest <file>] <file.zyq> [args...]\n       zyq [--json] [--manifest <file>] - [args...]   (program on stdin)\n       zyq [--json] [--manifest <file>] expand|check (<file.zyq> | -e <program> | -)\n       zyq [--json] [--repl] [args...]"
 }
 
 fn main() -> ExitCode {
     let code = run();
     ExitCode::from(code as u8)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Run,
+    Expand,
+    Check,
+    Repl,
 }
 
 struct Cli {
@@ -57,6 +65,7 @@ struct Cli {
     implicit_print: bool,
     program_from_stdin: bool,
     script_path: Option<String>,
+    mode: Mode,
 }
 
 fn run() -> i32 {
@@ -66,10 +75,17 @@ fn run() -> i32 {
         Err(code) => return code,
     };
 
-    let capabilities = match granted_capabilities(&cli) {
-        Ok(capabilities) => capabilities,
+    let (capabilities, manifest_declared) = match granted_capabilities(&cli) {
+        Ok(granted) => granted,
         Err(diagnostic) => return diagnose(diagnostic, "", cli.json),
     };
+
+    if cli.mode == Mode::Repl {
+        return spawn_repl(cli.json, cli.args);
+    }
+    if cli.mode == Mode::Expand || cli.mode == Mode::Check {
+        return run_tool(&cli, capabilities, manifest_declared);
+    }
 
     let stdin_available = if cli.program_from_stdin {
         false
@@ -127,6 +143,7 @@ const DEFAULT_INLINE_DEPTH: usize = 64;
 fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
     let mut json = false;
     let mut manifest = None;
+    let mut repl = false;
     let mut index = 0;
     while index < argv.len() {
         match argv[index].as_str() {
@@ -141,6 +158,10 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
                 manifest = Some(path.clone());
                 index += 2;
             }
+            "--repl" => {
+                repl = true;
+                index += 1;
+            }
             "-h" | "--help" => {
                 println!("{}", usage());
                 return Err(0);
@@ -149,10 +170,42 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
         }
     }
     let rest = &argv[index..];
-    let Some(first) = rest.first() else {
-        return Err(usage_error(json, "zyq: missing program"));
-    };
 
+    if repl {
+        return Ok(Cli {
+            json,
+            manifest,
+            source: String::new(),
+            args: rest.to_vec(),
+            implicit_print: false,
+            program_from_stdin: false,
+            script_path: None,
+            mode: Mode::Repl,
+        });
+    }
+
+    let (mode, rest) = match rest.first().map(String::as_str) {
+        Some("expand") => (Mode::Expand, &rest[1..]),
+        Some("check") => (Mode::Check, &rest[1..]),
+        _ => (Mode::Run, rest),
+    };
+    if rest.is_empty() {
+        if mode == Mode::Run && std::io::stdin().is_terminal() {
+            return Ok(Cli {
+                json,
+                manifest,
+                source: String::new(),
+                args: Vec::new(),
+                implicit_print: false,
+                program_from_stdin: false,
+                script_path: None,
+                mode: Mode::Repl,
+            });
+        }
+        return Err(usage_error(json, "zyq: missing program"));
+    }
+
+    let first = &rest[0];
     let (source, args, implicit_print, program_from_stdin, script_path) = if first == "-e" {
         let Some(program) = rest.get(1) else {
             return Err(usage_error(json, "zyq: -e requires a program"));
@@ -195,6 +248,7 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
         implicit_print,
         program_from_stdin,
         script_path,
+        mode,
     })
 }
 
@@ -211,7 +265,139 @@ fn usage_error(json: bool, message: &str) -> i32 {
     2
 }
 
-fn granted_capabilities(cli: &Cli) -> Result<HashSet<Capability>, Diagnostic> {
+fn run_tool(cli: &Cli, capabilities: HashSet<Capability>, manifest_declared: bool) -> i32 {
+    let program = match zyq_core::parser::Parser::parse_program(&cli.source) {
+        Ok(program) => program,
+        Err(diagnostic) => return diagnose(diagnostic, &cli.source, cli.json),
+    };
+    match cli.mode {
+        Mode::Expand => {
+            print!("{}", zyq_core::expand_program(&program));
+            0
+        }
+        Mode::Check => {
+            let mut probe = Engine::new();
+            install(&mut probe);
+            let mut globals: HashSet<String> = probe.global_names().into_iter().collect();
+            globals.insert("stdin".to_string());
+            let declared = if manifest_declared {
+                Some(capabilities)
+            } else {
+                None
+            };
+            let options = zyq_core::CheckOptions {
+                globals: &globals,
+                capabilities: declared.as_ref(),
+                capability_of: zyq_std::capability_for,
+            };
+            let diagnostics = zyq_core::check_program(&program, &options);
+            for diagnostic in &diagnostics {
+                if cli.json {
+                    eprintln!("{}", diagnostic.render_json(&cli.source));
+                } else {
+                    eprintln!("{}", diagnostic.render(&cli.source));
+                }
+            }
+            if diagnostics.is_empty() {
+                0
+            } else {
+                2
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn spawn_repl(json: bool, args: Vec<String>) -> i32 {
+    let thread_args = args.clone();
+    let spawned = std::thread::Builder::new()
+        .name("zyq-repl".to_string())
+        .stack_size(INTERPRETER_STACK)
+        .spawn(move || run_repl(json, thread_args, INTERPRETER_DEPTH));
+    match spawned {
+        Ok(handle) => handle.join().unwrap_or(1),
+        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH),
+    }
+}
+
+fn run_repl(json: bool, args: Vec<String>, max_depth: usize) -> i32 {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_output(Box::new(StdoutOutput));
+    engine.set_args(args);
+    engine.set_max_call_depth(max_depth);
+    engine.set_host(Box::new(CliHost));
+    engine.grant_all_capabilities();
+    engine.set_process_exit_allowed(true);
+    engine.set_stdin_unavailable("stdin is reserved for the REPL input");
+
+    let interactive = std::io::stdin().is_terminal();
+    let mut buffer = String::new();
+    loop {
+        if interactive {
+            print!("{}", if buffer.is_empty() { "zyq> " } else { "...> " });
+            let _ = std::io::stdout().flush();
+        }
+        let mut line = String::new();
+        match std::io::stdin().read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => buffer.push_str(&line),
+            Err(error) => {
+                eprintln!("E_IO: cannot read REPL input: {error}");
+                return 1;
+            }
+        }
+        match zyq_core::parser::Parser::parse_program(&buffer) {
+            Ok(_) => {
+                let source = std::mem::take(&mut buffer);
+                match engine.run(&source) {
+                    Ok(outcome) => {
+                        if let Some(value) = outcome.last_value {
+                            if !matches!(value, Value::None) {
+                                match engine.format_value(&value) {
+                                    Ok(text) => {
+                                        println!("{text}");
+                                        engine.set_global("ans", value);
+                                    }
+                                    Err(diagnostic) => {
+                                        print_repl_diagnostic(&diagnostic, &source, json)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(diagnostic) => print_repl_diagnostic(&diagnostic, &source, json),
+                }
+            }
+            Err(diagnostic) if repl_incomplete(&buffer, &diagnostic) => continue,
+            Err(diagnostic) => {
+                let source = std::mem::take(&mut buffer);
+                print_repl_diagnostic(&diagnostic, &source, json);
+            }
+        }
+    }
+    0
+}
+
+fn print_repl_diagnostic(diagnostic: &Diagnostic, source: &str, json: bool) {
+    if json {
+        eprintln!("{}", diagnostic.render_json(source));
+    } else {
+        eprintln!("{}", diagnostic.render(source));
+    }
+}
+
+fn repl_incomplete(source: &str, diagnostic: &Diagnostic) -> bool {
+    if diagnostic.code != codes::SYNTAX {
+        return false;
+    }
+    if diagnostic.message.contains("unterminated") {
+        return true;
+    }
+    diagnostic.span.start >= source.trim_end_matches('\n').len()
+}
+
+fn granted_capabilities(cli: &Cli) -> Result<(HashSet<Capability>, bool), Diagnostic> {
     let manifest_path = match &cli.manifest {
         Some(path) => Some(path.clone()),
         None => cli
@@ -221,7 +407,7 @@ fn granted_capabilities(cli: &Cli) -> Result<HashSet<Capability>, Diagnostic> {
             .filter(|path| std::path::Path::new(path).exists()),
     };
     match manifest_path {
-        None => Ok(Capability::ALL.into_iter().collect()),
+        None => Ok((Capability::ALL.into_iter().collect(), false)),
         Some(path) => {
             let text = std::fs::read_to_string(&path).map_err(|error| {
                 Diagnostic::runtime(
@@ -231,7 +417,7 @@ fn granted_capabilities(cli: &Cli) -> Result<HashSet<Capability>, Diagnostic> {
                 )
                 .recoverable()
             })?;
-            parse_manifest(&text, &path)
+            parse_manifest(&text, &path).map(|capabilities| (capabilities, true))
         }
     }
 }
@@ -284,6 +470,7 @@ fn run_program(options: RunOptions, max_depth: usize) -> Result<Option<String>, 
     engine.set_args(options.args);
     engine.set_max_call_depth(max_depth);
     engine.set_host(Box::new(CliHost));
+    engine.set_process_exit_allowed(true);
     engine.grant_capabilities(options.capabilities);
     engine.set_required_capabilities(options.required);
     if options.stdin_available {
@@ -389,6 +576,81 @@ impl Host for CliHost {
             .recoverable()),
         }
     }
+
+    fn run_process(&mut self, argv: &[String]) -> Result<ProcessOutput, Diagnostic> {
+        let Some(program) = argv.first() else {
+            return Err(io_error(
+                "cannot run",
+                "",
+                &std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty argv"),
+            ));
+        };
+        let mut child = Command::new(program)
+            .args(&argv[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| io_error("cannot run", program, &error))?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            Diagnostic::runtime(codes::INTERNAL, "child stdout unavailable", Span::default())
+        })?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            Diagnostic::runtime(codes::INTERNAL, "child stderr unavailable", Span::default())
+        })?;
+        let out_reader = std::thread::spawn(move || read_capped(stdout));
+        let err_reader = std::thread::spawn(move || read_capped(stderr));
+        let status = child
+            .wait()
+            .map_err(|error| io_error("cannot wait for", program, &error))?;
+        let (out, out_truncated, out_error) = out_reader.join().map_err(|_| {
+            Diagnostic::runtime(codes::INTERNAL, "stdout reader panicked", Span::default())
+        })?;
+        let (err, err_truncated, err_error) = err_reader.join().map_err(|_| {
+            Diagnostic::runtime(codes::INTERNAL, "stderr reader panicked", Span::default())
+        })?;
+        if let Some(error) = out_error {
+            return Err(io_error("cannot read stdout of", program, &error));
+        }
+        if let Some(error) = err_error {
+            return Err(io_error("cannot read stderr of", program, &error));
+        }
+        use std::os::unix::process::ExitStatusExt;
+        Ok(ProcessOutput {
+            code: status.code().map(i64::from),
+            signal: status.signal().map(i64::from),
+            out: String::from_utf8_lossy(&out).into_owned(),
+            err: String::from_utf8_lossy(&err).into_owned(),
+            truncated: out_truncated || err_truncated,
+        })
+    }
+}
+
+/// Captures up to 1 MiB of one channel and keeps draining to EOF.
+fn read_capped(mut reader: impl Read) -> (Vec<u8>, bool, Option<std::io::Error>) {
+    const LIMIT: usize = 1 << 20;
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let room = LIMIT.saturating_sub(kept.len());
+                if room == 0 {
+                    truncated = true;
+                } else if n <= room {
+                    kept.extend_from_slice(&chunk[..n]);
+                } else {
+                    kept.extend_from_slice(&chunk[..room]);
+                    truncated = true;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return (kept, truncated, Some(error)),
+        }
+    }
+    (kept, truncated, None)
 }
 
 fn io_error(action: &str, path: &str, error: &std::io::Error) -> Diagnostic {
