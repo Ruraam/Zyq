@@ -48,3 +48,37 @@ V12 a été supprimé en consolidation et ne doit pas réapparaître.
 | P02 | preuve -e | 1 | `zyq -e '2^32'` | — | `4294967296` | — | 0 |
 | P03 | preuve -e | 1 | `zyq -e '+/(2..100..2)^2'` | — | `171700` | — | 0 |
 | P04 | preuve -e | 1 | `zyq -e '1..5|(_*_)'` | — | `[1, 4, 9, 16, 25]` | — | 0 |
+
+## Tests syntaxiques de priorité (lot 1, AST attendu)
+
+| ID | Expression | Parenthésage canonique |
+|---|---|---|
+| S01 | `a\|f*2+1` | `((a\|f)*2)+1` |
+| S02 | `a\|f/2-1` | `((a\|f)/2)-1` |
+| S03 | `a\|f-2-1` | `((a\|f)-2)-1` |
+| S04 | `a\|f+2*3` | `(a\|f)+(2*3)` |
+| S05 | `a\|f*2+3\|g` | `((a\|f)*2)+(3\|g)` |
+| S06 | `a+b\|f` | `(a+b)\|f` |
+| S07 | `a*b\|f` | `(a*b)\|f` |
+| S08 | `1..10\|f` | `(1..10)\|f` |
+| S09 | `1..10..2\|f` | `(1..10..2)\|f` |
+| S10 | `1+1..10+1\|f` | `(2..11)\|f` |
+| S11 | `a=[2,4,6]; >a\|(_*2)*2+1` | sortie `[9, 17, 25]` |
+
+## Tests lot 4 prévus (hors périmètre jusque-là, jamais comptés réussis)
+
+| ID | Sujet | Statut |
+|---|---|---|
+| L4-01 | embarquement API Rust, évaluation et conversion de valeurs | prévu lot 4 |
+| L4-02 | isolation de deux instances, aucun état partagé | prévu lot 4 |
+| L4-03 | consommation mémoire bornée sur flux et séquences | prévu lot 4 |
+| L4-04 | destruction de cycles à la fermeture d'instance | prévu lot 4 |
+| L4-05 | dépassement des limites mémoire, récursion, fuel | prévu lot 4 |
+| L4-06 | `exit()` embarqué sans terminer l'hôte | prévu lot 4 |
+
+Convention des diagnostics : ligne et colonne base 1, colonne en points de
+code Unicode, offsets UTF-8 début/fin (fin exclue), erreur en fin de fichier
+après le dernier caractère, erreur imbriquée sur la sous-expression fautive
+la plus interne. Positions attendues complétées progressivement par lot.
+État actuel : 40 cas numérotés (lot 1 : 35, lot 2 : 3, lot 3 : 2, lot 4 : 0)
+plus S01–S11 au lot 1 ; ce n'est pas un plafond.

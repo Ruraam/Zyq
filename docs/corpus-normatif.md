@@ -47,6 +47,8 @@ pas contre l'implémentation. Format : programme → sortie ou code d'erreur.
 | I12 | `>inconnu` | `E_UNDEFINED` |
 | I13a | `a=[1,2]; s=0; i:a { s=s+i; a=[9] }; >s` | `3` — réaffectation sans effet sur l'itération en cours |
 | I13b | `a=[1,2]; i:a { append(a,3) }` | `E_MUTATION` sur l'append pendant l'itération |
+| I15 | `x=1 y=2` | `E_SYNTAX` sur `y`, séparateur obligatoire |
+| I16 | `>1 2` | `E_SYNTAX` sur `2`, séparateur obligatoire |
 | I14 | `>read("absent.txt")` sans capacité fs.read en embarqué | `E_CAPABILITY`, non récupérable par `??` |
 
 ## AST de référence (expressions sensibles)
@@ -62,9 +64,6 @@ Voir le tableau de parenthésage canonique de `specification-en.md` §3 :
   O(plus longue ligne), indépendante du nombre de lignes.
 - `first(lines(path)|?contains(_,"FATAL"))` : lecture arrêtée à la première
   correspondance, fichier fermé.
-
-| I15 | `x=1 y=2` | `E_SYNTAX` sur `y`, séparateur obligatoire |
-| I16 | `>1 2` | `E_SYNTAX` sur `2`, séparateur obligatoire |
 
 La matrice par lot fait foi pour les critères d'acceptation :
 voir `test-matrix.md`. V12 est supprimé et ne doit pas réapparaître.

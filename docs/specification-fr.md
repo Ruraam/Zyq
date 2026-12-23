@@ -116,3 +116,25 @@ manifeste CLI accorde tout et embarqué le calcul pur. Instances séparées.
 Modules, CSV/JSON, flux binaires, regex, collecteur de cycles, `freeze`,
 try/catch, vérificateur statique, VM bytecode, SIMD, `compact`, opérateurs
 Unicode. Hors v1.
+
+## 13. Corrections du deuxième audit (font foi)
+
+Priorités après un pipe : l'architecture en couches est normative —
+`additive` combine des produits, `product` combine des expressions pipe,
+un pipe applique ses étapes à une source plage entière. L'arithmétique
+après un pipe garde donc ses priorités ordinaires : `a|(_*2)*2+1` sur
+`[2,4,6]` donne `[9,17,25]`, jamais `(a|(_*2))*(2+1)`. Formes canoniques :
+`a|f*2+1` = `((a|f)*2)+1`, `a|f/2-1` = `((a|f)/2)-1`, `a|f-2-1` =
+`((a|f)-2)-1`, `a|f+2*3` = `(a|f)+(2*3)`, `a|f*2+3|g` =
+`((a|f)*2)+(3|g)`, `a+b|f` = `(a+b)|f`, `a*b|f` = `(a*b)|f`,
+`1..10|f` = `(1..10)|f`, `1+1..10+1|f` = `(2..11)|f`. Tests S01–S11 dans
+la matrice. Grammaire complétée : `break_stmt`, `continue_stmt`, production
+primaire `placeholder`, étapes de pipe avec indexation postfixée
+(`stdin|split(_," ")[2]` valide). Table complète de la bibliothèque
+réintégrée dans la spécification anglaise normative, autonome sans
+`history/`. Classification normative des fonctions : pures, mutantes
+(`append`), dépendantes de l'état du moteur (`last_error`, `args`, `exit`),
+à capacités, et à effets hérités des arguments. Convention des diagnostics :
+ligne/colonne base 1, colonne en points de code Unicode, offsets UTF-8
+début/fin exclue, fin de fichier après le dernier caractère, sous-expression
+fautive la plus interne.

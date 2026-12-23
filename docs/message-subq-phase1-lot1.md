@@ -47,8 +47,12 @@ conditions et opérations vectorielles, exécuté de bout en bout.
 
 ## Critères d'acceptation
 
-Exactement les tests de lot 1 de `docs/test-matrix.md`, en tests
-automatisés, sorties, codes d'erreur et positions exacts. Les tests des
+Exactement les tests de lot 1 de `docs/test-matrix.md`, y compris les
+tests syntaxiques de priorité S01 à S11, en tests automatisés, sorties,
+codes d'erreur et positions exacts selon la convention des diagnostics
+de la spécification. A01 et A02 du deuxième audit sont corrigés dans la
+spécification consolidée et doivent être éprouvés par de vrais tests de
+parsing dès le lot 1, notamment `a=[2,4,6]; >a|(_*2)*2+1` → `[9, 17, 25]`. Les tests des
 lots 2 à 4 sont hors périmètre, jamais comptés comme réussis. Aucun
 contournement par simulation ou résultat codé en dur. Parenthesages
 canoniques et AST de la spécification §3 vérifiés. Aucun panic sur entrée

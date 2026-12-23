@@ -48,6 +48,8 @@ if_stmt      = "if" expr block [ "else" ( block | if_stmt ) ] ;
 while_stmt   = "while" expr block ;
 iter_stmt    = IDENT ":" pipe_expr ( block | statement ) ;
 return_stmt  = "return" [ expr ] ;
+break_stmt   = "break" ;
+continue_stmt = "continue" ;
 assign_or_expr = target "=" expr | expr ;
 target       = IDENT | postfix_index ;
 postfix_index = primary "[" subscript "]" ;
@@ -62,18 +64,23 @@ comp_op      = "=="|"!="|"<"|"<="|">"|">="|"in" ;
 additive     = product { ("+"|"-") product } ;
 product      = pipe_expr { ("*"|"/"|"//"|"%") pipe_expr } ;
 pipe_expr    = range_expr { ("|" | "|?") pipe_stage } ;
-pipe_stage   = IDENT | placeholder_fn | lambda | call_expr ;
+(* Layering is normative: additive combines products, product combines
+   pipe expressions, a pipe applies stages to a whole range source.
+   Arithmetic after a pipe therefore keeps ordinary precedence. *)
+pipe_stage   = IDENT | placeholder_fn | lambda
+             | call_expr { "[" subscript "]" } ;
 call_expr    = IDENT "(" [ args ] ")" ;
 range_expr   = bound_expr [ ".." bound_expr [ ".." bound_expr ] ] ;
-bound_expr   = unary { ("+"|"-"|"*"|"/"|"//"|"%") unary } ;
-               (* grouped by usual arithmetic precedence, no pipe/range *)
+bound_expr   = bound_product { ("+"|"-") bound_product } ;
+bound_product = unary { ("*"|"/"|"//"|"%") unary } ;
+               (* arithmetic only: no pipe, no range, no comparison *)
 unary        = ("-"|"not"|"!") unary | reduction | power ;
 reduction    = ("+/" | "*/") power ;
 power        = postfix [ "^" unary ] ;                 (* right assoc *)
 postfix      = primary { "(" [ args ] ")" | "[" subscript "]" } ;
 args         = expr { "," expr } ;
 subscript    = range_expr | expr ;   (* range syntax = slice *)
-primary      = literal | IDENT | list | dict | "(" expr ")"
+primary      = literal | IDENT | placeholder | list | dict | "(" expr ")"
              | placeholder_fn | lambda | if_expr | block_expr ;
 block_expr   = block ;
 list         = "[" [ expr { "," expr } ] "]" ;
@@ -82,6 +89,7 @@ lambda       = IDENT "->" expr | "(" [ params ] ")" "->" ( expr | block ) ;
 placeholder_fn = "(" expr ")" ;  (* containing placeholders, §5 *)
 if_expr      = "if" expr block "else" block ;
 literal      = INT | FLOAT | STRING | "true" | "false" | "none" ;
+placeholder  = "_" | "_" [1-9] { [0-9] } ;  (* contextual, §5 *)
 ```
 
 Separator rule (normative): two ordinary statements require at least one
@@ -96,21 +104,29 @@ pipe source and contains no pipe or range:
 1. A pipe source is a `range_expr`: an arithmetic `bound_expr`, optionally
    followed by `.. bound_expr` and `.. bound_expr` (step).
 2. Pipe stages then apply to the whole source.
-3. `additive`/`product` combine pipe expressions; their operators are only
-   recognized after a complete pipe expression.
+3. `product` combines pipe expressions with `* / // %`, `additive`
+   combines products with `+ -`: arithmetic after a pipe keeps ordinary
+   precedence, so `a|(_*2)*2+1` on `[2,4,6]` is `[9,17,25]`, never
+   `(a|(_*2))*(2+1)`.
 
 Canonical forms, each with exactly one derivation:
 
 | Expression | Canonical |
 |---|---|
-| `1..10|f` | `(1..10)|f` |
-| `1..10..2|f` | `(1..10..2)|f` |
+| `1..10\|f` | `(1..10)\|f` |
+| `1..10..2\|f` | `(1..10..2)\|f` |
 | `1+1..10+1` | `2..11` (bounds are arithmetic) |
-| `a+b|f` | `(a+b)|f` |
-| `a|f+1` | `(a|f)+1` |
-| `a*b|f` | `(a*b)|f` |
-| `a|f*b` | `(a|f)*b` |
-| `a|f|g` | `(a|f)|g` |
+| `a+b\|f` | `(a+b)\|f` |
+| `a\|f+1` | `(a\|f)+1` |
+| `a\|f*2+1` | `((a\|f)*2)+1` |
+| `a\|f/2-1` | `((a\|f)/2)-1` |
+| `a\|f-2-1` | `((a\|f)-2)-1` |
+| `a\|f+2*3` | `(a\|f)+(2*3)` |
+| `a\|f*2+3\|g` | `((a\|f)*2)+(3\|g)` |
+| `1+1..10+1\|f` | `(2..11)\|f` |
+| `a*b\|f` | `(a*b)\|f` |
+| `a\|f*b` | `(a\|f)*b` |
+| `a\|f\|g` | `(a\|f)\|g` |
 | `+/(2..100..2)^2` | `+/((2..100..2)^2)` = 171700 |
 | `(+/a)^2` | square of the sum |
 | `-2^2` / `2^-2` / `2^3^2` | -4 / 0.25 / 512 |
@@ -223,6 +239,10 @@ div-zero, capability denied) never recoverable; operational (I/O,
 conversion, missing key/index/env) and `none` recoverable by `a ?? b`,
 lazy fallback, suppressed diagnostic via `last_error()`. No try/catch in v1.
 Diagnostics: stable code, span, message, suggestion; text and JSON.
+Span convention: 1-based line and column, column counted in Unicode code
+points, start/end UTF-8 byte offsets (end exclusive), end-of-file errors
+point at the position after the last character, nested-expression errors
+point at the innermost offending subexpression.
 
 ## 10. Standard library v1
 
@@ -233,14 +253,49 @@ contains starts_with ends_with replace abs floor ceil round sqrt is_nan
 is_inf last_error`. Semantics: `count` counts elements, `count_true` counts
 true in a mask; `append(list,x)` mutates and returns the list; `concat`
 pure; `+` is never concatenation; `split` is plain split, not CSV;
-`len(str)` code points O(1) via cached length; empty/error/laziness/
-complexity per primitive as specified in the historical 0C-bis table,
-unchanged except map/filter over range/seq → `seq`. Capability-gated:
+`len(str)` code points O(1) via cached length; See the normative table below; this specification is self-contained. Capability-gated:
 `stdin` (line stream), `lines(path)`, `read`, `write`, `list_dir`, `env`,
 `args`, `run(argv)` → `{"code","out","err"}` no shell, output capped with
 `"truncated"`, signal as `{"code":none,"signal":n}`, spawn failure
 operational; `exit(code)` raises `ExitSignal` in embedded mode, never kills
 the host.
+
+
+| Function | Class | Signature | Empty | Errors | Lazy | Complexity |
+|---|---|---|---|---|---|---|
+| `len` | pure | list/dict/str/range→int | 0 | stream `E_TYPE` | eager | O(1) |
+| `count` | effect-dependent | iterable→int | 0 | source errors | consumes | O(n), O(1) mem |
+| `count_true` | effect-dependent | mask→int | 0 | non-bool `E_TYPE` | consumes | O(n), O(1) mem |
+| `first`/`last` | effect-dependent | iterable→elem | `E_EMPTY` | source errors | early exit / consumes | O(1) range/list |
+| `take`/`drop` | effect-dependent | int,iterable→seq/stream | empty | n<0 `E_RANGE` | lazy | O(1) mem |
+| `map`/`filter` | effect-dependent | func,iterable→list/seq/stream | empty | fn errors in order | seq/stream lazy | O(n) |
+| `fold` | effect-dependent | func,iterable[,init]→value | no init `E_EMPTY` | fn errors | consumes | O(n), O(1) extra |
+| `sum`/`product` | effect-dependent | numeric iterable→number | 0 / 1 | `E_TYPE`, overflow | consumes | O(n) |
+| `min`/`max` | effect-dependent | iterable→elem | `E_EMPTY` | mixed `E_TYPE` | consumes | O(n) |
+| `sort` | effect-dependent | iterable→list | [] | unorderable `E_TYPE` | materializes | O(n log n) |
+| `reverse` | pure | list/range/str→same | empty | stream `E_TYPE` | eager, O(1) range | O(n)/O(1) |
+| `unique` | effect-dependent | iterable→list | [] | unhashable `E_TYPE` | materializes | O(n), O(k) mem |
+| `group_by` | effect-dependent | iterable,func→dict | {} | unhashable key | materializes | O(n) |
+| `any`/`all` | effect-dependent | iterable,pred→bool | false/true | pred bool required | early exit | O(k) |
+| `keys`/`values`/`items` | pure | dict→list | [] | — | eager | O(n) |
+| `get` | pure | dict,key,default→any | default | — | eager | O(1) avg |
+| `eq` | pure | any,any→bool/mask | — | length `E_LENGTH` | eager | O(n) |
+| `copy` | pure | collection→collection | empty copy | — | eager, shallow §6 | O(n) |
+| `list` | effect-dependent | iterable→list | [] | source errors | materializes | O(n) |
+| `append` | **mutating** | list,any→list | — | non-list `E_TYPE`, `E_MUTATION` in iteration | eager | O(1) amortized |
+| `concat` | pure | list/str pair→same | identity | mixed `E_TYPE` | eager | O(n+m) |
+| `type`/`str`/`int`/`float`/`num` | pure | conversions §7 | — | `E_CONVERT` | eager | O(len) |
+| string functions | pure | §10 list | per function | `E_RANGE` empty separator | eager | O(len) |
+| math functions | pure | numeric→numeric | — | `E_DOMAIN` | eager | O(1) |
+| `last_error` | **engine-state** | →dict/none | none | — | eager | O(1) |
+| `stdin`/`lines`/`read`/`write`/`list_dir`/`env`/`run` | capability | §10 | per function | `E_IO`, `E_CAPABILITY` | lines/stdin lazy | documented §8/§10 |
+| `args` | engine-state | →list[str] | [] | — | eager | O(n) |
+| `exit` | engine-state | int→never | — | — | — | ExitSignal embedded |
+
+Function classes are normative metadata for future optimization and
+pipeline fusion: pure, mutating, engine-state, capability, and
+effect-dependent (effects inherited from function/stream arguments).
+No optimization is authorized by this classification alone.
 
 ## 11. CLI and capabilities
 
