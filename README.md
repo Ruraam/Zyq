@@ -116,7 +116,7 @@ cargo build --release
 
 ## Status
 
-Phase 1 is well advanced. Lots 1–3 are implemented: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, and shell-free `run`/`exit` — covered by 181 automated tests, audited independently, with zero external dependencies and no `unsafe`.
+Phase 1 is well advanced. Lots 1–3 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, and shell-free `run`/`exit` — covered by 183 automated tests, audited independently, with zero external dependencies and no `unsafe`.
 
 Next: the public embeddable API and hardening (lot 4), then v0.1. Benchmarks come after correctness: ZYQ makes no performance claim it has not measured.
 
