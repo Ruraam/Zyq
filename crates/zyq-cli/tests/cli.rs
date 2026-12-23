@@ -1376,3 +1376,132 @@ fn exit_inside_the_repl_terminates_the_process() {
     let output = run_with_stdin(&["--repl"], "exit(4)\n");
     assert_eq!(output.status.code(), Some(4));
 }
+
+// ---------------------------------------------------------------------------
+// Lot 3-bis: BUG-08..BUG-12 and REPL robustness
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bug08_repl_honors_granted_capabilities() {
+    let dir = TempDir::new("bug08");
+    let empty = dir.join("empty.manifest");
+    std::fs::write(&empty, "").unwrap();
+    let input = ">read(\"/etc/hostname\") ?? \"leak\"\n>run([\"true\"]) ?? \"leak\"\n>env(\"HOME\") ?? \"leak\"\n>args() ?? \"leak\"\n";
+    let output = run_with_stdin(&["--manifest", empty.to_str().unwrap(), "--repl"], input);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty(), "recovered a denied capability");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(err.matches("E_CAPABILITY").count(), 4, "{err}");
+
+    let read_only = dir.join("read.manifest");
+    std::fs::write(&read_only, "fs.read\n").unwrap();
+    let output = run_with_stdin(
+        &["--manifest", read_only.to_str().unwrap(), "--repl"],
+        ">read(\"/etc/hostname\")\n",
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&output.stdout).trim().is_empty());
+}
+
+#[test]
+fn bug09_check_and_execution_agree() {
+    let check = zyq(&["check", "-e", "f()=x\nx=1\n>f()"]);
+    assert_eq!(
+        check.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let run = zyq(&["-e", "f()=x\nx=1\n>f()"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n");
+
+    let check = zyq(&["check", "-e", "i:1..1 { f()={break}; f() }"]);
+    assert_eq!(check.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&check.stderr).contains("E_BREAK"));
+
+    let run = zyq(&["-e", "i:1..1 { f()={break}; f() }"]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("E_BREAK"));
+}
+
+#[test]
+fn bug10_expand_is_honest_about_redefinitions_and_complexity() {
+    let output = zyq(&["expand", "-e", "sort(x)=x\n>sort(42)"]);
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(out.contains("unknown"), "{out}");
+    assert!(!out.contains("materializes and sorts"), "{out}");
+
+    let output = zyq(&["expand", "-e", "lines(x)=[1,2]\n>lines(\"u\")|(_*2)"]);
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(out.contains("[value-dependent] pipe"), "{out}");
+    assert!(!out.contains("lazy one-shot stream"), "{out}");
+
+    let output = zyq(&["expand", "-e", ">get({\"a\":1},\"a\",0)"]);
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(out.contains("O(n) linear"), "{out}");
+    assert!(!out.contains("O(1) average"), "{out}");
+}
+
+#[test]
+fn bug11_broken_stdout_is_clean_for_expand_and_repl() {
+    let dir = TempDir::new("bug11");
+    let big = dir.join("big.zyq");
+    std::fs::write(&big, ">1\n".repeat(5000)).unwrap();
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            r#""$1" expand "$2" | head -c 10 >/dev/null; echo ${PIPESTATUS[0]}"#,
+            "bash",
+            env!("CARGO_BIN_EXE_zyq"),
+            big.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n");
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let input = dir.join("big.repl");
+    let line = format!(">\"{}\"\n", "a".repeat(1000));
+    std::fs::write(&input, line.repeat(100)).unwrap();
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            r#""$1" --repl < "$2" | head -1 >/dev/null; echo ${PIPESTATUS[0]}"#,
+            "bash",
+            env!("CARGO_BIN_EXE_zyq"),
+            input.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n");
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn repl_incomplete_at_eof_is_reported() {
+    let output = run_with_stdin(&["--repl"], "f(n)={\n");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_SYNTAX"));
+}
+
+#[test]
+fn repl_diagnostics_use_the_defining_entry_source() {
+    let output = run_with_stdin(&["--repl"], "f()={\n >missing\n}\nf()\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains(">missing"), "{err}");
+    assert!(err.contains("2:3"), "{err}");
+
+    let output = run_with_stdin(&["--json", "--repl"], "f()={\n >missing\n}\nf()\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("\"start\":8"), "{err}");
+    assert!(err.contains("\"line\":2"), "{err}");
+}

@@ -188,7 +188,11 @@ objects. Mutating the copy's top level never affects the original; mutating
 a shared nested element affects both. Closures capture by reference; the
 counter returns 1 2 3; loop variable is fresh per iteration; function
 declarations are hoisted in their block (mutual recursion), variables are
-not. Memory: instance arena with **weak** registry and accounting guards —
+not. Because captures are by reference, a name declared later in an
+enclosing scope (`f()=x` then `x=1`) is visible when `f` is called after
+that declaration; calling before is `E_UNDEFINED`. `check` accepts such
+forward captures when the name is declared somewhere in the program, and
+reports names declared nowhere. Memory: instance arena with **weak** registry and accounting guards —
 temporaries freed normally, slots reused, only objects alive at teardown
 (cycles, host handles) force-cleared deterministically. No `RefCell` borrow
 held across user/native calls; re-entrancy is `E_REENTRANT`, never a panic.
@@ -231,6 +235,8 @@ after early exit, while a stored stream stays open. Mutation during list
 iteration is `E_MUTATION`; reassigning the variable does not affect the
 ongoing iteration. Dicts preserve insertion order; keys are
 none/bool/int/float/str, `1`=`1.0` same key, `-0.0`=`0.0`, NaN `E_KEY_TYPE`.
+Key identity is type-first: `true` and `1` are distinct keys; within
+numbers the exact comparison above applies.
 Stream memory O(1) in items, O(longest item).
 
 Indexing: `a[i]` is 0-based. For `list`, `range` and `str`, a negative `i`
@@ -363,7 +369,9 @@ anything. Required, granted and used capabilities are distinct.
 `zyq expand` prints the desugared form and an execution plan: statically
 proved properties are tagged `static`, value-dependent ones
 `value-dependent`, and complexity is `unknown` when it cannot be
-determined. It never executes the program. `zyq check` analyzes syntax,
+determined. A primitive name redefined by the program is treated as
+value-dependent, and complexity is the real one or unknown, never
+guessed. It never executes the program. `zyq check` analyzes syntax,
 scopes and declared capabilities without executing anything; capabilities
 actually used are only observable at run time. Both accept a file, `-e`
 or `-`. `check` exits 0 when clean and 2 when it reports diagnostics (1 for
@@ -371,7 +379,9 @@ usage/I/O). With no argument on a terminal, `zyq` starts a REPL
 (`--repl` forces it): each expression is printed, the last non-`none`
 result is `ans`, errors keep the session and its state, and incomplete
 multi-line input is continued. In the REPL `stdin` is reserved for the
-REPL input. Without a terminal and without `--repl`, `zyq` prints usage and
+REPL input. Incomplete input at end of input is an error (exit 2), and a
+diagnostic keeps the source of the entry that defined the failing
+function, so spans and excerpts never mix entries. Without a terminal and without `--repl`, `zyq` prints usage and
 exits 2.
 
 ## 12. Future extensions

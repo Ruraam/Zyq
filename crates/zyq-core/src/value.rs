@@ -234,13 +234,24 @@ impl std::fmt::Debug for StreamCore {
     }
 }
 
-#[derive(Debug)]
 pub struct Closure {
     pub params: Vec<String>,
     pub body: FuncBody,
     /// `None` only after deterministic teardown cleared a cycle.
     pub env: RefCell<Option<EnvRef>>,
     pub name: Option<String>,
+    /// Source text this function was defined in (REPL diagnostics).
+    pub source: Option<Rc<str>>,
+}
+
+impl std::fmt::Debug for Closure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Closure")
+            .field("params", &self.params)
+            .field("body", &self.body)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 pub type NativeFn = fn(&mut Engine, &[Value], Span) -> Result<Value, crate::diagnostic::Diagnostic>;

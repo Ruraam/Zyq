@@ -503,7 +503,7 @@ fn group_by(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
         let key = engine.call_value(func, vec![item.clone()], span)?;
         let mut found = false;
         for (existing, bucket) in groups.iter_mut() {
-            if engine.values_equal(&key, existing, span)? {
+            if engine.key_identical(&key, existing) {
                 bucket.push(item.clone());
                 found = true;
                 break;
@@ -563,7 +563,7 @@ fn items(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
 fn get(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let default = args.get(2).cloned().unwrap_or(Value::None);
     match &args[0] {
-        Value::Dict(obj) => match engine.dict_lookup(obj, &args[1], span)? {
+        Value::Dict(obj) => match engine.dict_lookup(obj, &args[1]) {
             Some(value) => Ok(value),
             None => Ok(default),
         },

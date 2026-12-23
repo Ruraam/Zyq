@@ -81,7 +81,7 @@ fn run() -> i32 {
     };
 
     if cli.mode == Mode::Repl {
-        return spawn_repl(cli.json, cli.args);
+        return spawn_repl(cli.json, cli.args, capabilities);
     }
     if cli.mode == Mode::Expand || cli.mode == Mode::Check {
         return run_tool(&cli, capabilities, manifest_declared);
@@ -271,10 +271,10 @@ fn run_tool(cli: &Cli, capabilities: HashSet<Capability>, manifest_declared: boo
         Err(diagnostic) => return diagnose(diagnostic, &cli.source, cli.json),
     };
     match cli.mode {
-        Mode::Expand => {
-            print!("{}", zyq_core::expand_program(&program));
-            0
-        }
+        Mode::Expand => match write_stdout(&zyq_core::expand_program(&program)) {
+            Ok(()) => 0,
+            Err(diagnostic) => diagnose(diagnostic, &cli.source, cli.json),
+        },
         Mode::Check => {
             let mut probe = Engine::new();
             install(&mut probe);
@@ -308,26 +308,33 @@ fn run_tool(cli: &Cli, capabilities: HashSet<Capability>, manifest_declared: boo
     }
 }
 
-fn spawn_repl(json: bool, args: Vec<String>) -> i32 {
+fn spawn_repl(json: bool, args: Vec<String>, capabilities: HashSet<Capability>) -> i32 {
     let thread_args = args.clone();
+    let thread_capabilities = capabilities.clone();
     let spawned = std::thread::Builder::new()
         .name("zyq-repl".to_string())
         .stack_size(INTERPRETER_STACK)
-        .spawn(move || run_repl(json, thread_args, INTERPRETER_DEPTH));
+        .spawn(move || run_repl(json, thread_args, INTERPRETER_DEPTH, thread_capabilities));
     match spawned {
         Ok(handle) => handle.join().unwrap_or(1),
-        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH),
+        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH, capabilities),
     }
 }
 
-fn run_repl(json: bool, args: Vec<String>, max_depth: usize) -> i32 {
+fn run_repl(
+    json: bool,
+    args: Vec<String>,
+    max_depth: usize,
+    capabilities: HashSet<Capability>,
+) -> i32 {
     let mut engine = Engine::new();
     install(&mut engine);
     engine.set_output(Box::new(StdoutOutput));
     engine.set_args(args);
     engine.set_max_call_depth(max_depth);
     engine.set_host(Box::new(CliHost));
-    engine.grant_all_capabilities();
+    engine.set_required_capabilities(capabilities.iter().copied());
+    engine.grant_capabilities(capabilities);
     engine.set_process_exit_allowed(true);
     engine.set_stdin_unavailable("stdin is reserved for the REPL input");
 
@@ -335,17 +342,25 @@ fn run_repl(json: bool, args: Vec<String>, max_depth: usize) -> i32 {
     let mut buffer = String::new();
     loop {
         if interactive {
-            print!("{}", if buffer.is_empty() { "zyq> " } else { "...> " });
-            let _ = std::io::stdout().flush();
+            let prompt = if buffer.is_empty() { "zyq> " } else { "...> " };
+            if let Err(diagnostic) = write_stdout(prompt) {
+                return repl_output_failure(diagnostic);
+            }
         }
         let mut line = String::new();
-        match std::io::stdin().read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => buffer.push_str(&line),
+        let at_eof = match std::io::stdin().read_line(&mut line) {
+            Ok(0) => true,
+            Ok(_) => {
+                buffer.push_str(&line);
+                false
+            }
             Err(error) => {
                 eprintln!("E_IO: cannot read REPL input: {error}");
                 return 1;
             }
+        };
+        if at_eof && buffer.trim().is_empty() {
+            break;
         }
         match zyq_core::parser::Parser::parse_program(&buffer) {
             Ok(_) => {
@@ -356,7 +371,10 @@ fn run_repl(json: bool, args: Vec<String>, max_depth: usize) -> i32 {
                             if !matches!(value, Value::None) {
                                 match engine.format_value(&value) {
                                     Ok(text) => {
-                                        println!("{text}");
+                                        if let Err(diagnostic) = write_stdout(&format!("{text}\n"))
+                                        {
+                                            return repl_output_failure(diagnostic);
+                                        }
                                         engine.set_global("ans", value);
                                     }
                                     Err(diagnostic) => {
@@ -366,20 +384,40 @@ fn run_repl(json: bool, args: Vec<String>, max_depth: usize) -> i32 {
                             }
                         }
                     }
-                    Err(diagnostic) => print_repl_diagnostic(&diagnostic, &source, json),
+                    Err(diagnostic) => {
+                        if diagnostic.code == "E_BROKEN_PIPE" {
+                            return 0;
+                        }
+                        print_repl_diagnostic(&diagnostic, &source, json);
+                    }
+                }
+                if at_eof {
+                    break;
                 }
             }
-            Err(diagnostic) if repl_incomplete(&buffer, &diagnostic) => continue,
+            Err(diagnostic) if !at_eof && repl_incomplete(&buffer, &diagnostic) => continue,
             Err(diagnostic) => {
                 let source = std::mem::take(&mut buffer);
                 print_repl_diagnostic(&diagnostic, &source, json);
+                if at_eof {
+                    return 2;
+                }
             }
         }
     }
     0
 }
 
+fn repl_output_failure(diagnostic: Diagnostic) -> i32 {
+    if diagnostic.code == "E_BROKEN_PIPE" {
+        0
+    } else {
+        1
+    }
+}
+
 fn print_repl_diagnostic(diagnostic: &Diagnostic, source: &str, json: bool) {
+    let source = diagnostic.origin().unwrap_or(source);
     if json {
         eprintln!("{}", diagnostic.render_json(source));
     } else {

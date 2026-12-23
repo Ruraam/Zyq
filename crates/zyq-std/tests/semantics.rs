@@ -442,3 +442,20 @@ fn dictionary_cycles_equality_display_aliasing_and_mutation() {
         "[\"a\"] [9]"
     );
 }
+
+#[test]
+fn bool_and_int_keys_coexist_as_distinct_keys() {
+    assert_eq!(
+        ok("d={}; d[true]=1; d[1]=2; >d[true], d[1], get(d,true,0), get(d,1,0)"),
+        "1 2 1 2"
+    );
+    assert_eq!(
+        ok("d={true:1}; >get(d,1,99), 1 in d, true in d"),
+        "99 false true"
+    );
+    assert_eq!(ok(">group_by([true,1],(_))"), "{true: [true], 1: [1]}");
+    assert_eq!(ok(">unique([true,1])"), "[true, 1]");
+    assert_eq!(ok(">{true:1}=={1:1}, {true:1}=={true:1}"), "false true");
+    assert_eq!(error(">true==1").code, codes::TYPE);
+    assert_eq!(ok(r#"d={1:"a"}; >d[1.0]"#), "a");
+}

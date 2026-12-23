@@ -4,6 +4,8 @@
 //! calls a user function, and prints `unknown` instead of guessing when a
 //! property depends on runtime values.
 
+use std::collections::HashSet;
+
 use crate::ast::{
     format_float, AssignTarget, BinOp, Block, ElseBranch, Expr, ExprKind, FuncBody, IterBody,
     Program, ReduceOp, Stmt, StmtKind, StringPiece, UnaryOp,
@@ -36,12 +38,16 @@ fn value_fact(text: impl Into<String>) -> Fact {
 
 /// Renders the desugared form and the plan of a whole program.
 pub fn expand_program(program: &Program) -> String {
+    let mut declared = HashSet::new();
+    for stmt in &program.stmts {
+        collect_declared_stmt(stmt, &mut declared);
+    }
     let mut out = String::new();
     for (index, stmt) in program.stmts.iter().enumerate() {
         out.push_str(&format!("# {}\n", index + 1));
         out.push_str(&format!("form: {}\n", stmt_sexpr(stmt)));
         let mut facts = Vec::new();
-        plan_stmt(stmt, &mut facts);
+        plan_stmt(stmt, &mut facts, &declared);
         out.push_str("plan:\n");
         if facts.is_empty() {
             out.push_str("  - [static] O(1) statement\n");
@@ -296,27 +302,27 @@ enum Shape {
     Unknown,
 }
 
-fn shape(expr: &Expr) -> Shape {
+fn shape(expr: &Expr, declared: &HashSet<String>) -> Shape {
     match &expr.kind {
         ExprKind::Range { .. } => Shape::Range,
         ExprKind::List(_) => Shape::List,
         ExprKind::Dict(_) => Shape::Dict,
         ExprKind::StrLit(_) => Shape::Str,
-        ExprKind::Pipe { source, .. } => match shape(source) {
+        ExprKind::Pipe { source, .. } => match shape(source, declared) {
             Shape::List => Shape::List,
             Shape::Stream => Shape::Stream,
             Shape::Range | Shape::Seq => Shape::Seq,
             _ => Shape::Unknown,
         },
         ExprKind::Call { callee, .. } => match &callee.kind {
-            ExprKind::Ident(name) => match name.as_str() {
+            ExprKind::Ident(name) if !declared.contains(name) => match name.as_str() {
                 "lines" => Shape::Stream,
                 "list" | "sort" | "unique" | "keys" | "values" | "items" | "split" => Shape::List,
                 _ => Shape::Unknown,
             },
             _ => Shape::Unknown,
         },
-        ExprKind::Index { base, .. } => match shape(base) {
+        ExprKind::Index { base, .. } => match shape(base, declared) {
             Shape::Str => Shape::Str,
             _ => Shape::Unknown,
         },
@@ -324,16 +330,16 @@ fn shape(expr: &Expr) -> Shape {
     }
 }
 
-fn plan_stmt(stmt: &Stmt, facts: &mut Vec<Fact>) {
+fn plan_stmt(stmt: &Stmt, facts: &mut Vec<Fact>, declared: &HashSet<String>) {
     match &stmt.kind {
         StmtKind::Emit(exprs) => {
             for expr in exprs {
-                plan_expr(expr, facts);
+                plan_expr(expr, facts, declared);
             }
         }
         StmtKind::Const { value, .. } | StmtKind::Local { value, .. } => {
             facts.push(static_fact("declaration: O(1), the value is shared"));
-            plan_expr(value, facts);
+            plan_expr(value, facts, declared);
         }
         StmtKind::FuncDecl { .. } => {
             facts.push(static_fact(
@@ -345,66 +351,66 @@ fn plan_stmt(stmt: &Stmt, facts: &mut Vec<Fact>) {
             then_block,
             else_branch,
         } => {
-            plan_expr(cond, facts);
+            plan_expr(cond, facts, declared);
             facts.push(value_fact(
                 "branch: exactly one block runs, depending on the condition",
             ));
-            plan_block(then_block, facts);
+            plan_block(then_block, facts, declared);
             match else_branch {
-                Some(ElseBranch::Block(block)) => plan_block(block, facts),
-                Some(ElseBranch::If(stmt)) => plan_stmt(stmt, facts),
+                Some(ElseBranch::Block(block)) => plan_block(block, facts, declared),
+                Some(ElseBranch::If(stmt)) => plan_stmt(stmt, facts, declared),
                 None => {}
             }
         }
         StmtKind::While { cond, body } => {
-            plan_expr(cond, facts);
+            plan_expr(cond, facts, declared);
             facts.push(value_fact("loop: the body may run zero or more times"));
-            plan_block(body, facts);
+            plan_block(body, facts, declared);
         }
         StmtKind::Iter { source, body, .. } => {
-            plan_expr(source, facts);
+            plan_expr(source, facts, declared);
             facts.push(static_fact(
                 "iteration: pulls elements one by one, O(1) extra memory",
             ));
             match body {
-                IterBody::Block(block) => plan_block(block, facts),
-                IterBody::Stmt(stmt) => plan_stmt(stmt, facts),
+                IterBody::Block(block) => plan_block(block, facts, declared),
+                IterBody::Stmt(stmt) => plan_stmt(stmt, facts, declared),
             }
         }
         StmtKind::Return(value) => {
             if let Some(value) = value {
-                plan_expr(value, facts);
+                plan_expr(value, facts, declared);
             }
         }
         StmtKind::Break | StmtKind::Continue => {}
         StmtKind::Assign { target, value } => {
             facts.push(static_fact("assignment: O(1), the value is shared"));
-            plan_expr(value, facts);
+            plan_expr(value, facts, declared);
             if let AssignTarget::Index { base, index } = target {
-                plan_expr(base, facts);
-                plan_expr(index, facts);
+                plan_expr(base, facts, declared);
+                plan_expr(index, facts, declared);
             }
         }
-        StmtKind::Expr(expr) => plan_expr(expr, facts),
+        StmtKind::Expr(expr) => plan_expr(expr, facts, declared),
     }
 }
 
-fn plan_block(block: &Block, facts: &mut Vec<Fact>) {
+fn plan_block(block: &Block, facts: &mut Vec<Fact>, declared: &HashSet<String>) {
     for stmt in &block.stmts {
-        plan_stmt(stmt, facts);
+        plan_stmt(stmt, facts, declared);
     }
 }
 
-fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>) {
+fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>, declared: &HashSet<String>) {
     match &expr.kind {
         ExprKind::Range { start, end, step } => {
             facts.push(static_fact(
                 "range: lazy, O(1) length/index, O(1) memory while iterating",
             ));
-            plan_expr(start, facts);
-            plan_expr(end, facts);
+            plan_expr(start, facts, declared);
+            plan_expr(end, facts, declared);
             if let Some(step) = step {
-                plan_expr(step, facts);
+                plan_expr(step, facts, declared);
             }
         }
         ExprKind::List(items) => {
@@ -413,7 +419,7 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>) {
                 items.len()
             )));
             for item in items {
-                plan_expr(item, facts);
+                plan_expr(item, facts, declared);
             }
         }
         ExprKind::Dict(entries) => {
@@ -422,8 +428,8 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>) {
                 entries.len()
             )));
             for (key, value) in entries {
-                plan_expr(key, facts);
-                plan_expr(value, facts);
+                plan_expr(key, facts, declared);
+                plan_expr(value, facts, declared);
             }
         }
         ExprKind::Pipe {
@@ -432,7 +438,7 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>) {
             filter,
         } => {
             let stage_name = if *filter { "filter" } else { "map" };
-            match shape(source) {
+            match shape(source, declared) {
                 Shape::Range => facts.push(static_fact(format!(
                     "pipe {stage_name} over range: lazy seq, O(1) extra memory, elements pulled on demand"
                 ))),
@@ -449,7 +455,7 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>) {
                     "pipe {stage_name}: lazy seq/stream for range/seq/stream, eager list for list (source type unknown)"
                 ))),
             }
-            plan_expr(source, facts);
+            plan_expr(source, facts, declared);
             facts.push(static_fact(
                 "lambda/function stage: O(1) creation, body runs per element",
             ));
@@ -458,23 +464,26 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>) {
             facts.push(static_fact(
                 "reduction: consumes left-to-right, O(1) extra memory",
             ));
-            plan_expr(operand, facts);
+            plan_expr(operand, facts, declared);
         }
         ExprKind::Index { base, index } => {
-            match shape(base) {
+            match shape(base, declared) {
                 Shape::List => facts.push(static_fact("index on list: O(1)")),
                 Shape::Range => facts.push(static_fact("index on range: O(1)")),
                 Shape::Str => facts.push(static_fact("index on string: O(n) code points")),
+                Shape::Dict => facts.push(static_fact(
+                    "index on dict: O(n) linear key search in the current implementation",
+                )),
                 _ => facts.push(value_fact(
-                    "index: O(1) for list/range, O(n) for str/seq (base type unknown)",
+                    "index: O(1) for list/range, O(n) for str/seq/dict (base type unknown)",
                 )),
             }
-            plan_expr(base, facts);
-            plan_expr(index, facts);
+            plan_expr(base, facts, declared);
+            plan_expr(index, facts, declared);
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Ident(name) = &callee.kind {
-                if let Some(fact) = call_fact(name) {
+                if let Some(fact) = call_fact(name, declared) {
                     facts.push(fact);
                 } else {
                     facts.push(value_fact(format!(
@@ -487,7 +496,7 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>) {
                 ));
             }
             for arg in args {
-                plan_expr(arg, facts);
+                plan_expr(arg, facts, declared);
             }
         }
         ExprKind::Binary { op, lhs, rhs, .. } => {
@@ -509,10 +518,10 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>) {
             );
             if vectorizable {
                 if matches!(
-                    shape(lhs),
+                    shape(lhs, declared),
                     Shape::List | Shape::Range | Shape::Seq | Shape::Stream
                 ) || matches!(
-                    shape(rhs),
+                    shape(rhs, declared),
                     Shape::List | Shape::Range | Shape::Seq | Shape::Stream
                 ) {
                     facts.push(static_fact(
@@ -524,8 +533,8 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>) {
                     ));
                 }
             }
-            plan_expr(lhs, facts);
-            plan_expr(rhs, facts);
+            plan_expr(lhs, facts, declared);
+            plan_expr(rhs, facts, declared);
         }
         ExprKind::Lambda { .. } => {
             facts.push(static_fact(
@@ -537,27 +546,30 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>) {
             then_block,
             else_block,
         } => {
-            plan_expr(cond, facts);
+            plan_expr(cond, facts, declared);
             facts.push(value_fact(
                 "if expression: one block runs, depending on the condition",
             ));
-            plan_block(then_block, facts);
-            plan_block(else_block, facts);
+            plan_block(then_block, facts, declared);
+            plan_block(else_block, facts, declared);
         }
-        ExprKind::Block(block) => plan_block(block, facts),
+        ExprKind::Block(block) => plan_block(block, facts, declared),
         ExprKind::StrLit(pieces) => {
             for piece in pieces {
                 if let StringPiece::Expr(expr) = piece {
-                    plan_expr(expr, facts);
+                    plan_expr(expr, facts, declared);
                 }
             }
         }
-        ExprKind::Unary { operand, .. } => plan_expr(operand, facts),
+        ExprKind::Unary { operand, .. } => plan_expr(operand, facts, declared),
         _ => {}
     }
 }
 
-fn call_fact(name: &str) -> Option<Fact> {
+fn call_fact(name: &str, declared: &HashSet<String>) -> Option<Fact> {
+    if declared.contains(name) {
+        return None;
+    }
     let text = match name {
         "list" => "call list: materializes its iterable, O(n) memory",
         "sort" => "call sort: materializes and sorts, O(n log n)",
@@ -576,7 +588,7 @@ fn call_fact(name: &str) -> Option<Fact> {
         }
         "take" | "drop" => "call take/drop: lazy for seq/stream, eager for list (value-dependent)",
         "len" => "call len: O(1) for list/dict/str/range",
-        "get" => "call get: eager, O(1) average",
+        "get" => "call get: eager, O(n) linear key search in the current implementation",
         "append" => "call append: mutates the list, O(1) amortized",
         "read" => "call read: eager, O(file size)",
         "write" => "call write: eager, O(data size), not atomic",
@@ -588,4 +600,189 @@ fn call_fact(name: &str) -> Option<Fact> {
         _ => return None,
     };
     Some(static_fact(text))
+}
+
+// ---------------------------------------------------------------------------
+// Conservative name collection (a redeclared primitive is never trusted)
+// ---------------------------------------------------------------------------
+
+fn collect_declared_stmt(stmt: &Stmt, names: &mut HashSet<String>) {
+    match &stmt.kind {
+        StmtKind::Const { name, value } | StmtKind::Local { name, value } => {
+            names.insert(name.clone());
+            collect_declared_expr(value, names);
+        }
+        StmtKind::FuncDecl { name, params, body } => {
+            names.insert(name.clone());
+            for param in params {
+                names.insert(param.clone());
+            }
+            match body {
+                FuncBody::Expr(expr) => collect_declared_expr(expr, names),
+                FuncBody::Block(block) => collect_declared_block(block, names),
+            }
+        }
+        StmtKind::Emit(exprs) => {
+            for expr in exprs {
+                collect_declared_expr(expr, names);
+            }
+        }
+        StmtKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_declared_expr(cond, names);
+            collect_declared_block(then_block, names);
+            match else_branch {
+                Some(ElseBranch::Block(block)) => collect_declared_block(block, names),
+                Some(ElseBranch::If(stmt)) => collect_declared_stmt(stmt, names),
+                None => {}
+            }
+        }
+        StmtKind::While { cond, body } => {
+            collect_declared_expr(cond, names);
+            collect_declared_block(body, names);
+        }
+        StmtKind::Iter { var, source, body } => {
+            names.insert(var.clone());
+            collect_declared_expr(source, names);
+            match body {
+                IterBody::Block(block) => collect_declared_block(block, names),
+                IterBody::Stmt(stmt) => collect_declared_stmt(stmt, names),
+            }
+        }
+        StmtKind::Return(value) => {
+            if let Some(value) = value {
+                collect_declared_expr(value, names);
+            }
+        }
+        StmtKind::Assign { target, value } => {
+            if let AssignTarget::Name(name) = target {
+                names.insert(name.clone());
+            }
+            if let AssignTarget::Index { base, index } = target {
+                collect_declared_expr(base, names);
+                collect_declared_expr(index, names);
+            }
+            collect_declared_expr(value, names);
+        }
+        StmtKind::Expr(expr) => collect_declared_expr(expr, names),
+        StmtKind::Break | StmtKind::Continue => {}
+    }
+}
+
+fn collect_declared_block(block: &Block, names: &mut HashSet<String>) {
+    for stmt in &block.stmts {
+        collect_declared_stmt(stmt, names);
+    }
+}
+
+fn collect_declared_expr(expr: &Expr, names: &mut HashSet<String>) {
+    match &expr.kind {
+        ExprKind::StrLit(pieces) => {
+            for piece in pieces {
+                if let StringPiece::Expr(expr) = piece {
+                    collect_declared_expr(expr, names);
+                }
+            }
+        }
+        ExprKind::List(items) => {
+            for item in items {
+                collect_declared_expr(item, names);
+            }
+        }
+        ExprKind::Dict(entries) => {
+            for (key, value) in entries {
+                collect_declared_expr(key, names);
+                collect_declared_expr(value, names);
+            }
+        }
+        ExprKind::Lambda { params, body } => {
+            for param in params {
+                names.insert(param.clone());
+            }
+            match body {
+                FuncBody::Expr(expr) => collect_declared_expr(expr, names),
+                FuncBody::Block(block) => collect_declared_block(block, names),
+            }
+        }
+        ExprKind::Unary { operand, .. } => collect_declared_expr(operand, names),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            collect_declared_expr(lhs, names);
+            collect_declared_expr(rhs, names);
+        }
+        ExprKind::Range { start, end, step } => {
+            collect_declared_expr(start, names);
+            collect_declared_expr(end, names);
+            if let Some(step) = step {
+                collect_declared_expr(step, names);
+            }
+        }
+        ExprKind::Pipe { source, stage, .. } => {
+            collect_declared_expr(source, names);
+            collect_declared_expr(stage, names);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_declared_expr(callee, names);
+            for arg in args {
+                collect_declared_expr(arg, names);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            collect_declared_expr(base, names);
+            collect_declared_expr(index, names);
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            collect_declared_expr(cond, names);
+            collect_declared_block(then_block, names);
+            collect_declared_block(else_block, names);
+        }
+        ExprKind::Block(block) => collect_declared_block(block, names),
+        ExprKind::Reduction { operand, .. } => collect_declared_expr(operand, names),
+        ExprKind::NoneLit
+        | ExprKind::BoolLit(_)
+        | ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::Ident(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::Parser;
+
+    fn expanded(source: &str) -> String {
+        expand_program(&Parser::parse_program(source).unwrap())
+    }
+
+    #[test]
+    fn redefined_primitives_are_never_trusted() {
+        let out = expanded("sort(x)=x\n>sort(42)");
+        assert!(out.contains("unknown"), "{out}");
+        assert!(!out.contains("materializes and sorts"), "{out}");
+
+        let out = expanded("lines(x)=[1,2]\n>lines(\"u\")|(_*2)");
+        assert!(out.contains("[value-dependent] pipe"), "{out}");
+        assert!(!out.contains("lazy one-shot stream"), "{out}");
+    }
+
+    #[test]
+    fn get_complexity_is_the_real_linear_one() {
+        let out = expanded(">get({\"a\":1},\"a\",0)");
+        assert!(out.contains("O(n) linear"), "{out}");
+        assert!(!out.contains("O(1) average"), "{out}");
+    }
+
+    #[test]
+    fn laziness_is_stated_in_the_plan() {
+        let out = expanded(">1..1000000000|(_*2)");
+        assert!(out.contains("lazy seq"), "{out}");
+        assert!(out.contains("[static]"), "{out}");
+    }
 }

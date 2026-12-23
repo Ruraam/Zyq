@@ -32,6 +32,8 @@ struct Checker<'a> {
     function_depth: usize,
     loop_depth: usize,
     diagnostics: Vec<Diagnostic>,
+    deferred_captures: Vec<(String, Span)>,
+    all_declared: HashSet<String>,
     globals: &'a HashSet<String>,
     capabilities: Option<&'a HashSet<Capability>>,
     capability_of: fn(&str) -> Option<Capability>,
@@ -44,6 +46,8 @@ pub fn check_program(program: &Program, options: &CheckOptions<'_>) -> Vec<Diagn
         function_depth: 0,
         loop_depth: 0,
         diagnostics: Vec::new(),
+        deferred_captures: Vec::new(),
+        all_declared: HashSet::new(),
         globals: options.globals,
         capabilities: options.capabilities,
         capability_of: options.capability_of,
@@ -52,11 +56,24 @@ pub fn check_program(program: &Program, options: &CheckOptions<'_>) -> Vec<Diagn
     for stmt in &program.stmts {
         checker.check_stmt(stmt);
     }
+    // A function body may capture a name declared later (closures capture by
+    // reference); only names declared nowhere are errors.
+    let deferred = std::mem::take(&mut checker.deferred_captures);
+    for (name, span) in deferred {
+        if !checker.all_declared.contains(&name) && !checker.globals.contains(&name) {
+            checker.diagnostics.push(Diagnostic::runtime(
+                codes::UNDEFINED,
+                format!("undefined name `{name}`"),
+                span,
+            ));
+        }
+    }
     checker.diagnostics
 }
 
 impl Checker<'_> {
     fn declare(&mut self, name: &str, is_const: bool) {
+        self.all_declared.insert(name.to_string());
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_string(), BindingKind { is_const });
         }
@@ -104,6 +121,10 @@ impl Checker<'_> {
             }
             return;
         }
+        if self.function_depth > 0 {
+            self.deferred_captures.push((name.to_string(), span));
+            return;
+        }
         self.diagnostics.push(Diagnostic::runtime(
             codes::UNDEFINED,
             format!("undefined name `{name}`"),
@@ -148,7 +169,9 @@ impl Checker<'_> {
                     self.declare(param, false);
                 }
                 self.function_depth += 1;
+                let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
                 self.check_body(body);
+                self.loop_depth = saved_loop_depth;
                 self.function_depth -= 1;
                 self.scopes.pop();
             }
@@ -265,7 +288,9 @@ impl Checker<'_> {
                     self.declare(param, false);
                 }
                 self.function_depth += 1;
+                let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
                 self.check_body(body);
+                self.loop_depth = saved_loop_depth;
                 self.function_depth -= 1;
                 self.scopes.pop();
             }
@@ -307,5 +332,46 @@ impl Checker<'_> {
             ExprKind::Block(block) => self.check_block(block),
             ExprKind::Reduction { operand, .. } => self.check_expr(operand),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::Parser;
+    use std::collections::HashSet;
+
+    fn no_capability(_: &str) -> Option<Capability> {
+        None
+    }
+
+    fn diagnostics(source: &str) -> Vec<Diagnostic> {
+        let program = Parser::parse_program(source).unwrap();
+        let globals = HashSet::new();
+        let options = CheckOptions {
+            globals: &globals,
+            capabilities: None,
+            capability_of: no_capability,
+        };
+        check_program(&program, &options)
+    }
+
+    #[test]
+    fn forward_capture_is_not_an_error() {
+        assert!(diagnostics("f()=x\nx=1\n>f()").is_empty());
+    }
+
+    #[test]
+    fn truly_undefined_names_are_reported() {
+        let found = diagnostics("f()=x");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, codes::UNDEFINED);
+    }
+
+    #[test]
+    fn break_inside_a_function_does_not_see_the_outer_loop() {
+        let found = diagnostics("i:1..1 { f()={break}; f() }");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, codes::BREAK);
     }
 }
