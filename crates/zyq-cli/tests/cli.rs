@@ -399,3 +399,30 @@ fn program_arguments_reach_args() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "[\"a\", \"b\"]\n");
 }
+
+#[test]
+fn bug04_negative_exponent_parity() {
+    assert_case("BUG04-a", ">(-1)^-9007199254740993", Some("-1.0"), None, 0);
+    assert_case(
+        "BUG04-b",
+        ">(-1)^-9223372036854775807",
+        Some("-1.0"),
+        None,
+        0,
+    );
+    assert_case("BUG04-c", ">(-2)^-9007199254740993", Some("-0.0"), None, 0);
+    assert_case(
+        "BUG04-d",
+        ">(-2.0)^-9007199254740993",
+        Some("-0.0"),
+        None,
+        0,
+    );
+    assert_case(
+        "BUG04-e",
+        ">(-1)^-9223372036854775808",
+        Some("1.0"),
+        None,
+        0,
+    );
+}

@@ -945,6 +945,9 @@ impl Engine {
     ) -> Result<Value, Diagnostic> {
         match (&left, &right) {
             (Value::Int(a), Value::Int(b)) => int_arith(op, *a, *b, span),
+            (Value::Float(a), Value::Int(b)) if op == BinOp::Pow => {
+                float_pow_int_exponent(*a, *b, span)
+            }
             _ if left.is_number() && right.is_number() => float_arith(
                 op,
                 left.as_f64().unwrap_or(f64::NAN),
@@ -2164,9 +2167,26 @@ fn int_arith(op: BinOp, a: i64, b: i64, span: Span) -> Result<Value, Diagnostic>
 fn int_pow(base: i64, exponent: i64, span: Span) -> Result<Value, Diagnostic> {
     if exponent < 0 {
         if base == 0 {
-            return Err(divzero_error(span, "zero raised to a negative power"));
+            return Err(runtime_error(
+                codes::DIVZERO,
+                "zero cannot be raised to a negative power",
+                span,
+            ));
         }
-        return Ok(Value::Float((base as f64).powf(exponent as f64)));
+        // Exact parity first: the exponent may exceed 2^53 and lose its
+        // parity if converted to f64 too early.
+        let odd = exponent % 2 != 0;
+        let sign_negative = base < 0 && odd;
+        let magnitude = match base {
+            1 => 1.0,
+            -1 => 1.0,
+            _ => (base as f64).abs().powf(-(exponent.unsigned_abs() as f64)),
+        };
+        return Ok(Value::Float(if sign_negative {
+            -magnitude
+        } else {
+            magnitude
+        }));
     }
     match base {
         0 => Ok(Value::Int(if exponent == 0 { 1 } else { 0 })),
@@ -2179,6 +2199,31 @@ fn int_pow(base: i64, exponent: i64, span: Span) -> Result<Value, Diagnostic> {
                 .ok_or_else(|| overflow_error(span))
         }
     }
+}
+
+/// `float ^ int` keeping the exact parity of the integer exponent.
+fn float_pow_int_exponent(base: f64, exponent: i64, span: Span) -> Result<Value, Diagnostic> {
+    if base == 0.0 && exponent < 0 {
+        return Err(runtime_error(
+            codes::DIVZERO,
+            "zero cannot be raised to a negative power",
+            span,
+        ));
+    }
+    let odd = exponent % 2 != 0;
+    let sign_negative = base.is_sign_negative() && odd;
+    let magnitude = if exponent == 0 || base == 1.0 || base == -1.0 {
+        1.0
+    } else if exponent < 0 {
+        base.abs().powf(-(exponent.unsigned_abs() as f64))
+    } else {
+        base.abs().powf(exponent as f64)
+    };
+    Ok(Value::Float(if sign_negative {
+        -magnitude
+    } else {
+        magnitude
+    }))
 }
 
 fn float_arith(op: BinOp, a: f64, b: f64, span: Span) -> Result<Value, Diagnostic> {
@@ -2211,7 +2256,11 @@ fn float_arith(op: BinOp, a: f64, b: f64, span: Span) -> Result<Value, Diagnosti
         }
         BinOp::Pow => {
             if a == 0.0 && b < 0.0 {
-                return Err(divzero_error(span, "zero raised to a negative power"));
+                return Err(runtime_error(
+                    codes::DIVZERO,
+                    "zero cannot be raised to a negative power",
+                    span,
+                ));
             }
             a.powf(b)
         }
@@ -2535,5 +2584,77 @@ mod lot1_bis_tests {
             .join()
             .unwrap();
         assert_eq!(code, codes::DEPTH);
+    }
+}
+
+#[cfg(test)]
+mod bug04_tests {
+    use super::*;
+
+    fn run_lines(source: &str) -> Vec<String> {
+        let mut engine = Engine::new();
+        engine.run(source).unwrap();
+        engine.emitted_lines()
+    }
+
+    fn run_error(source: &str) -> Diagnostic {
+        let mut engine = Engine::new();
+        engine.run(source).unwrap_err()
+    }
+
+    #[test]
+    fn negative_exponent_parity_is_exact() {
+        // Reproduced cases: parity was lost beyond 2^53.
+        assert_eq!(run_lines(">(-1)^-9007199254740993"), vec!["-1.0"]);
+        assert_eq!(run_lines(">(-1)^-9223372036854775807"), vec!["-1.0"]);
+        assert_eq!(run_lines(">(-2)^-9007199254740993"), vec!["-0.0"]);
+
+        // Boundaries around 2^53 (odd / even / odd) and i64 extremes.
+        assert_eq!(
+            run_lines(">(-1)^-9007199254740991, (-1)^-9007199254740992, (-1)^-9007199254740994"),
+            vec!["-1.0 1.0 1.0"]
+        );
+        assert_eq!(
+            run_lines(">(-1)^9223372036854775807, (-1)^9223372036854775806"),
+            vec!["-1 1"]
+        );
+        assert_eq!(
+            run_lines(">(-1)^-9223372036854775808, (-1)^-9223372036854775806"),
+            vec!["1.0 1.0"]
+        );
+        assert_eq!(run_lines(">(-2)^-9007199254740991"), vec!["-0.0"]);
+        assert_eq!(run_lines(">(-2)^-9007199254740992"), vec!["0.0"]);
+        assert_eq!(run_lines(">(-2)^-9223372036854775808"), vec!["0.0"]);
+    }
+
+    #[test]
+    fn float_base_with_integer_exponent_keeps_parity() {
+        assert_eq!(run_lines(">(-1.0)^-9007199254740993"), vec!["-1.0"]);
+        assert_eq!(run_lines(">(-1.0)^-9007199254740992"), vec!["1.0"]);
+        assert_eq!(run_lines(">(-2.0)^-9007199254740993"), vec!["-0.0"]);
+        assert_eq!(run_lines(">(-2.0)^-9007199254740992"), vec!["0.0"]);
+        assert_eq!(run_lines(">(-0.5)^9007199254740993"), vec!["-0.0"]);
+        assert_eq!(run_lines(">(-0.5)^9007199254740992"), vec!["0.0"]);
+        assert_eq!(run_lines(">(-2.0)^-9223372036854775808"), vec!["0.0"]);
+        assert_eq!(run_lines(">2.0^-2, 2.0^3"), vec!["0.25 8.0"]);
+    }
+
+    #[test]
+    fn power_base_rules_at_extremes() {
+        assert_eq!(
+            run_lines(">0^0, 0^9223372036854775807, 1^-9223372036854775808, (-1)^0"),
+            vec!["1 0 1.0 1"]
+        );
+        assert_eq!(run_error(">0^-9223372036854775808").code, codes::DIVZERO);
+        assert_eq!(run_error(">0.0^-9223372036854775808").code, codes::DIVZERO);
+        // i64::MIN as base and exponent must not overflow while handling.
+        assert_eq!(
+            run_lines(">(-9223372036854775808)^-9223372036854775808"),
+            vec!["0.0"]
+        );
+        assert_eq!(
+            run_lines(">(-9223372036854775807)^-9223372036854775807"),
+            vec!["-0.0"]
+        );
     }
 }
