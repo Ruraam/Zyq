@@ -70,6 +70,31 @@ des flottants, objets vides, tableaux vides.
 | R01-c | `x=0; f()={x=x+1; "fb"}; v=from_json("1") ?? f(); >x` | `0` | — | 0 |
 | R01-d | limits basses (fuel/échéance/mémoire) sur `from_json`/`to_json` | — | `E_FUEL`/`E_DEADLINE`/`E_MEMORY`, jamais `E_JSON` | 1 |
 
+## B2 Chaînes — scénarios exécutables précis (R03)
+
+| ID | Programme complet | stdout exact | stderr | Code | Propriétés |
+|---|---|---|---|---|---|
+| S01a | `>trim_start("  ab ")` | `ab ` | — | 0 | espaces de tête seulement |
+| S01b | `>trim_end("  ab ")` | `  ab` | — | 0 | espaces de fin seulement |
+| S01c | `>len(trim_start("")), len(trim_end(""))` | `0 0` | — | 0 | chaîne vide |
+| S01d | `s="  x  "; >trim_start(s)=="x  ", trim_end(s)=="  x", trim(s)=="x"` | `true true true` | — | 0 | identique à `trim` |
+| S01e | `>len(trim_start("\t\n x")), len(trim_end("x \t\n"))` | `1 1` | — | 0 | tabulations/sauts |
+| S01f | espaces Unicode littéraux U+00A0 et U+2003 : `>len(trim_start("…x")), len(trim_end("x…"))` | `1 1` | — | 0 | espaces Unicode |
+| S02a | `>find("héllo","l")` | `2` | — | 0 | multi-octets, points de code |
+| S02b | `>find("abc","z")` | `none` | — | 0 | absent |
+| S02c | `>find("abc","")` | `0` | — | 0 | sous-chaîne vide |
+| S02d | `>find("a😀b😀","😀")` | `1` | — | 0 | emoji, première occurrence |
+| S02e | `>find("e<U+0301>x","x")` | `2` | — | 0 | accent combiné = 2 points de code |
+| S02f | `>find("é","e")` | `none` | — | 0 | aucune normalisation |
+| S02g | `>find("😀a","a")` | `1` | — | 0 | jamais un index d'octets |
+| S03a | `>repeat("ab",3)` | `ababab` | — | 0 | répétition |
+| S03b | `>len(repeat("ab",0))` | `0` | — | 0 | zéro |
+| S03c | `>len(repeat("",9223372036854775807))` | `0` | — | 0 | vide immédiat |
+| S03d | `repeat("ab",-1)` | — | `E_RANGE` | 1 | négatif |
+| S03e | `repeat("ab","x")` | — | `E_TYPE` | 1 | type incorrect |
+| S03f | limite mémoire 1 Kio (API) : `repeat("ab",1000000)` | — | `E_MEMORY` | 1 | budget avant allocation |
+| S03g | `repeat("ab",9223372036854775807)` | — | `E_OVERFLOW` ou `E_MEMORY` selon la plateforme | 1 | dimension débordante |
+
 ## Transversal
 
 - Fuel/échéance/mémoire dans chaque primitive, parcours internes

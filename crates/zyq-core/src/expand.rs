@@ -646,6 +646,11 @@ fn call_fact(name: &str, declared: &HashSet<String>) -> Option<Fact> {
             "call from_json: eager, O(n) average with a temporary duplicate-key index, O(n) memory"
         }
         "to_json" | "to_json_pretty" => "call to_json: eager, O(n) output, depth-bounded",
+        "trim_start" | "trim_end" => "call trim: eager, O(n) string scan",
+        "find" => "call find: eager, O(n·m) worst case (documented), O(n) average",
+        "repeat" => {
+            "call repeat: eager, O(produced size) time and memory; size checked before allocation"
+        }
         _ => return None,
     };
     Some(static_fact(text))
@@ -842,6 +847,14 @@ mod tests {
         assert!(slice.contains("O(n+k) extra memory"), "{slice}");
         assert!(!slice.contains("O(k) slice"), "{slice}");
         assert!(!slice.contains("index on list: O(1)"), "{slice}");
+    }
+
+    #[test]
+    fn string_primitive_complexities() {
+        let out = expanded(r#">find("abc","b")"#);
+        assert!(out.contains("O(n·m) worst case"), "{out}");
+        let out = expanded(r#">repeat("a",3)"#);
+        assert!(out.contains("O(produced size)"), "{out}");
     }
 
     #[test]

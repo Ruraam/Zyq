@@ -69,6 +69,10 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("starts_with", 2, Some(2), starts_with);
     engine.register_native("ends_with", 2, Some(2), ends_with);
     engine.register_native("replace", 3, Some(3), replace);
+    engine.register_native("trim_start", 1, Some(1), trim_start);
+    engine.register_native("trim_end", 1, Some(1), trim_end);
+    engine.register_native("find", 2, Some(2), find);
+    engine.register_native("repeat", 2, Some(2), repeat);
     engine.register_native("abs", 1, Some(1), abs);
     engine.register_native("floor", 1, Some(1), floor);
     engine.register_native("ceil", 1, Some(1), ceil);
@@ -855,6 +859,69 @@ fn contains(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
         }
         other => Err(type_error(span, "a string or list", other.type_name())),
     }
+}
+
+fn trim_start(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    Ok(Value::str(string_arg(&args[0], span)?.trim_start()))
+}
+
+fn trim_end(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    Ok(Value::str(string_arg(&args[0], span)?.trim_end()))
+}
+
+fn find(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let needle = string_arg(&args[1], span)?;
+    if needle.is_empty() {
+        return Ok(Value::Int(0));
+    }
+    match text.find(needle) {
+        Some(byte_index) => {
+            let count = text[..byte_index].chars().count();
+            i64::try_from(count).map(Value::Int).map_err(|_| {
+                err(
+                    codes::OVERFLOW,
+                    "code point index does not fit in an int",
+                    span,
+                )
+            })
+        }
+        None => Ok(Value::None),
+    }
+}
+
+fn repeat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let count = int_arg(&args[1], span)?;
+    if count < 0 {
+        return Err(err(codes::RANGE, "repeat count cannot be negative", span));
+    }
+    if text.is_empty() {
+        // Immediate, no traversal, whatever the count.
+        return Ok(Value::str(""));
+    }
+    let count = usize::try_from(count).map_err(|_| {
+        err(
+            codes::OVERFLOW,
+            "repeat count does not fit in usize on this target",
+            span,
+        )
+    })?;
+    let total = text.len().checked_mul(count).ok_or_else(|| {
+        err(
+            codes::OVERFLOW,
+            "repeated string size overflows usize",
+            span,
+        )
+    })?;
+    engine.check_memory_hint(total, span)?;
+    let mut out = String::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| err(codes::MEMORY, "cannot allocate the repeated string", span))?;
+    for _ in 0..count {
+        out.push_str(text);
+    }
+    Ok(Value::str(out))
 }
 
 fn starts_with(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
