@@ -136,6 +136,13 @@ cargo build --release
 - `expand` and `check` tooling, an interactive REPL, shebang scripts
 - Embeddable architecture: `zyq-core` (no implicit I/O), `zyq-std`, `zyq-cli`
 
+## Platforms
+
+MSRV: Rust 1.85.1 (edition 2021). Qualified: Linux ARM64 (Termux/PRoot-style
+userspace, and native static-musl), Linux x86-64 under QEMU emulation.
+Not qualified: Bionic-native Android, ARMv7, Windows (not announced).
+Static musl links libc statically; it does not remove libc.
+
 ## Status
 
 Phase 1 is complete. Lots 1–4 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public embeddable API with hardened fuel, deadline, memory, and depth limits — covered by 299 automated tests, audited independently, with zero external dependencies and no `unsafe`.

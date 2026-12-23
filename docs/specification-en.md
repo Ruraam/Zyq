@@ -434,3 +434,9 @@ Modules, CSV/JSON, binary streams, regex, cycle collector, `freeze`,
 try/catch, static checker, bytecode VM, SIMD, parallel reductions under
 exact preservation, `compact`, Unicode operators. Each must justify a real
 gain. Not v1.
+
+Portability: Rust 1.85.1 minimum (edition 2021). Qualified: Linux ARM64
+(Termux/PRoot-style userspace and native static musl), Linux x86-64 under
+QEMU. Not qualified: Bionic-native Android, ARMv7, Windows (not
+announced). A static musl build links libc statically; it does not remove
+libc.

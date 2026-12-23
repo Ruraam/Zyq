@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # MSRV declared in Cargo.toml, plus the current stable toolchain.
+        toolchain: ["1.85.1", "stable"]
+    steps:
+      # Official action only; no third-party action is used.
+      - uses: actions/checkout@v4
+      - name: Install toolchain directly with rustup
+        run: |
+          rustup toolchain install "${{ matrix.toolchain }}" --profile minimal --component rustfmt,clippy
+          rustup default "${{ matrix.toolchain }}"
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests (debug)
+        run: cargo test --workspace
+      - name: Tests (release)
+        run: cargo test --workspace --release
+      - name: Build release
+        run: cargo build --release

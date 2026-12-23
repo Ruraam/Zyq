@@ -259,3 +259,9 @@ réintégrée dans la spécification anglaise normative, autonome sans
 ligne/colonne base 1, colonne en points de code Unicode, offsets UTF-8
 début/fin exclue, fin de fichier après le dernier caractère, sous-expression
 fautive la plus interne.
+
+Portabilité : Rust 1.85.1 minimum (edition 2021). Qualifiés : Linux ARM64
+(espace utilisateur type Termux/PRoot et musl statique natif), Linux x86-64
+sous QEMU. Non qualifiés : Android Bionic natif, ARMv7, Windows (non
+annoncé). Un binaire musl statique lie libc statiquement ; il ne supprime
+pas libc.
