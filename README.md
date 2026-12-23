@@ -1,3 +1,5 @@
+![ZYQ — Write less. Run fast.](.assets/banner.svg)
+
 # ZYQ
 
 ### Write less. Run fast.
