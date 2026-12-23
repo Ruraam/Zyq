@@ -5,6 +5,7 @@
 pub mod arena;
 pub mod ast;
 pub mod diagnostic;
+pub mod host;
 pub mod interp;
 pub mod lexer;
 pub mod parser;
@@ -12,6 +13,7 @@ pub mod span;
 pub mod value;
 
 pub use diagnostic::{codes, Diagnostic, Phase};
+pub use host::{Capability, Host, LineSource};
 pub use interp::{BufferOutput, Engine, Iter, Output, RunOutcome};
 pub use span::{SourceMap, Span};
 pub use value::{EnvRef, NativeFn, RangeVal, SeqKind, Value};

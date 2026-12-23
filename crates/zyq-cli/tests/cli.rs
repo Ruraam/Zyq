@@ -426,3 +426,572 @@ fn bug04_negative_exponent_parity() {
         0,
     );
 }
+
+// ---------------------------------------------------------------------------
+// Lot 2: streams, files, capabilities, JSON diagnostics
+// ---------------------------------------------------------------------------
+
+fn run_with_stdin(args: &[&str], input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zyq");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("wait zyq")
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("zyq-lot2-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn lot2_matrix_v14_and_v15() {
+    let output = run_with_stdin(
+        &["-e", r#">count(stdin|?contains(_,"ERROR"))"#],
+        "ERROR a\nok\nERROR b\n",
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", r#"port=num(env("PORT")) ?? 8080; >port"#])
+        .env_remove("PORT")
+        .output()
+        .expect("run zyq");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "8080\n");
+}
+
+#[test]
+fn stdin_stream_semantics() {
+    let output = run_with_stdin(&["-e", ">first(stdin), first(stdin)"], "a\nb\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "a b\n");
+
+    let output = run_with_stdin(&["-e", ">count(take(0,stdin)), first(stdin)"], "a\nb\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0 a\n");
+
+    let output = run_with_stdin(&["-e", "s=stdin; >list(s), list(s)"], "a\nb\n");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[\"a\", \"b\"] []\n"
+    );
+
+    let output = run_with_stdin(
+        &["-e", r#">any(stdin,(_=="b")), first(stdin)"#],
+        "a\nb\nc\n",
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true c\n");
+}
+
+#[test]
+fn infinite_stream_with_early_exit_terminates() {
+    let output = Command::new("sh")
+        .args([
+            "-c",
+            "yes ERROR | timeout 10 \"$1\" -e '>count(take(100,stdin))'",
+            "sh",
+            env!("CARGO_BIN_EXE_zyq"),
+        ])
+        .output()
+        .expect("run pipeline");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "100\n");
+}
+
+#[test]
+fn stdin_program_makes_the_stream_unavailable() {
+    let output = run_with_stdin(&["-"], ">stdin\n");
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("E_CAPABILITY"), "{err}");
+    assert!(err.contains("read from stdin"), "{err}");
+}
+
+#[test]
+fn executable_shebang_script() {
+    let dir = TempDir::new("shebang");
+    let script = dir.join("hello.zyq");
+    std::fs::write(&script, format!("#!{}\n>1+2\n", env!("CARGO_BIN_EXE_zyq"))).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = Command::new(&script).output().expect("run script");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n");
+}
+
+#[test]
+fn line_stream_edge_cases() {
+    let dir = TempDir::new("lines");
+    let path = dir.join("crlf.txt");
+    std::fs::write(&path, "a\r\n\r\nb").unwrap();
+    let program = format!(r#">list(lines("{}"))"#, path.display());
+    let output = zyq(&["-e", &program]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[\"a\", \"\", \"b\"]\n"
+    );
+
+    let invalid = dir.join("invalid.bin");
+    std::fs::write(&invalid, [0xffu8, b'\n']).unwrap();
+    let program = format!(r#">first(lines("{}"))"#, invalid.display());
+    let output = zyq(&["-e", &program]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("E_IO"), "{err}");
+    assert!(err.contains("invalid UTF-8"), "{err}");
+
+    let long = dir.join("long.txt");
+    std::fs::write(&long, format!("{}\n", "x".repeat(1_000_000))).unwrap();
+    let program = format!(r#">len(first(lines("{}")))"#, long.display());
+    let output = zyq(&["-e", &program]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1000000\n");
+}
+
+#[test]
+fn partial_stdin_reads_are_joined_into_one_line() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", ">first(stdin)"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"a").unwrap();
+    stdin.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    stdin.write_all(b"b\n").unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ab\n");
+}
+
+#[test]
+fn file_descriptors_do_not_leak_across_streams() {
+    let dir = TempDir::new("fds");
+    let path = dir.join("data.txt");
+    std::fs::write(&path, "line\n").unwrap();
+    let program = format!(
+        r#"p="{}"; i:1..2000 {{ first(lines(p)) }}; >len(list_dir("/proc/self/fd"))"#,
+        path.display()
+    );
+    let output = zyq(&["-e", &program]);
+    assert_eq!(output.status.code(), Some(0));
+    let count: i64 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .expect("fd count");
+    assert!(count < 20, "file descriptors leaked: {count}");
+}
+
+#[test]
+fn multi_million_line_stream_under_a_memory_limit() {
+    let output = Command::new("sh")
+        .args([
+            "-c",
+            r#"yes ERROR | head -n 3000000 | (ulimit -v 196608; exec "$1" -e '>count(stdin|?contains(_,"ERROR"))')"#,
+            "sh",
+            env!("CARGO_BIN_EXE_zyq"),
+        ])
+        .output()
+        .expect("run memory-limited pipeline");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3000000\n");
+}
+
+#[test]
+fn sigint_exits_130() {
+    let output = Command::new("timeout")
+        .args([
+            "--preserve-status",
+            "-s",
+            "INT",
+            "1",
+            env!("CARGO_BIN_EXE_zyq"),
+            "-e",
+            "while true {}",
+        ])
+        .output()
+        .expect("run timeout");
+    assert_eq!(output.status.code(), Some(130));
+}
+
+#[test]
+fn broken_stdout_is_a_clean_silent_exit() {
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "\"$1\" -e 'i:1..1000000 >i' | head -1 >/dev/null; echo ${PIPESTATUS[0]}",
+            "bash",
+            env!("CARGO_BIN_EXE_zyq"),
+        ])
+        .output()
+        .expect("run pipeline");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n");
+    assert!(output.stderr.is_empty(), "broken pipe must stay silent");
+}
+
+#[test]
+fn json_diagnostics_are_valid_and_do_not_pollute_stdout() {
+    let programs = [
+        ">1 2",
+        "if 1 { >\"x\" }",
+        ">inconnu",
+        "a|_*2",
+        "1e999",
+        "x=1 y=2",
+    ];
+    for program in programs {
+        let output = zyq(&["--json", "-e", program]);
+        assert!(
+            output.stdout.is_empty(),
+            "{program}: stdout must stay clean"
+        );
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(json_valid(err.trim()), "{program}: invalid JSON: {err}");
+        assert!(err.contains("\"code\""), "{program}: {err}");
+    }
+}
+
+#[test]
+fn manifest_restricts_capabilities() {
+    let dir = TempDir::new("manifest");
+    let data = dir.join("data.txt");
+    std::fs::write(&data, "content").unwrap();
+    let manifest = dir.join("caps.txt");
+    std::fs::write(&manifest, "fs.read\n").unwrap();
+
+    let program = format!(r#">read("{}")"#, data.display());
+    let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--manifest", manifest.to_str().unwrap(), "-e", &program])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "content\n");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "-e",
+            r#"env("HOME") ?? "denied""#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+}
+
+#[test]
+fn paths_symlinks_and_traversal() {
+    let dir = TempDir::new("paths");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let file = sub.join("file.txt");
+    std::fs::write(&file, "nested").unwrap();
+    std::os::unix::fs::symlink(&file, dir.join("link.txt")).unwrap();
+
+    let relative = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", r#">read("sub/file.txt"), read("link.txt")"#])
+        .current_dir(&dir.path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        relative.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&relative.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&relative.stdout), "nested nested\n");
+
+    let program = format!(
+        r#">read("{}"), list_dir("{}")"#,
+        file.display(),
+        sub.display()
+    );
+    let absolute = zyq(&["-e", &program]);
+    assert_eq!(absolute.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&absolute.stdout),
+        "nested [\"file.txt\"]\n"
+    );
+}
+
+#[test]
+fn write_errors_are_operational_and_recoverable() {
+    let output = zyq(&[
+        "-e",
+        r#">write("/no/such/directory/file.txt","x") ?? "recovered", last_error()["code"]"#,
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "recovered E_IO\n");
+}
+
+#[test]
+fn deferred_lines_errors_are_distinguishable() {
+    let first = zyq(&["-e", r#"s=lines("/absent.txt") ?? []; >type(s)"#]);
+    assert_eq!(String::from_utf8_lossy(&first.stdout), "stream\n");
+
+    let second = zyq(&["-e", r#"n=count(lines("/absent.txt")) ?? 0; >n"#]);
+    assert_eq!(String::from_utf8_lossy(&second.stdout), "0\n");
+}
+
+/// Minimal JSON syntax validator (objects, arrays, strings, numbers,
+/// literals), used to check every JSON diagnostic automatically.
+fn json_valid(text: &str) -> bool {
+    let mut parser = JsonParser {
+        bytes: text.as_bytes(),
+        pos: 0,
+    };
+    parser.skip_ws();
+    if !parser.value() {
+        return false;
+    }
+    parser.skip_ws();
+    parser.pos == parser.bytes.len()
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl JsonParser<'_> {
+    fn skip_ws(&mut self) {
+        while matches!(self.bytes.get(self.pos), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            self.pos += 1;
+        }
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        if self.bytes.get(self.pos) == Some(&byte) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn value(&mut self) -> bool {
+        match self.bytes.get(self.pos) {
+            Some(b'{') => self.object(),
+            Some(b'[') => self.array(),
+            Some(b'"') => self.string(),
+            Some(b't') => self.literal("true"),
+            Some(b'f') => self.literal("false"),
+            Some(b'n') => self.literal("null"),
+            Some(b'-' | b'0'..=b'9') => self.number(),
+            _ => false,
+        }
+    }
+
+    fn literal(&mut self, text: &str) -> bool {
+        if self.bytes[self.pos..].starts_with(text.as_bytes()) {
+            self.pos += text.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn object(&mut self) -> bool {
+        if !self.eat(b'{') {
+            return false;
+        }
+        self.skip_ws();
+        if self.eat(b'}') {
+            return true;
+        }
+        loop {
+            self.skip_ws();
+            if !self.string() {
+                return false;
+            }
+            self.skip_ws();
+            if !self.eat(b':') {
+                return false;
+            }
+            self.skip_ws();
+            if !self.value() {
+                return false;
+            }
+            self.skip_ws();
+            if self.eat(b'}') {
+                return true;
+            }
+            if !self.eat(b',') {
+                return false;
+            }
+        }
+    }
+
+    fn array(&mut self) -> bool {
+        if !self.eat(b'[') {
+            return false;
+        }
+        self.skip_ws();
+        if self.eat(b']') {
+            return true;
+        }
+        loop {
+            self.skip_ws();
+            if !self.value() {
+                return false;
+            }
+            self.skip_ws();
+            if self.eat(b']') {
+                return true;
+            }
+            if !self.eat(b',') {
+                return false;
+            }
+        }
+    }
+
+    fn string(&mut self) -> bool {
+        if !self.eat(b'"') {
+            return false;
+        }
+        while let Some(&byte) = self.bytes.get(self.pos) {
+            match byte {
+                b'"' => {
+                    self.pos += 1;
+                    return true;
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    match self.bytes.get(self.pos) {
+                        Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {
+                            self.pos += 1
+                        }
+                        Some(b'u') => {
+                            self.pos += 1;
+                            for _ in 0..4 {
+                                if !matches!(
+                                    self.bytes.get(self.pos),
+                                    Some(b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')
+                                ) {
+                                    return false;
+                                }
+                                self.pos += 1;
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+                0x00..=0x1f => return false,
+                _ => self.pos += 1,
+            }
+        }
+        false
+    }
+
+    fn number(&mut self) -> bool {
+        self.eat(b'-');
+        if self.eat(b'0') {
+            // no leading digits after zero
+        } else if matches!(self.bytes.get(self.pos), Some(b'1'..=b'9')) {
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        } else {
+            return false;
+        }
+        if self.eat(b'.') {
+            if !matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                return false;
+            }
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                return false;
+            }
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        true
+    }
+}
+
+#[test]
+fn script_manifest_is_discovered_automatically() {
+    let dir = TempDir::new("automanifest");
+    let data = dir.join("data.txt");
+    std::fs::write(&data, "x").unwrap();
+    let script = dir.join("script.zyq");
+    std::fs::write(
+        &script,
+        format!(r#">read("{}"); >env("HOME")"#, data.display()),
+    )
+    .unwrap();
+    std::fs::write(format!("{}.manifest", script.display()), "fs.read\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "x\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+}
+
+#[test]
+fn json_diagnostic_columns_count_unicode_code_points() {
+    let output = zyq(&["--json", "-e", "x=\"é\"; >y"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("\"column\":9"), "{err}");
+}

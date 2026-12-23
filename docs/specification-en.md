@@ -243,6 +243,20 @@ non-negative bounds in v1 (`E_RANGE` otherwise); out-of-range positive
 bounds are clamped to the valid index interval. Further slice semantics
 are specified before being extended.
 
+Line streams: `stdin` and `lines(path)` yield lines without their `\n` or
+`\r\n` terminator; empty lines are yielded and a final line without a
+terminator is still yielded. Invalid UTF-8 is an operational `E_IO`.
+`lines` opens lazily on the first pull, so `s=lines("absent") ?? []` keeps a
+stream whose later consumption fails, while
+`n=count(lines("absent")) ?? 0` recovers the `E_IO` at pull time. A stream
+is a one-shot shared handle: `take(0,s)` pulls nothing and `first(s)` twice
+returns two successive elements. Resources close on exhaustion, on error
+(`E_STREAM_CLOSED` afterwards), or when the last reference is dropped.
+`zyq -` reads the program from stdin, so the `stdin` stream is then
+unavailable (`E_CAPABILITY`). The host decides the path policy: the v1 CLI
+implements no path sandbox and OS permissions apply; a capability manifest
+restricts capability classes only.
+
 ## 9. Errors and `??`
 
 Categories: syntax and programming (type, arity, undefined, overflow,
@@ -299,6 +313,12 @@ the host.
 | `args` | engine-state | →list[str] | [] | — | eager | O(n) |
 | `exit` | engine-state | int→never | — | — | — | ExitSignal embedded |
 
+Host functions: `read(path)` returns the whole file as a string;
+`write(path,text)` creates or truncates then writes, and is **not atomic**;
+`list_dir(path)` returns the sorted entry names; `env(name)` returns the
+variable or an operational `E_ENV`. Capability names are `fs.read`,
+`fs.write`, `env`, `args` and `stdin`.
+
 Function classes are normative metadata for future optimization and
 pipeline fusion: pure, mutating, engine-state, capability, and
 effect-dependent (effects inherited from function/stream arguments).
@@ -317,6 +337,15 @@ required ∩ granted; a script never grants itself anything. No manifest:
 CLI grants all, embedded grants pure computation only. Native host functions
 are trusted, outside confinement; deadlines are cooperative. Instances are
 strictly separated.
+
+`--json` renders diagnostics as JSON on stderr: `code`, `message`,
+`phase`, `span` (UTF-8 offsets plus 1-based line and code-point columns)
+and `suggestion`. `--manifest <file>` restricts granted capabilities to
+those listed in the manifest (whitespace or comma separated, `#`
+comments); for script runs `<script>.manifest` is discovered
+automatically. Without a manifest the CLI grants everything and the script
+runs as the user. A manifest only restricts: a script never grants itself
+anything. Required, granted and used capabilities are distinct.
 
 ## 12. Future extensions
 

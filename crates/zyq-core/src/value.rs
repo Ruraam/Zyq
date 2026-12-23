@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::arena::Clearable;
 use crate::ast::{BinOp, FuncBody, UnaryOp};
+use crate::host::LineSource;
 use crate::interp::Engine;
 use crate::span::Span;
 
@@ -184,6 +185,55 @@ pub struct SeqVal {
     pub span: Span,
 }
 
+/// One-shot shared stream handle. Every alias advances the same source.
+pub struct StreamCore {
+    pub kind: RefCell<StreamKind>,
+    pub pulling: Cell<bool>,
+    pub failed: Cell<bool>,
+    pub span: Span,
+}
+
+pub enum StreamKind {
+    Host(Box<dyn LineSource>),
+    Map {
+        source: Value,
+        func: Value,
+    },
+    Filter {
+        source: Value,
+        func: Value,
+    },
+    Take {
+        source: Value,
+        remaining: i64,
+    },
+    Drop {
+        source: Value,
+        remaining: i64,
+        dropped: bool,
+    },
+    Closed,
+}
+
+impl StreamCore {
+    pub fn new(kind: StreamKind, span: Span) -> Rc<Self> {
+        Rc::new(Self {
+            kind: RefCell::new(kind),
+            pulling: Cell::new(false),
+            failed: Cell::new(false),
+            span,
+        })
+    }
+}
+
+impl std::fmt::Debug for StreamCore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamCore")
+            .field("span", &self.span)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 pub struct Closure {
     pub params: Vec<String>,
@@ -228,6 +278,7 @@ pub enum Value {
     Dict(Rc<DictObj>),
     Range(RangeVal),
     Seq(Rc<SeqVal>),
+    Stream(Rc<StreamCore>),
     Func(Rc<Closure>),
     Native(Rc<NativeDef>),
 }
@@ -248,6 +299,7 @@ impl Value {
             Value::Dict(_) => "dict",
             Value::Range(_) => "range",
             Value::Seq(_) => "seq",
+            Value::Stream(_) => "stream",
             Value::Func(_) | Value::Native(_) => "func",
         }
     }
@@ -278,7 +330,12 @@ impl Value {
     pub fn is_iterable(&self) -> bool {
         matches!(
             self,
-            Value::List(_) | Value::Dict(_) | Value::Range(_) | Value::Seq(_) | Value::Str(_)
+            Value::List(_)
+                | Value::Dict(_)
+                | Value::Range(_)
+                | Value::Seq(_)
+                | Value::Stream(_)
+                | Value::Str(_)
         )
     }
 
@@ -287,6 +344,7 @@ impl Value {
             Value::List(rc) => Rc::as_ptr(rc) as usize,
             Value::Dict(rc) => Rc::as_ptr(rc) as usize,
             Value::Seq(rc) => Rc::as_ptr(rc) as usize,
+            Value::Stream(rc) => Rc::as_ptr(rc) as usize,
             Value::Func(rc) => Rc::as_ptr(rc) as usize,
             Value::Native(rc) => Rc::as_ptr(rc) as usize,
             Value::Str(rc) => Rc::as_ptr(rc) as usize,
@@ -323,6 +381,14 @@ impl Clearable for Closure {
     fn clear_contents(&self) {
         if let Ok(mut env) = self.env.try_borrow_mut() {
             env.take();
+        }
+    }
+}
+
+impl Clearable for StreamCore {
+    fn clear_contents(&self) {
+        if let Ok(mut kind) = self.kind.try_borrow_mut() {
+            *kind = StreamKind::Closed;
         }
     }
 }

@@ -39,3 +39,10 @@ sans panic à travers l'API, capacités refusées par défaut, `exit()` en
 `ExitSignal`. Tests longue durée d'allocations temporaires dans
 l'acceptation, indépendants des benchmarks. Aucun critère de performance
 en phase 1 : correction d'abord.
+
+Capacités : `zyq-core` définit l'interface d'hôte (`Host`, `LineSource`,
+capacités nommées) sans aucune E/S implicite ; `zyq-std` l'expose au
+langage ; la CLI fournit l'hôte natif. Un manifeste ne peut que restreindre
+les capacités accordées, jamais les élargir. Les flux sont des handles
+partagés à consommation unique, fermés à épuisement, erreur ou abandon de
+la dernière référence.
