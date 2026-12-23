@@ -119,3 +119,78 @@ ARMv7 explicitement non qualifié.
 - Bionic natif et ARMv7 non qualifiés ; B5 non engagé.
 - Audits indépendants Muse et ChatGPT requis sur ce commit ; porte
   Go/No-Go de Rom avant B5 et fusion.
+
+## B4-bis — réserves d'audit
+
+Corrections strictement correctives du 2026-12-23.
+
+- Base vérifiée : head `07bf264c48bcf6330ba3a7cecd621872a44b169f`.
+- SHA du commit de correction : `f9435a23512cf4ddfecba8e65cca4ec0a5a58e44`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### B4-R01 — typage de join_path
+
+`join_path` exige désormais exactement une liste de chaînes : le type du
+conteneur est vérifié avant tout parcours, puis chaque élément. Aucun flux
+ni autre itérable n'est consommé implicitement. Test : `join_path(stdin)`
+→ `E_TYPE`, puis `first(stdin)` rend bien la première ligne.
+
+### B4-R02 — ressources
+
+- `basename`/`dirname` réutilisent la copie bornée de B2 (`copy_result`),
+  avec checkpoints et comptabilisation mémoire ; les parcours facturent
+  chaque octet examiné.
+- `join_path` copie la liste via `snapshot_budgeted`, valide les éléments,
+  puis construit la sortie par blocs de 256 octets (composants vides
+  inclus) ; allocations vérifiées avant.
+- Tests sur valeurs préconstruites : fuel → `E_FUEL`, échéance pendant le
+  traitement → `E_DEADLINE`, limite mémoire → `E_MEMORY`, jamais récupérés
+  par `??`.
+
+### B4-R03 — documentation
+
+- Distinction documentée : indices et longueurs en caractères Unicode,
+  travail budgété en octets parcourus/copiés.
+- Complexités exprimées en nombre de composants et longueur totale
+  (`expand` : `O(components + total length)` pour `join_path`,
+  `O(length)` pour `basename`/`dirname`).
+- Règles lexicales Unix synchronisées dans les specs EN/FR et le corpus
+  (`.`, `..` non résolus, séparateurs non normalisés, composants absolus et
+  vides, racine, chemins relatifs).
+- Interface Rust `Host` documentée pour les utilisateurs embarqués
+  (`docs/architecture.md`).
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 276/276
+cargo test --workspace --release → 276/276
+cargo build --release            → OK
+```
+
+Détail ARM64 : 77 CLI, 89 core, 24 capacités, 13 collections, 16 JSON,
+46 sémantique, 11 chaînes. Les 273 tests précédents sont conservés ;
+3 nouveaux, aucun supprimé, ignoré ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 89 core, 24 capacités, 13 collections, 16 JSON,
+46 sémantique, 11 chaînes, soit **199 tests x86-64** sans échec. ARMv7
+explicitement non qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 468 584` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `c120b748f148e3920c7397abb528c962106884af4f0ac08260932e46290c94ca`.
+
+### Limites restantes
+
+Inchangées : opérations de fichiers de l'hôte non préemptées, pas de
+sandbox de chemins, liens cassés traités comme absents, `join_path` lexical
+Unix sans résolution physique, Bionic natif et ARMv7 non qualifiés,
+B5 non engagé. Audits indépendants Muse et ChatGPT requis sur ce commit ;
+fusion et B5 après validation de Rom.
