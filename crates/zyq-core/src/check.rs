@@ -21,6 +21,8 @@ pub struct CheckOptions<'a> {
     pub capabilities: Option<&'a HashSet<Capability>>,
     /// Maps a global name to the capability it needs.
     pub capability_of: fn(&str) -> Option<Capability>,
+    /// Declared arities of known native globals (empty disables the check).
+    pub arities: &'a HashMap<String, (usize, Option<usize>)>,
 }
 
 struct BindingKind {
@@ -37,6 +39,7 @@ struct Checker<'a> {
     globals: &'a HashSet<String>,
     capabilities: Option<&'a HashSet<Capability>>,
     capability_of: fn(&str) -> Option<Capability>,
+    arities: &'a HashMap<String, (usize, Option<usize>)>,
 }
 
 /// Returns every static diagnostic, in source order.
@@ -51,6 +54,7 @@ pub fn check_program(program: &Program, options: &CheckOptions<'_>) -> Vec<Diagn
         globals: options.globals,
         capabilities: options.capabilities,
         capability_of: options.capability_of,
+        arities: options.arities,
     };
     checker.hoist(&program.stmts);
     for stmt in &program.stmts {
@@ -311,6 +315,30 @@ impl Checker<'_> {
                 self.check_expr(stage);
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Ident(name) = &callee.kind {
+                    // A local binding, parameter or user function shadows
+                    // the native primitive: never report a false E_ARITY.
+                    let native_arity = if self.lookup(name).is_none() {
+                        self.arities.get(name).copied()
+                    } else {
+                        None
+                    };
+                    if let Some((min, max)) = native_arity {
+                        let count = args.len();
+                        if count < min || max.map(|max| count > max).unwrap_or(false) {
+                            let expected = match max {
+                                Some(max) if max == min => format!("{min}"),
+                                Some(max) => format!("{min}..={max}"),
+                                None => format!("at least {min}"),
+                            };
+                            self.diagnostics.push(Diagnostic::runtime(
+                                codes::ARITY,
+                                format!("`{name}` expects {expected} argument(s), got {count}"),
+                                expr.span,
+                            ));
+                        }
+                    }
+                }
                 self.check_expr(callee);
                 for arg in args {
                     self.check_expr(arg);
@@ -348,10 +376,12 @@ mod tests {
     fn diagnostics(source: &str) -> Vec<Diagnostic> {
         let program = Parser::parse_program(source).unwrap();
         let globals = HashSet::new();
+        let arities = HashMap::new();
         let options = CheckOptions {
             globals: &globals,
             capabilities: None,
             capability_of: no_capability,
+            arities: &arities,
         };
         check_program(&program, &options)
     }
@@ -366,6 +396,36 @@ mod tests {
         let found = diagnostics("f()=x");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].code, codes::UNDEFINED);
+    }
+
+    #[test]
+    fn native_arity_respects_shadowing() {
+        let globals: HashSet<String> = ["from_json".to_string()].into_iter().collect();
+        let arities = HashMap::from([("from_json".to_string(), (1usize, Some(1usize)))]);
+        let options = CheckOptions {
+            globals: &globals,
+            capabilities: None,
+            capability_of: no_capability,
+            arities: &arities,
+        };
+
+        let program = Parser::parse_program("from_json(a,b)=a+b\n>from_json(1,2)").unwrap();
+        assert!(check_program(&program, &options).is_empty());
+
+        let program = Parser::parse_program("f(from_json)=from_json(1,2)\n>f(1)").unwrap();
+        assert!(check_program(&program, &options).is_empty());
+
+        let program =
+            Parser::parse_program("f()={ local from_json=1; from_json(1,2) }\n>f()").unwrap();
+        assert!(check_program(&program, &options).is_empty());
+
+        let program = Parser::parse_program("from_json=1\nfrom_json(1,2)").unwrap();
+        assert!(check_program(&program, &options).is_empty());
+
+        let program = Parser::parse_program("from_json()").unwrap();
+        let found = check_program(&program, &options);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, codes::ARITY);
     }
 
     #[test]

@@ -31,6 +31,7 @@ pub mod codes {
     pub const FUEL: &str = "E_FUEL";
     pub const DEADLINE: &str = "E_DEADLINE";
     pub const MEMORY: &str = "E_MEMORY";
+    pub const JSON: &str = "E_JSON";
     pub const REENTRANT: &str = "E_REENTRANT";
     pub const DEPTH: &str = "E_DEPTH";
     pub const RETURN: &str = "E_RETURN";

@@ -338,6 +338,7 @@ fn shape(expr: &Expr, declared: &HashSet<String>) -> Shape {
         ExprKind::Call { callee, .. } => match &callee.kind {
             ExprKind::Ident(name) if !declared.contains(name) => match name.as_str() {
                 "lines" => Shape::Stream,
+                "to_json" | "to_json_pretty" => Shape::Str,
                 "list" | "sort" | "unique" | "keys" | "values" | "items" | "split" => Shape::List,
                 _ => Shape::Unknown,
             },
@@ -641,6 +642,10 @@ fn call_fact(name: &str, declared: &HashSet<String>) -> Option<Fact> {
         "run" => "call run: spawns a process, captures bounded output",
         "exit" => "call exit: terminates the CLI process",
         "type" | "str" | "int" | "float" | "num" => "call conversion: eager, O(len) for strings",
+        "from_json" => {
+            "call from_json: eager, O(n) average with a temporary duplicate-key index, O(n) memory"
+        }
+        "to_json" | "to_json_pretty" => "call to_json: eager, O(n) output, depth-bounded",
         _ => return None,
     };
     Some(static_fact(text))

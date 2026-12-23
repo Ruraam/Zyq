@@ -411,6 +411,15 @@ impl Engine {
         names
     }
 
+    /// Declared arity of a native global, for static checking.
+    pub fn native_arity(&self, name: &str) -> Option<(usize, Option<usize>)> {
+        let globals = self.globals.borrow();
+        match globals.vars.get(name).map(|binding| &binding.value) {
+            Some(Value::Native(def)) => Some((def.min_arity, def.max_arity)),
+            _ => None,
+        }
+    }
+
     fn host_mut(&mut self, span: Span) -> Result<&mut Box<dyn Host>, Diagnostic> {
         self.host.as_mut().ok_or_else(|| {
             runtime_error(
@@ -1944,6 +1953,16 @@ impl Engine {
             }
         }
         Ok(Value::Dict(obj))
+    }
+
+    /// Registers a dictionary whose keys the caller already guaranteed to
+    /// be distinct and valid (used by JSON parsing after its temporary
+    /// duplicate-key index, so parsing stays O(n) average).
+    pub fn make_dict_distinct(&mut self, entries: Vec<(Value, Value)>) -> Value {
+        let obj = Rc::new(DictObj::default());
+        self.arena.register(&obj);
+        *obj.entries.borrow_mut() = entries;
+        Value::Dict(obj)
     }
 
     pub fn alloc_seq(&mut self, kind: SeqKind, span: Span) -> Value {

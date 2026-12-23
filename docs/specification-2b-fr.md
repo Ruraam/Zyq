@@ -64,6 +64,12 @@ Rust stable, sans dépendance externe. Conformité RFC 8259.
   textuelles) sont des erreurs de programmation `E_JSON`, non
   récupérables. Les limites de ressources gardent leurs codes
   (`E_DEPTH`, `E_MEMORY`, `E_FUEL`, `E_DEADLINE`), jamais récupérables.
+  Convention d'implémentation : un diagnostic `from_json` pointe son span
+  sur l'appel `from_json(...)` et le message porte le décalage d'octet
+  exact dans le JSON fautif. Les clés dupliquées sont détectées par un
+  index temporaire pendant l'analyse (O(n) en moyenne) ; les
+  dictionnaires eux-mêmes sont inchangés. Les valeurs sans forme JSON
+  (range, seq, flux, fonction) sont refusées par `E_JSON`.
 
 ## B2 — Chaînes
 

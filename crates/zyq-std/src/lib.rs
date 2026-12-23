@@ -1,5 +1,7 @@
 //! ZYQ standard library, implemented as native functions over `zyq-core`.
 
+mod json;
+
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
@@ -83,6 +85,7 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("env", 1, Some(1), env);
     engine.register_native("run", 1, Some(1), run);
     engine.register_native("exit", 1, Some(1), exit);
+    json::install(engine);
 }
 
 fn err(code: &'static str, message: impl Into<String>, span: Span) -> Diagnostic {

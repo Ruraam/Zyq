@@ -59,6 +59,12 @@ Rust stable, no external dependency. RFC 8259 conformance.
   NaN, infinities, non-string keys) are `E_JSON` programming errors,
   not recoverable. Resource limits keep their own codes (`E_DEPTH`,
   `E_MEMORY`, `E_FUEL`, `E_DEADLINE`), never recoverable.
+  Implementation convention: a `from_json` diagnostic points its span at
+  the `from_json(...)` call while the message carries the exact offending
+  JSON byte offset. Duplicate keys are detected with a temporary index
+  during parsing (O(n) average); dictionaries themselves are unchanged.
+  Values with no JSON form (range, seq, stream, function) are refused with
+  `E_JSON`.
 
 ## B2 — Strings
 

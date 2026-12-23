@@ -291,6 +291,12 @@ fn run_tool(cli: &Cli, capabilities: HashSet<Capability>, manifest_declared: boo
             install(&mut probe);
             let mut globals: HashSet<String> = probe.global_names().into_iter().collect();
             globals.insert("stdin".to_string());
+            let mut arities = std::collections::HashMap::new();
+            for name in probe.global_names() {
+                if let Some(arity) = probe.native_arity(&name) {
+                    arities.insert(name, arity);
+                }
+            }
             let declared = if manifest_declared {
                 Some(capabilities)
             } else {
@@ -300,6 +306,7 @@ fn run_tool(cli: &Cli, capabilities: HashSet<Capability>, manifest_declared: boo
                 globals: &globals,
                 capabilities: declared.as_ref(),
                 capability_of: zyq_std::capability_for,
+                arities: &arities,
             };
             let diagnostics = zyq_core::check_program(&program, &options);
             for diagnostic in &diagnostics {

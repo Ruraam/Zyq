@@ -1535,3 +1535,91 @@ fn bug16_deferred_exit_sets_the_cli_code() {
     let output = run_with_stdin(&["--repl"], "1..3|(_+exit(7))\n");
     assert_eq!(output.status.code(), Some(7));
 }
+
+// ---------------------------------------------------------------------------
+// Phase 2B, sub-lot B1: native JSON
+// ---------------------------------------------------------------------------
+
+#[test]
+fn b1_json_cli_matrix() {
+    assert_case(
+        "J01",
+        r#">from_json("\{\"a\":1}")"#,
+        Some(r#"{"a": 1}"#),
+        None,
+        0,
+    );
+    assert_case(
+        "J02",
+        r#">from_json("9007199254740993")"#,
+        Some("9007199254740993"),
+        None,
+        0,
+    );
+    assert_case(
+        "J03",
+        r#"from_json("\{\"a\":1,\"a\":2}")"#,
+        None,
+        Some("E_JSON"),
+        1,
+    );
+    assert_case("J04", r#">from_json("bad") ?? "fb""#, Some("fb"), None, 0);
+    assert_case(
+        "J05",
+        "x=1e308*10.0; n=x-x; to_json(n)",
+        None,
+        Some("E_JSON"),
+        1,
+    );
+    assert_case("J07", r#"to_json({1:"x"})"#, None, Some("E_JSON"), 1);
+    assert_case(
+        "J09",
+        r#">to_json_pretty({"a":[1,true]})"#,
+        Some("{\n  \"a\": [\n    1,\n    true\n  ]\n}"),
+        None,
+        0,
+    );
+}
+
+#[test]
+fn b1_json_diagnostics_text_and_json_agree() {
+    let program = r#"from_json("\{\"a\":1,\"a\":2}")"#;
+    let text = zyq(&["-e", program]);
+    let json = zyq(&["--json", "-e", program]);
+    let text_err = String::from_utf8_lossy(&text.stderr);
+    let json_err = String::from_utf8_lossy(&json.stderr);
+    assert!(text_err.contains("E_JSON"), "{text_err}");
+    assert!(text_err.contains("byte 7"), "{text_err}");
+    assert!(json_valid(json_err.trim()), "{json_err}");
+    assert!(json_err.contains("\"code\":\"E_JSON\""), "{json_err}");
+    assert!(json_err.contains("byte 7"), "{json_err}");
+    assert!(json.stdout.is_empty());
+}
+
+#[test]
+fn b1_expand_and_check() {
+    let output = zyq(&["expand", "-e", r#"from_json("1")"#]);
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(out.contains("temporary duplicate-key index"), "{out}");
+
+    let output = zyq(&["expand", "-e", "to_json([1])"]);
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(out.contains("O(n) output"), "{out}");
+
+    assert_eq!(
+        zyq(&["check", "-e", r#"from_json("1")"#]).status.code(),
+        Some(0)
+    );
+    for program in ["from_json()", "to_json(1,2)"] {
+        let output = zyq(&["check", "-e", program]);
+        assert_eq!(output.status.code(), Some(2), "{program}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("E_ARITY"),
+            "{program}"
+        );
+    }
+    let output = zyq(&["--json", "check", "-e", "from_json()"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("E_ARITY"), "{err}");
+}
