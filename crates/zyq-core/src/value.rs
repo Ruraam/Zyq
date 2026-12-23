@@ -77,16 +77,20 @@ impl RangeVal {
         if index < 0 {
             return None;
         }
-        let len = self.len_u128();
-        if index as u128 >= len {
+        self.get_offset(index as u128)
+    }
+
+    /// Element at an unsigned offset, O(1).
+    pub fn get_offset(&self, offset: u128) -> Option<i64> {
+        if offset >= self.len_u128() {
             return None;
         }
-        let offset = index as i128 * self.step as i128;
+        let delta = offset as i128 * self.step as i128;
         let base = self.start as i128;
         let value = if self.ascending {
-            base + offset
+            base + delta
         } else {
-            base - offset
+            base - delta
         };
         i64::try_from(value).ok()
     }

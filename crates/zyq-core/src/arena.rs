@@ -5,6 +5,20 @@
 //! slots and reuses them. At teardown, every object still alive (cycles, host
 //! handles) has its contents cleared deterministically, which breaks cycles
 //! without a garbage collector.
+//!
+//! ## ARCH-01: known complexity
+//!
+//! `register` scans the whole slot table to find dead weak references, so a
+//! registration is O(slots) and a workload that keeps N objects alive can
+//! pay O(N²) over N allocations. This is documented rather than hidden; no
+//! premature optimization is applied in lot 1-bis. The planned direction is
+//! a free list of slots fed by a registration token whose `Drop` returns its
+//! slot index (generational slots), making allocation O(1); the weak registry
+//! and teardown guarantees stay unchanged.
+//!
+//! Verified guarantees (see tests): the allocation counter is monotonic,
+//! temporaries are reclaimed by `Rc`, dead slots are reused, and teardown
+//! breaks cycles.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};

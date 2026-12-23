@@ -1,5 +1,8 @@
 # ZYQ phase 1, lot 1 — rapport d'implémentation
 
+Mise à jour lot 1-bis (corrections et qualification) :
+voir `phase1-lot1-bis-report.md`.
+
 Statut : lot 1 terminé sur la branche locale `feat/phase1-lot1-interpreter`,
 sans push, fusion, tag ni release (validation de Rom requise).
 

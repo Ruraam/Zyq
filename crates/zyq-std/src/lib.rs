@@ -98,6 +98,12 @@ fn collect(engine: &mut Engine, value: &Value) -> Result<Vec<Value>, Diagnostic>
     Ok(items)
 }
 
+/// Converts a non-negative count to `usize` without silent truncation on
+/// 32-bit targets: an out-of-range count simply means "all/never".
+fn count_to_usize(n: i64) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
 fn empty_error(span: Span) -> Diagnostic {
     err(codes::EMPTY, "operation on an empty collection", span)
 }
@@ -207,11 +213,14 @@ fn take(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     match &args[1] {
         Value::List(obj) => {
             let mut items = obj.items.borrow().clone();
-            items.truncate(n as usize);
+            items.truncate(count_to_usize(n));
             Ok(engine.make_list(items))
         }
         Value::Str(text) => Ok(Value::str(
-            text.text.chars().take(n as usize).collect::<String>(),
+            text.text
+                .chars()
+                .take(count_to_usize(n))
+                .collect::<String>(),
         )),
         source @ (Value::Range(_) | Value::Seq(_)) => Ok(engine.make_seq(
             SeqKind::Take {
@@ -232,11 +241,14 @@ fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     match &args[1] {
         Value::List(obj) => {
             let items = obj.items.borrow().clone();
-            let skip = (n as usize).min(items.len());
+            let skip = count_to_usize(n).min(items.len());
             Ok(engine.make_list(items[skip..].to_vec()))
         }
         Value::Str(text) => Ok(Value::str(
-            text.text.chars().skip(n as usize).collect::<String>(),
+            text.text
+                .chars()
+                .skip(count_to_usize(n))
+                .collect::<String>(),
         )),
         source @ (Value::Range(_) | Value::Seq(_)) => Ok(engine.make_seq(
             SeqKind::Drop {
@@ -662,18 +674,23 @@ fn float_of(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, D
     match &args[0] {
         Value::Int(i) => Ok(Value::Float(*i as f64)),
         Value::Float(f) => Ok(Value::Float(*f)),
-        Value::Str(text) => text
-            .text
-            .trim()
-            .parse::<f64>()
-            .map(Value::Float)
-            .map_err(|_| {
+        Value::Str(text) => {
+            let parsed = text.text.trim().parse::<f64>().map_err(|_| {
                 err(
                     codes::CONVERT,
                     format!("cannot convert `{}` to float", text.text),
                     span,
                 )
-            }),
+            })?;
+            if !parsed.is_finite() {
+                return Err(err(
+                    codes::CONVERT,
+                    format!("`{}` is not a finite float", text.text),
+                    span,
+                ));
+            }
+            Ok(Value::Float(parsed))
+        }
         other => Err(type_error(
             span,
             "an int, float or string",
@@ -690,6 +707,13 @@ fn num_of(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
             if let Ok(i) = trimmed.parse::<i64>() {
                 Ok(Value::Int(i))
             } else if let Ok(f) = trimmed.parse::<f64>() {
+                if !f.is_finite() {
+                    return Err(err(
+                        codes::CONVERT,
+                        format!("`{}` is not a finite number", text.text),
+                        span,
+                    ));
+                }
                 Ok(Value::Float(f))
             } else {
                 Err(err(

@@ -82,43 +82,76 @@ fn run() -> i32 {
         }
     };
 
+    // The interpreter runs on a thread with a known, generous stack so the
+    // depth guard is reliable regardless of the process stack limit.
+    const INTERPRETER_STACK: usize = 32 * 1024 * 1024;
+    const INTERPRETER_DEPTH: usize = 256;
+
+    let thread_source = source.clone();
+    let thread_args = program_args.clone();
+    let spawned = std::thread::Builder::new()
+        .name("zyq-interpreter".to_string())
+        .stack_size(INTERPRETER_STACK)
+        .spawn(move || {
+            run_program(
+                &thread_source,
+                thread_args,
+                implicit_print,
+                INTERPRETER_DEPTH,
+            )
+        });
+    match spawned {
+        Ok(handle) => match handle.join() {
+            Ok(result) => finish(result, &source),
+            Err(_) => {
+                eprintln!("E_INTERNAL: interpreter thread panicked");
+                1
+            }
+        },
+        Err(_) => finish(
+            run_program(&source, program_args, implicit_print, 64),
+            &source,
+        ),
+    }
+}
+
+fn run_program(
+    source: &str,
+    args: Vec<String>,
+    implicit_print: bool,
+    max_depth: usize,
+) -> Result<Option<String>, Diagnostic> {
     let mut engine = Engine::new();
     install(&mut engine);
     engine.set_output(Box::new(StdoutOutput));
-    engine.set_args(program_args);
-
-    let result = engine.run(&source);
-    match result {
-        Ok(outcome) => {
-            if implicit_print {
-                if let Some(value) = outcome.last_value {
-                    if !matches!(value, Value::None) {
-                        match engine.format_value(&value) {
-                            Ok(rendered) => {
-                                if let Err(diagnostic) = write_stdout(&format!("{rendered}\n")) {
-                                    if diagnostic.code == "E_BROKEN_PIPE" {
-                                        return 0;
-                                    }
-                                    eprintln!("{}", diagnostic.render(&source));
-                                    return diagnostic.exit_code();
-                                }
-                            }
-                            Err(diagnostic) => {
-                                eprintln!("{}", diagnostic.render(&source));
-                                return diagnostic.exit_code();
-                            }
-                        }
-                    }
-                }
+    engine.set_args(args);
+    engine.set_max_call_depth(max_depth);
+    let outcome = engine.run(source)?;
+    if implicit_print {
+        if let Some(value) = outcome.last_value {
+            if !matches!(value, Value::None) {
+                return engine.format_value(&value).map(Some);
             }
-            0
-        }
-        Err(diagnostic) => {
-            if diagnostic.code == "E_BROKEN_PIPE" {
-                return 0;
-            }
-            eprintln!("{}", diagnostic.render(&source));
-            diagnostic.exit_code()
         }
     }
+    Ok(None)
+}
+
+fn finish(result: Result<Option<String>, Diagnostic>, source: &str) -> i32 {
+    match result {
+        Ok(None) => 0,
+        Ok(Some(line)) => match write_stdout(&format!("{line}\n")) {
+            Ok(()) => 0,
+            Err(diagnostic) => diagnose(diagnostic, source),
+        },
+        Err(diagnostic) => diagnose(diagnostic, source),
+    }
+}
+
+fn diagnose(diagnostic: Diagnostic, source: &str) -> i32 {
+    if diagnostic.code == "E_BROKEN_PIPE" {
+        return 0;
+    }
+    eprintln!("{}", diagnostic.render(source));
+    diagnostic.exit_code()
 }

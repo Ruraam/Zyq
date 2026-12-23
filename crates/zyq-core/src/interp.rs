@@ -18,7 +18,9 @@ use crate::value::{
     SeqVal, StrVal, Value,
 };
 
-const MAX_CALL_DEPTH: usize = 64;
+/// Conservative default for callers with an ordinary thread stack. Hosts
+/// with a bigger stack can raise it with [`Engine::set_max_call_depth`].
+pub const DEFAULT_MAX_CALL_DEPTH: usize = 64;
 
 // ---------------------------------------------------------------------------
 // Output
@@ -161,6 +163,7 @@ pub struct Engine {
     output: Box<dyn Output>,
     buffer: Rc<RefCell<Vec<String>>>,
     call_depth: usize,
+    max_call_depth: usize,
     last_error: Option<Value>,
     args: Vec<String>,
 }
@@ -188,6 +191,7 @@ impl Engine {
             }),
             buffer,
             call_depth: 0,
+            max_call_depth: DEFAULT_MAX_CALL_DEPTH,
             last_error: None,
             args: Vec::new(),
         }
@@ -203,6 +207,16 @@ impl Engine {
 
     pub fn clear_emitted(&self) {
         self.buffer.borrow_mut().clear();
+    }
+
+    /// Sets the recursion budget. The guard is depth-based: the safe value
+    /// depends on the thread stack size and the build profile.
+    pub fn set_max_call_depth(&mut self, depth: usize) {
+        self.max_call_depth = depth.max(1);
+    }
+
+    pub fn max_call_depth(&self) -> usize {
+        self.max_call_depth
     }
 
     pub fn set_args(&mut self, args: Vec<String>) {
@@ -663,7 +677,7 @@ impl Engine {
                         span,
                     ));
                 }
-                if self.call_depth >= MAX_CALL_DEPTH {
+                if self.call_depth >= self.max_call_depth {
                     return Err(runtime_error(
                         codes::DEPTH,
                         "maximum call depth exceeded",
@@ -1233,10 +1247,10 @@ impl Engine {
                 Value::Int(i) => {
                     let items = obj.items.borrow();
                     let len = items.len();
-                    if *i < 0 || *i as usize >= len {
-                        return Err(index_error(span, *i, len));
+                    match resolve_index(*i, len) {
+                        Some(index) => Ok(items[index].clone()),
+                        None => Err(index_error(span, *i, len as u128)),
                     }
-                    Ok(items[*i as usize].clone())
                 }
                 Value::List(mask_obj) => {
                     let mask = list_snapshot(mask_obj);
@@ -1258,7 +1272,7 @@ impl Engine {
                 }
                 Value::Range(range) => {
                     let items = list_snapshot(obj);
-                    let selected = slice_indices(range, items.len());
+                    let selected = slice_indices(range, items.len(), span)?;
                     let mut out = Vec::with_capacity(selected.len());
                     for i in selected {
                         out.push(items[i].clone());
@@ -1286,15 +1300,17 @@ impl Engine {
             Value::Str(text) => match &index {
                 Value::Int(i) => {
                     let len = text.chars;
-                    if *i < 0 || *i as usize >= len {
-                        return Err(index_error(span, *i, len));
+                    match resolve_index(*i, len) {
+                        Some(index) => {
+                            let c = text.text.chars().nth(index).unwrap_or_default();
+                            Ok(Value::str(c.to_string()))
+                        }
+                        None => Err(index_error(span, *i, len as u128)),
                     }
-                    let c = text.text.chars().nth(*i as usize).unwrap_or_default();
-                    Ok(Value::str(c.to_string()))
                 }
                 Value::Range(range) => {
                     let chars: Vec<char> = text.text.chars().collect();
-                    let selected = slice_indices(range, chars.len());
+                    let selected = slice_indices(range, chars.len(), span)?;
                     let mut out = String::new();
                     for i in selected {
                         out.push(chars[i]);
@@ -1304,16 +1320,28 @@ impl Engine {
                 other => Err(type_error(span, "an int or range", other.type_name())),
             },
             Value::Range(range) => match &index {
-                Value::Int(i) => range
-                    .get(*i)
-                    .map(Value::Int)
-                    .ok_or_else(|| index_error(span, *i, range.len_u128() as usize)),
+                Value::Int(i) => {
+                    let len = range.len_u128();
+                    match resolve_range_index(*i, len) {
+                        Some(offset) => range
+                            .get_offset(offset)
+                            .map(Value::Int)
+                            .ok_or_else(|| index_error(span, *i, len)),
+                        None => Err(index_error(span, *i, len)),
+                    }
+                }
                 _ => Err(type_error(span, "an int", index.type_name())),
             },
             Value::Seq(_) => match &index {
                 Value::Int(i) => {
                     if *i < 0 {
-                        return Err(index_error(span, *i, 0));
+                        // Explicit rule: never silently materialize a lazy seq.
+                        return Err(Diagnostic::runtime(
+                            codes::INDEX,
+                            "negative index on a lazy seq; materialize it with list(s) first",
+                            span,
+                        )
+                        .recoverable());
                     }
                     let mut iter = self.make_iter(&base)?;
                     let mut current = 0i64;
@@ -1323,7 +1351,7 @@ impl Engine {
                         }
                         current += 1;
                     }
-                    Err(index_error(span, *i, current as usize))
+                    Err(index_error(span, *i, current as u128))
                 }
                 other => Err(type_error(span, "an int", other.type_name())),
             },
@@ -1345,11 +1373,13 @@ impl Engine {
                     Value::Int(i) => {
                         let mut items = obj.items.borrow_mut();
                         let len = items.len();
-                        if i < 0 || i as usize >= len {
-                            return Err(index_error(span, i, len));
+                        match resolve_index(i, len) {
+                            Some(index) => {
+                                items[index] = value;
+                                Ok(())
+                            }
+                            None => Err(index_error(span, i, len as u128)),
                         }
-                        items[i as usize] = value;
-                        Ok(())
                     }
                     other => Err(type_error(span, "an int index", other.type_name())),
                 }
@@ -1951,20 +1981,25 @@ fn list_snapshot(obj: &ListObj) -> Vec<Value> {
     obj.items.borrow().clone()
 }
 
-fn slice_indices(range: &RangeVal, len: usize) -> Vec<usize> {
+fn slice_indices(range: &RangeVal, len: usize, span: Span) -> Result<Vec<usize>, Diagnostic> {
+    // v1 rule (spec §8): slice bounds are non-negative. Negative bounds
+    // count from the end only after a dedicated slice specification.
+    if range.start < 0 || range.end < 0 {
+        return Err(runtime_error(
+            codes::RANGE,
+            "negative slice bounds are not specified in v1",
+            span,
+        ));
+    }
     let mut out = Vec::new();
     if len == 0 {
-        return out;
+        return Ok(out);
     }
     let len_i = len as i128;
     let step = range.step as i128;
     let end = range.end as i128;
     let mut current = range.start as i128;
     if range.ascending {
-        if current < 0 {
-            let skip = (-current + step - 1) / step;
-            current += skip * step;
-        }
         while current <= end && current < len_i && out.len() < len {
             if current >= 0 {
                 out.push(current as usize);
@@ -1981,7 +2016,7 @@ fn slice_indices(range: &RangeVal, len: usize) -> Vec<usize> {
             current -= step;
         }
     }
-    out
+    Ok(out)
 }
 
 fn guard_mutation(iterating: bool, span: Span) -> Result<(), Diagnostic> {
@@ -2020,13 +2055,44 @@ fn length_error(span: Span, left: u128, right: u128) -> Diagnostic {
     )
 }
 
-fn index_error(span: Span, index: i64, len: usize) -> Diagnostic {
+fn index_error(span: Span, index: i64, len: u128) -> Diagnostic {
     Diagnostic::runtime(
         codes::INDEX,
         format!("index {index} out of bounds for length {len}"),
         span,
     )
     .recoverable()
+}
+
+/// Resolves a possibly negative index against a materialized length.
+fn resolve_index(index: i64, len: usize) -> Option<usize> {
+    let len = len as i128;
+    let resolved = if index < 0 {
+        len + index as i128
+    } else {
+        index as i128
+    };
+    if resolved < 0 || resolved >= len {
+        None
+    } else {
+        usize::try_from(resolved).ok()
+    }
+}
+
+/// Resolves a possibly negative index against a range length (u128,
+/// because a full i64 range has 2^64 elements).
+fn resolve_range_index(index: i64, len: u128) -> Option<u128> {
+    let len = len as i128;
+    let resolved = if index < 0 {
+        len + index as i128
+    } else {
+        index as i128
+    };
+    if resolved < 0 || resolved >= len {
+        None
+    } else {
+        u128::try_from(resolved).ok()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2084,24 +2150,34 @@ fn int_arith(op: BinOp, a: i64, b: i64, span: Span) -> Result<Value, Diagnostic>
             };
             Ok(Value::Int(adjusted))
         }
-        BinOp::Pow => {
-            if b >= 0 {
-                let exponent = u32::try_from(b).map_err(|_| overflow_error(span))?;
-                a.checked_pow(exponent)
-                    .map(Value::Int)
-                    .ok_or_else(|| overflow_error(span))
-            } else {
-                if a == 0 {
-                    return Err(divzero_error(span, "zero raised to a negative power"));
-                }
-                Ok(Value::Float((a as f64).powf(b as f64)))
-            }
-        }
+        BinOp::Pow => int_pow(a, b, span),
         _ => Err(runtime_error(
             codes::INTERNAL,
             "unsupported integer operation",
             span,
         )),
+    }
+}
+
+/// Integer exponentiation with exact saturation rules: bases 0, 1 and -1
+/// never overflow, whatever the exponent magnitude.
+fn int_pow(base: i64, exponent: i64, span: Span) -> Result<Value, Diagnostic> {
+    if exponent < 0 {
+        if base == 0 {
+            return Err(divzero_error(span, "zero raised to a negative power"));
+        }
+        return Ok(Value::Float((base as f64).powf(exponent as f64)));
+    }
+    match base {
+        0 => Ok(Value::Int(if exponent == 0 { 1 } else { 0 })),
+        1 => Ok(Value::Int(1)),
+        -1 => Ok(Value::Int(if exponent % 2 == 0 { 1 } else { -1 })),
+        _ => {
+            let exp = u32::try_from(exponent).map_err(|_| overflow_error(span))?;
+            base.checked_pow(exp)
+                .map(Value::Int)
+                .ok_or_else(|| overflow_error(span))
+        }
     }
 }
 
@@ -2293,6 +2369,167 @@ mod tests {
                     .run("f(n)=if n==0 {0} else {f(n-1)}; >f(1000)")
                     .unwrap_err();
                 err.code
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(code, codes::DEPTH);
+    }
+}
+
+#[cfg(test)]
+mod lot1_bis_tests {
+    use super::*;
+
+    fn run_lines(source: &str) -> Vec<String> {
+        let mut engine = Engine::new();
+        engine.run(source).unwrap();
+        engine.emitted_lines()
+    }
+
+    fn run_error(source: &str) -> Diagnostic {
+        let mut engine = Engine::new();
+        engine.run(source).unwrap_err()
+    }
+
+    #[test]
+    fn integer_power_semantics_at_limits() {
+        assert_eq!(
+            run_lines(">1^4294967296, 0^4294967296, (-1)^4294967297"),
+            vec!["1 0 -1"]
+        );
+        assert_eq!(
+            run_lines(">1^9223372036854775807, 0^9223372036854775807, (-1)^9223372036854775807, (-1)^9223372036854775806"),
+            vec!["1 0 -1 1"]
+        );
+        assert_eq!(run_lines(">0^0, 1^0, (-1)^0"), vec!["1 1 1"]);
+        assert_eq!(run_lines(">(-2)^63"), vec!["-9223372036854775808"]);
+        assert_eq!(run_lines(">2^-2, (-2)^-1"), vec!["0.25 -0.5"]);
+        assert_eq!(run_error(">2^64").code, codes::OVERFLOW);
+        assert_eq!(run_error(">2^4294967296").code, codes::OVERFLOW);
+        assert_eq!(run_error(">(-2)^64").code, codes::OVERFLOW);
+        assert_eq!(run_error(">0^-1").code, codes::DIVZERO);
+    }
+
+    #[test]
+    fn negative_indexing_for_lists_ranges_and_strings() {
+        assert_eq!(
+            run_lines(">[1,2,3][-1], [1,2,3][-2], [1,2,3][-3]"),
+            vec!["3 2 1"]
+        );
+        assert_eq!(
+            run_lines(">(1..10)[-1], (10..2..-2)[-1], \"abc\"[-1]"),
+            vec!["10 2 c"]
+        );
+        assert_eq!(
+            run_lines(">(-9223372036854775808..9223372036854775807)[-1]"),
+            vec!["9223372036854775807"]
+        );
+        assert_eq!(run_error(">[][-1]").code, codes::INDEX);
+        assert_eq!(run_error(">[1,2,3][-4]").code, codes::INDEX);
+        assert_eq!(
+            run_error(">[1,2,3][-9223372036854775808]").code,
+            codes::INDEX
+        );
+        assert_eq!(
+            run_error(">(1..10)[-9223372036854775808]").code,
+            codes::INDEX
+        );
+        assert_eq!(
+            run_error(">(1..10)[9223372036854775807]").code,
+            codes::INDEX
+        );
+    }
+
+    #[test]
+    fn negative_index_assignment_and_slice_rule() {
+        assert_eq!(run_lines("a=[1,2,3]; a[-1]=9; >a"), vec!["[1, 2, 9]"]);
+        assert_eq!(run_error("a=[1,2,3]; a[-4]=0").code, codes::INDEX);
+        assert_eq!(run_error(">[1,2,3][0..-1]").code, codes::RANGE);
+    }
+
+    #[test]
+    fn negative_index_on_lazy_seq_never_materializes() {
+        assert_eq!(run_error("s=1..5|(_*2); >s[-1]").code, codes::INDEX);
+        assert_eq!(run_lines("s=1..5|(_*2); >s[2]"), vec!["6"]);
+    }
+
+    #[test]
+    fn range_extremes_are_safe() {
+        assert_eq!(
+            run_lines(">(-9223372036854775808..9223372036854775807)[-1]"),
+            vec!["9223372036854775807"]
+        );
+        assert_eq!(
+            run_lines(">(9223372036854775807..-9223372036854775808..-1)[0], (9223372036854775807..-9223372036854775808..-1)[-1]"),
+            vec!["9223372036854775807 -9223372036854775808"]
+        );
+    }
+
+    #[test]
+    fn arena_accounting_matches_guarantees() {
+        let mut engine = Engine::new();
+        let baseline = engine.arena_allocations();
+        let first = engine.alloc_list(vec![]);
+        assert_eq!(engine.arena_allocations(), baseline + 1);
+        assert_eq!(engine.arena_live_objects(), 1);
+        drop(first);
+        assert_eq!(engine.arena_live_objects(), 0);
+        let second = engine.alloc_list(vec![]);
+        assert_eq!(engine.arena_slots(), 1, "dead slot is reused");
+        assert_eq!(engine.arena_live_objects(), 1);
+        drop(second);
+        let _third = engine.alloc_list(vec![]);
+        assert_eq!(engine.arena_slots(), 1);
+    }
+
+    #[test]
+    fn depth_guard_is_effective_on_a_small_stack() {
+        let code = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let mut engine = Engine::new();
+                engine.set_max_call_depth(8);
+                engine
+                    .run("f(n)=if n==0 {0} else {f(n-1)}; >f(100)")
+                    .unwrap_err()
+                    .code
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(code, codes::DEPTH);
+    }
+
+    #[test]
+    fn mutual_recursion_is_bounded() {
+        let code = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let mut engine = Engine::new();
+                engine.set_max_call_depth(8);
+                engine
+                    .run("even(n)=if n==0 {true} else {odd(n-1)}; odd(n)=if n==0 {false} else {even(n-1)}; >even(100)")
+                    .unwrap_err()
+                    .code
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(code, codes::DEPTH);
+    }
+
+    #[test]
+    fn nested_functions_count_towards_the_depth() {
+        let code = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let mut engine = Engine::new();
+                engine.set_max_call_depth(8);
+                engine
+                    .run("outer(n)={ inner(m)=if m==0 {0} else {inner(m-1)}; inner(n) }; >outer(100)")
+                    .unwrap_err()
+                    .code
             })
             .unwrap()
             .join()

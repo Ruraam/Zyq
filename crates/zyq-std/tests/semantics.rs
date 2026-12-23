@@ -296,3 +296,71 @@ fn lazy_errors_are_observable_when_the_element_is_pulled() {
     assert_eq!(ok(">first(1..3|(10//(_-2)))"), "-10");
     assert_eq!(error(">count(1..3|(10//(_-2)))").code, codes::DIVZERO);
 }
+
+#[test]
+fn conversions_at_numeric_limits() {
+    assert_eq!(error(">1e999").code, codes::LITERAL);
+    assert_eq!(error(">float(\"1e999\")").code, codes::CONVERT);
+    assert_eq!(error(">num(\"1e999\")").code, codes::CONVERT);
+    assert_eq!(error(">int(1e300)").code, codes::CONVERT);
+    assert_eq!(
+        ok(">int(1e18), float(3), num(\"42\"), num(\"4.5\")"),
+        "1000000000000000000 3.0 42 4.5"
+    );
+    assert_eq!(ok(">int(-1e18)"), "-1000000000000000000");
+}
+
+#[test]
+fn int_float_comparisons_are_exact_beyond_2_53() {
+    assert_eq!(ok(">9007199254740993 == 9007199254740992.0"), "false");
+    assert_eq!(ok(">9007199254740993 > 9007199254740992.0"), "true");
+    assert_eq!(ok(">9007199254740992 == 9007199254740992.0"), "true");
+    assert_eq!(ok(">9223372036854775807 > 9223372036854775808.0"), "false");
+    assert_eq!(
+        ok(">-9223372036854775808 == -9223372036854775808.0"),
+        "true"
+    );
+}
+
+#[test]
+fn copy_of_cyclic_dicts_points_direct_self_reference_to_the_copy() {
+    assert_eq!(
+        ok("d={}; d[\"self\"]=d; c=copy(d); >c==c[\"self\"], c[\"self\"]==c"),
+        "true true"
+    );
+    // Indirect cycles through nested collections still reference the original.
+    assert_eq!(
+        ok("d={}; e={\"d\":d}; d[\"e\"]=e; c=copy(d); >c[\"e\"][\"d\"]==d"),
+        "true"
+    );
+}
+
+#[test]
+fn huge_counts_clamp_instead_of_truncating() {
+    assert_eq!(ok(">take(9223372036854775807,[1,2,3])"), "[1, 2, 3]");
+    assert_eq!(ok(">drop(9223372036854775807,[1,2,3])"), "[]");
+    assert_eq!(ok(">take(9223372036854775807,\"abc\")"), "abc");
+    assert_eq!(ok(">drop(9223372036854775807,\"abc\")"), "");
+    assert_eq!(ok(">count(take(9223372036854775807,1..10))"), "10");
+    assert_eq!(ok(">count(drop(9223372036854775807,1..10))"), "0");
+}
+
+#[test]
+fn ranges_at_i64_limits() {
+    assert_eq!(
+        ok(">first(-9223372036854775808..9223372036854775807), last(-9223372036854775808..9223372036854775807)"),
+        "-9223372036854775808 9223372036854775807"
+    );
+    assert_eq!(
+        ok(">first(9223372036854775807..-9223372036854775808..-1), last(9223372036854775807..-9223372036854775808..-1)"),
+        "9223372036854775807 -9223372036854775808"
+    );
+    assert_eq!(
+        error(">len(-9223372036854775808..9223372036854775807)").code,
+        codes::OVERFLOW
+    );
+    assert_eq!(
+        ok(">list(-9223372036854775808..-9223372036854775806)"),
+        "[-9223372036854775808, -9223372036854775807, -9223372036854775806]"
+    );
+}

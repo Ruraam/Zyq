@@ -292,3 +292,110 @@ fn emitted_output_survives_a_later_error() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n");
     assert!(String::from_utf8_lossy(&output.stderr).contains("E_UNDEFINED"));
 }
+
+#[test]
+fn bug01_integer_power_at_limits() {
+    assert_case(
+        "BUG01-a",
+        ">1^4294967296, 0^4294967296, (-1)^4294967297",
+        Some("1 0 -1"),
+        None,
+        0,
+    );
+    assert_case(
+        "BUG01-b",
+        ">1^9223372036854775807, 0^9223372036854775807, (-1)^9223372036854775807",
+        Some("1 0 -1"),
+        None,
+        0,
+    );
+    assert_case("BUG01-c", ">2^4294967296", None, Some("E_OVERFLOW"), 1);
+}
+
+#[test]
+fn bug02_non_finite_float_literals_are_rejected() {
+    assert_case("BUG02-a", "1e999", None, Some("E_LITERAL"), 2);
+    assert_case("BUG02-b", ">1e999", None, Some("E_LITERAL"), 2);
+    let output = zyq(&["-e", ">1e999"]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("1:2"),
+        "literal position must be reported"
+    );
+}
+
+#[test]
+fn bug03_negative_indexing() {
+    assert_case(
+        "BUG03-a",
+        ">[1,2,3][-1], [1,2,3][-2], [1,2,3][-3]",
+        Some("3 2 1"),
+        None,
+        0,
+    );
+    assert_case(
+        "BUG03-b",
+        ">(1..10)[-1], (10..2..-2)[-1]",
+        Some("10 2"),
+        None,
+        0,
+    );
+    assert_case("BUG03-c", ">[1,2,3][-4]", None, Some("E_INDEX"), 1);
+}
+
+#[test]
+fn unicode_diagnostics_count_code_points() {
+    let output = zyq(&["-e", "x=\"éé\"; >y"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("1:10"),
+        "expected code-point column 10, got {err}"
+    );
+}
+
+fn zyq_with_stack_limit(stack_kb: u32, program: &str) -> Output {
+    Command::new("sh")
+        .args([
+            "-c",
+            &format!("ulimit -s {stack_kb}; exec \"$1\" -e \"$2\""),
+            "sh",
+            env!("CARGO_BIN_EXE_zyq"),
+            program,
+        ])
+        .output()
+        .expect("run zyq under ulimit")
+}
+
+#[test]
+fn reduced_process_stack_keeps_the_depth_guard_reliable() {
+    let output = zyq_with_stack_limit(1024, "f(n)=if n==0 {0} else {f(n-1)}; >f(200)");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n");
+
+    let output = zyq_with_stack_limit(1024, "f(n)=if n==0 {0} else {f(n-1)}; >f(1000)");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(err.contains("E_DEPTH"), "stderr: {err}");
+    assert!(!err.contains("overflowed"), "stack overflow leaked: {err}");
+}
+
+#[test]
+fn deeply_nested_expression_with_a_reduced_stack_is_structured() {
+    let source = format!("{}1{}", "(".repeat(500), ")".repeat(500));
+    let output = zyq_with_stack_limit(1024, &source);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(err.contains("E_SYNTAX"), "stderr: {err}");
+    assert!(!err.contains("overflowed"), "stack overflow leaked: {err}");
+}
+
+#[test]
+fn program_arguments_reach_args() {
+    let output = zyq(&["-e", ">args()", "a", "b"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "[\"a\", \"b\"]\n");
+}

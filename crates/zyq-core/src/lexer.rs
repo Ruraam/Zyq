@@ -393,9 +393,17 @@ impl<'a> Lexer<'a> {
         }
         let span = self.span_from(start);
         if is_float {
-            text.parse::<f64>()
-                .map(TokenKind::Float)
-                .map_err(|_| self.error(codes::LITERAL, "invalid floating-point literal", span))
+            let value = text
+                .parse::<f64>()
+                .map_err(|_| self.error(codes::LITERAL, "invalid floating-point literal", span))?;
+            if !value.is_finite() {
+                return Err(self.error(
+                    codes::LITERAL,
+                    "floating-point literal is not finite",
+                    span,
+                ));
+            }
+            Ok(TokenKind::Float(value))
         } else {
             text.parse::<u128>()
                 .map(TokenKind::Int)
@@ -598,5 +606,14 @@ mod tests {
     fn placeholder_zero_is_rejected() {
         let err = tokenize("_0").unwrap_err();
         assert_eq!(err.code, codes::PLACEHOLDER);
+    }
+
+    #[test]
+    fn non_finite_float_literals_are_rejected() {
+        let err = tokenize("1e999").unwrap_err();
+        assert_eq!(err.code, codes::LITERAL);
+        assert_eq!(err.span, Span::new(0, 5));
+        assert!(tokenize("1e308").is_ok());
+        assert!(tokenize("1e-999").is_ok(), "underflow to zero is finite");
     }
 }

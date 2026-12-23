@@ -69,9 +69,10 @@ réentrance `E_REENTRANT`. Collections cycliques sans récursion infinie.
 ## 7. Numérique
 
 Dépassement et division par zéro en erreurs, `0^0=1`, cas `i64::MIN`
-spécifiés, reproductibilité bit à bit limitée à l'entier et aux quatre
-opérations flottantes, réductions gauche→droite, plages inclusives
-paresseuses sûres aux bornes, opérations O(1) sur plage.
+spécifiés, littéraux flottants non finis refusés (`E_LITERAL`, les infinis
+ne viennent que d'opérations), reproductibilité bit à bit limitée à
+l'entier et aux quatre opérations flottantes, réductions gauche→droite,
+plages inclusives paresseuses sûres aux bornes, opérations O(1) sur plage.
 
 ## 8. Collections, séquences, flux
 
@@ -85,6 +86,17 @@ le reste ; fermeture à épuisement, erreur ou dernière référence abandonnée
 ouvert. Mutation pendant itération `E_MUTATION`, réaffectation sans effet
 sur l'itération en cours. Dictionnaires en ordre d'insertion, clés
 none/bool/int/float/str, `1`=`1.0`, NaN refusé.
+
+Indexation : `a[i]` à base 0. Pour `list`, `range` et `str`, un `i` négatif
+compte depuis la fin (`-1` = dernier élément) et tout indice hors
+collection est `E_INDEX` ; l'indexation des listes et plages reste O(1),
+même aux extrêmes i64. Une `seq` paresseuse a une longueur inconnue : un
+indice négatif sur une seq est `E_INDEX` (matérialiser avec `list(s)`
+d'abord), un indice non négatif ne tire qu'au plus `i+1` éléments. Les
+tranches (`a[r]` avec une plage) exigent des bornes non négatives en v1
+(`E_RANGE` sinon) ; les bornes positives hors collection sont ramenées à
+l'intervalle d'indices valide. Toute sémantique de tranche supplémentaire
+est spécifiée avant extension.
 
 ## 9. Erreurs et `??`
 
