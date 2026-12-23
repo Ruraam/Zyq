@@ -1,0 +1,118 @@
+# Spécification du langage ZYQ (normative consolidée)
+
+Le texte anglais `specification-en.md` fait foi ; cette traduction est
+synchronisée. Elle remplace les documents historiques de `history/`.
+Rien n'est implémenté ; « v1 » est livrée en lots (`roadmap.md`,
+`test-matrix.md`).
+
+## 1. Charte
+
+ZYQ (« Zik », `.zyq`, `zyq`) — *Write less. Run fast.* Langage généraliste,
+interprété, ultra-concis, Rust stable depuis zéro, indépendant de SPYK.
+Compression sémantique : chaque construction courte supprime du bruit ou
+expose une opération entière au moteur. Aucun LLVM/JIT/compilation
+utilisateur obligatoires. Léger, portable, rootless. Construire d'abord,
+benchmarks ensuite, aucune promesse sans mesures.
+
+## 2. Lexique
+
+UTF-8, ASCII de base, identifiants sauf `_`/`_1` réservés et mots-clés
+`if else while return break continue const local true false none and or not
+in`. Commentaires `#`, shebang ignoré, chaînes à interpolation imbriquée,
+aucune syntaxe de méthode (`get(d,k,defaut)`). `+/`/`*/` jetons uniques
+seulement en position préfixe. Sauts de ligne ignorés dans `()`, `[]`,
+accolades de dictionnaire et après opérateurs ; significatifs dans les
+blocs.
+
+## 3. Grammaire et algorithme de lecture
+
+EBNF complète dans le texte anglais, identique. Séparateur obligatoire entre
+deux instructions : `x=1 y=2` et `>1 2` sont `E_SYNTAX`. Algorithme
+normatif : la source d'un pipe est une plage dont les bornes sont des
+expressions arithmétiques sans pipe ni plage, gloutonnes ; les étapes
+s'appliquent ensuite à la source entière ; `+ - * /` combinent des
+expressions pipe complètes. Formes canoniques uniques : `1..10|f` =
+`(1..10)|f`, `1..10..2|f` = `(1..10..2)|f`, `1+1..10+1` = `2..11`,
+`a+b|f` = `(a+b)|f`, `a|f+1` = `(a|f)+1`, `a*b|f` = `(a*b)|f`,
+`a|f*b` = `(a|f)*b`, `a|f|g` = `(a|f)|g`, `+/(2..100..2)^2` = 171700,
+`-2^2` = -4, `2^3^2` = 512, `a??b??c` associatif à droite paresseux,
+`i:1..10 >i` sans ambiguïté. Pipe sur scalaire = `E_TYPE`.
+
+## 4. Types, égalité, vectorisation
+
+Dynamique strict, aucune coercition ni truthiness. `==` structurel toujours
+scalaire, ordre vectorisé en masque, `eq(a,b)` élément par élément,
+arithmétique vectorisée à diffusion scalaire et longueurs égales exigées,
+`a|f` map, `a|?p` filtre booléen, `x in coll` booléen.
+
+## 5. Placeholders
+
+Un groupe parenthésé forme une fonction implicite seulement en position
+formatrice : étape de pipe, argument d'une primitive d'ordre supérieur,
+valeur d'affectation/retour, appel en étape de pipe. `((_+1)*2)` →
+`x->(x+1)*2` et `(_+(_*2))` → `x->x+(x*2)` : parenthèses internes de
+regroupement. `a|(_+sum(b|(_*2)))` → `map(x->x+sum(map(y->y*2,b)), a)` :
+le groupe interne est une étape de pipe, fonction indépendante. Mélange
+`_`/`_n`, `_0`, trous, placeholder sans groupe formateur : `E_PLACEHOLDER`.
+
+## 6. Variables, fermetures, mémoire
+
+`x=` liaison la plus proche ou déclaration locale, `local` masque, `const`
+non réaffectable. Collections par référence ; `copy()` superficielle, sauf
+autoréférence directe vers la racine copiée qui pointe sur la copie ; les
+cycles indirects référencent toujours les objets imbriqués d'origine.
+Compteur 1 2 3, capture par itération, fonctions hissées. Arène d'instance
+à registre faible : temporaires libérés normalement, destruction
+déterministe des cycles restants, aucun emprunt tenu pendant un appel,
+réentrance `E_REENTRANT`. Collections cycliques sans récursion infinie.
+
+## 7. Numérique
+
+Dépassement et division par zéro en erreurs, `0^0=1`, cas `i64::MIN`
+spécifiés, reproductibilité bit à bit limitée à l'entier et aux quatre
+opérations flottantes, réductions gauche→droite, plages inclusives
+paresseuses sûres aux bornes, opérations O(1) sur plage.
+
+## 8. Collections, séquences, flux
+
+`list` matérialisée, `range` et `seq` paresseuses réitérables, `stream`
+paresseux à consommation unique. Transformation : liste→liste,
+plage/`seq`→`seq`, flux→flux, `list(x)` matérialise. Consommer n'est pas
+matérialiser. Propriété des flux : `first(s)` tire un élément et laisse
+`s` ouvert, le second `first(s)` rend le suivant ; `take/any/all` laissent
+le reste ; fermeture à épuisement, erreur ou dernière référence abandonnée
+— un flux temporaire se ferme après arrêt anticipé, un flux conservé reste
+ouvert. Mutation pendant itération `E_MUTATION`, réaffectation sans effet
+sur l'itération en cours. Dictionnaires en ordre d'insertion, clés
+none/bool/int/float/str, `1`=`1.0`, NaN refusé.
+
+## 9. Erreurs et `??`
+
+Syntaxe et programmation jamais récupérables ; opérationnelles et `none`
+récupérables par `??` paresseux, diagnostic par `last_error()`. Pas de
+try/catch en v1. Diagnostics à code stable, position, suggestion.
+
+## 10. Bibliothèque standard v1
+
+Pures : `len count count_true first last take drop sort reverse unique min
+max sum product fold map filter any all group_by keys values items get copy
+list append concat eq type str int float num upper lower split join trim
+contains starts_with ends_with replace abs floor ceil round sqrt is_nan
+is_inf last_error`. `append` mute, `concat` pur, `+` jamais concaténation,
+`split` pas du CSV, `len(str)` O(1). Capacités : `stdin`, `lines`, `read`,
+`write`, `list_dir`, `env`, `args`, `run` sans shell à sorties plafonnées,
+`exit` en `ExitSignal` embarqué sans tuer l'hôte.
+
+## 11. CLI et capacités
+
+Fichier sans affichage implicite, `-e` calculatrice sans double affichage,
+REPL avec `ans`, `zyq -` programme sur stdin, `expand`, `check` statique.
+Diagnostics stderr, codes 0/1/2, pipe fermé propre. Capacités
+requises/accordées/utilisées distinctes, intersection seulement, sans
+manifeste CLI accorde tout et embarqué le calcul pur. Instances séparées.
+
+## 12. Extensions futures
+
+Modules, CSV/JSON, flux binaires, regex, collecteur de cycles, `freeze`,
+try/catch, vérificateur statique, VM bytecode, SIMD, `compact`, opérateurs
+Unicode. Hors v1.

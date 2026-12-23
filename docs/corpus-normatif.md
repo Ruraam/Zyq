@@ -25,7 +25,7 @@ pas contre l'implémentation. Format : programme → sortie ou code d'erreur.
 | V15 | `port=num(env("PORT")) ?? 8080; >port` sans PORT | `8080` |
 | V16 | `fib(n)=if n<2 {n} else {fib(n-1)+fib(n-2)}; >fib(15)` | `610` |
 | V17 | `>sort(unique([5,2,5,1]))` | `[1, 2, 5]` |
-| V18 | `a=[10,20]; b=1; >b+a|(_*10)` | `[101, 201]` — parenthésage `b+(a|(_*10))`, pipe sur collection |
+| V18 | `a=[10,20]; b=1; >a|(_*10)+b` | `[101, 201]` — parenthésage `(a|(_*10))+b` |
 | V19 | `>1..5|(_*_)` | `[1, 4, 9, 16, 25]` |
 | V20 | `fs=[]; i:1..3 append(fs,()->i); >fs[0](),fs[1](),fs[2]()` | `1 2 3` — capture par itération |
 
@@ -51,7 +51,7 @@ pas contre l'implémentation. Format : programme → sortie ou code d'erreur.
 
 ## AST de référence (expressions sensibles)
 
-Voir le tableau de parenthésage canonique de la spécification 0C-bis §1 :
+Voir le tableau de parenthésage canonique de `specification-en.md` §3 :
 `1..10|f`, `a|(_*2)+1`, `a+b|f`, `+/(2..100..2)^2`, `-2^2`, `2^3^2`,
 `a??b??c`, `i:1..10 >i`, et les transformations placeholder du §4.
 
@@ -62,3 +62,9 @@ Voir le tableau de parenthésage canonique de la spécification 0C-bis §1 :
   O(plus longue ligne), indépendante du nombre de lignes.
 - `first(lines(path)|?contains(_,"FATAL"))` : lecture arrêtée à la première
   correspondance, fichier fermé.
+
+| I15 | `x=1 y=2` | `E_SYNTAX` sur `y`, séparateur obligatoire |
+| I16 | `>1 2` | `E_SYNTAX` sur `2`, séparateur obligatoire |
+
+La matrice par lot fait foi pour les critères d'acceptation :
+voir `test-matrix.md`. V12 est supprimé et ne doit pas réapparaître.

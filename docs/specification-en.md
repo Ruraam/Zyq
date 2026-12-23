@@ -1,0 +1,264 @@
+# ZYQ Language Specification (normative, consolidated)
+
+English is normative; `specification-fr.md` is the synchronized translation.
+This document supersedes the historical phase-0 documents in `history/`.
+Nothing is implemented yet; "v1" is the first interpreter scope, delivered
+in lots (see `roadmap.md` and `test-matrix.md`).
+
+## 1. Charter
+
+ZYQ ("Zik", `.zyq`, command `zyq`) — *Write less. Run fast.* A generalist,
+interpreted, ultra-concise language implemented from scratch in stable Rust,
+independent of SPYK. Priorities: programming/calculation, vector/data
+processing, scripting/system automation; embeddable engine as a fourth use.
+Design rule: **semantic compression** — every short construction removes
+syntactic noise or exposes a whole operation to the engine. No mandatory
+LLVM, JIT, or user-side compilation. Lightweight, portable, rootless.
+Build first, benchmarks later; no performance claim without measurement.
+
+## 2. Lexical structure
+
+UTF-8 source, ASCII core syntax. Identifiers `[A-Za-z_][A-Za-z0-9_]*` except
+reserved placeholders `_`, `_1`, `_2`, … and keywords: `if else while return
+break continue const local true false none and or not in`. Comments `#` to
+end of line; shebang ignored. Integers decimal with `_` separators; floats
+`1.5`, `1e9`. Strings double-quoted, escapes `\" \\ \n \t \r \{`,
+interpolation `"{expr}"` with nesting. No method syntax: `get(d,k,default)`,
+never `d.get(...)`. `+/` and `*/` are single tokens only in prefix position
+(previous token cannot end an expression); elsewhere `+` `/` are separate,
+so `a+/b` is a syntax error, never a reduction. Newlines are ignored inside
+`()`, `[]`, dict braces, and after binary operators/commas/`|`/`|?`/`??`/
+`..`/`=`; they are **significant inside block braces** as separators.
+
+## 3. Grammar
+
+```ebnf
+program      = [ separators ] [ statement { separators statement } ]
+               [ separators ] ;
+separators   = ( NEWLINE | ";" ) { NEWLINE | ";" } ;
+statement    = emit | const_decl | local_decl | func_decl | if_stmt
+             | while_stmt | iter_stmt | return_stmt | break_stmt
+             | continue_stmt | assign_or_expr ;
+emit         = ">" expr { "," expr } ;
+const_decl   = "const" IDENT "=" expr ;
+local_decl   = "local" IDENT "=" expr ;
+func_decl    = IDENT "(" [ params ] ")" "=" ( expr | block ) ;
+params       = IDENT { "," IDENT } ;
+if_stmt      = "if" expr block [ "else" ( block | if_stmt ) ] ;
+while_stmt   = "while" expr block ;
+iter_stmt    = IDENT ":" pipe_expr ( block | statement ) ;
+return_stmt  = "return" [ expr ] ;
+assign_or_expr = target "=" expr | expr ;
+target       = IDENT | postfix_index ;
+postfix_index = primary "[" subscript "]" ;
+block        = "{" [ separators ] [ statement { separators statement } ]
+               [ separators ] "}" ;
+expr         = coalesce ;
+coalesce     = logic_or [ "??" coalesce ] ;            (* right assoc *)
+logic_or     = logic_and { "or" logic_and } ;
+logic_and    = comparison { "and" comparison } ;
+comparison   = additive [ comp_op additive ] ;         (* non-associative *)
+comp_op      = "=="|"!="|"<"|"<="|">"|">="|"in" ;
+additive     = product { ("+"|"-") product } ;
+product      = pipe_expr { ("*"|"/"|"//"|"%") pipe_expr } ;
+pipe_expr    = range_expr { ("|" | "|?") pipe_stage } ;
+pipe_stage   = IDENT | placeholder_fn | lambda | call_expr ;
+call_expr    = IDENT "(" [ args ] ")" ;
+range_expr   = bound_expr [ ".." bound_expr [ ".." bound_expr ] ] ;
+bound_expr   = unary { ("+"|"-"|"*"|"/"|"//"|"%") unary } ;
+               (* grouped by usual arithmetic precedence, no pipe/range *)
+unary        = ("-"|"not"|"!") unary | reduction | power ;
+reduction    = ("+/" | "*/") power ;
+power        = postfix [ "^" unary ] ;                 (* right assoc *)
+postfix      = primary { "(" [ args ] ")" | "[" subscript "]" } ;
+args         = expr { "," expr } ;
+subscript    = range_expr | expr ;   (* range syntax = slice *)
+primary      = literal | IDENT | list | dict | "(" expr ")"
+             | placeholder_fn | lambda | if_expr | block_expr ;
+block_expr   = block ;
+list         = "[" [ expr { "," expr } ] "]" ;
+dict         = "{" [ expr ":" expr { "," expr ":" expr } ] "}" ;
+lambda       = IDENT "->" expr | "(" [ params ] ")" "->" ( expr | block ) ;
+placeholder_fn = "(" expr ")" ;  (* containing placeholders, §5 *)
+if_expr      = "if" expr block "else" block ;
+literal      = INT | FLOAT | STRING | "true" | "false" | "none" ;
+```
+
+Separator rule (normative): two ordinary statements require at least one
+separator; leading/trailing separators are allowed. `x=1 y=2` and `>1 2`
+are syntax errors `E_SYNTAX` at the second statement start.
+
+### Reading algorithm for ranges and pipes (normative)
+
+The grammar above is deterministic because `bound_expr` is greedy inside a
+pipe source and contains no pipe or range:
+
+1. A pipe source is a `range_expr`: an arithmetic `bound_expr`, optionally
+   followed by `.. bound_expr` and `.. bound_expr` (step).
+2. Pipe stages then apply to the whole source.
+3. `additive`/`product` combine pipe expressions; their operators are only
+   recognized after a complete pipe expression.
+
+Canonical forms, each with exactly one derivation:
+
+| Expression | Canonical |
+|---|---|
+| `1..10|f` | `(1..10)|f` |
+| `1..10..2|f` | `(1..10..2)|f` |
+| `1+1..10+1` | `2..11` (bounds are arithmetic) |
+| `a+b|f` | `(a+b)|f` |
+| `a|f+1` | `(a|f)+1` |
+| `a*b|f` | `(a*b)|f` |
+| `a|f*b` | `(a|f)*b` |
+| `a|f|g` | `(a|f)|g` |
+| `+/(2..100..2)^2` | `+/((2..100..2)^2)` = 171700 |
+| `(+/a)^2` | square of the sum |
+| `-2^2` / `2^-2` / `2^3^2` | -4 / 0.25 / 512 |
+| `a??b??c` | `a??(b??c)`, lazy |
+| `i:1..10 >i` | iterate `1..10`, body `>i` (source never eats a comparison) |
+
+Pipe on a scalar is `E_TYPE`. `{a:1}` in expression position is a dict; in
+statement position `{ a:1..3 >a }` is a block with an iteration. Slice is
+grammatical (`a[1..3]`); index vs mask share `a[expr]` grammar and differ
+by value type (int/str index, bool-list mask), documented semantics.
+
+## 4. Types, equality, vectorization
+
+Dynamic strict. Types: `none bool int(i64) float(f64) str list dict range
+seq stream func`. No implicit coercion, no truthiness. Int/float arithmetic
+promotes to float; i64/f64 comparisons are exact. Conversions explicit:
+`int float str num`. `==`/`!=` are **structural**, always scalar bool,
+length mismatch `false`, dicts order-insensitive, `1==1.0` true,
+`1==true` type error, NaN != NaN. Ordering comparisons are **vectorized**
+(`a>2` mask, `a>b` elementwise, equal lengths required). `eq(a,b)` is
+elementwise equality mask. Arithmetic vectorizes with scalar broadcast;
+list-list requires equal length, no recycling. `a|f` maps, `a|?p` filters
+(bool predicate), `f(a)` passes the whole collection. `x in coll` → bool.
+
+## 5. Placeholders: deterministic algorithm
+
+A parenthesized group forms an implicit function **iff** it is in a
+function-forming position: a pipe stage, an argument of a higher-order
+primitive (`map filter fold group_by any all`), an assignment/return value,
+or a call group in pipe-stage position (`contains(_,"ERROR")`). Inside such
+a group, placeholders bind to it unless they occur inside a nested
+function-forming group, lambda, or block. Grouping parentheses elsewhere
+never form a function.
+
+| Source | Expand |
+|---|---|
+| `(_*_)` | `x->x*x` |
+| `(_1-_2)` | `(x,y)->x-y` |
+| `((_+1)*2)` | `x->(x+1)*2` (inner parens group only) |
+| `(_+(_*2))` | `x->x+(x*2)` (inner parens group only) |
+| `contains(_,"ERROR")` | `x->contains(x,"ERROR")` |
+| `split(_," ")[2]` | `x->split(x," ")[2]` |
+| `a|(_+sum(b|(_*2)))` | `map(x->x+sum(map(y->y*2,b)), a)` |
+
+All `_` are one argument; `_1`,`_2` distinct. Mixing, `_0`, gaps, and
+placeholders with no enclosing function-forming group are `E_PLACEHOLDER`
+with position and suggestion.
+
+## 6. Variables, closures, memory
+
+`x=expr` assigns the nearest existing binding in enclosing scopes, else
+declares locally; `local x=expr` shadows explicitly; `const x=expr` cannot
+be reassigned (collection contents stay mutable). Collections are reference
+values: assignment/arguments share, mutation visible through aliases.
+`copy(x)` is shallow: new top collection, elements shared — except a direct
+self-reference to the copied root, which points to the copy; indirect
+cycles through nested collections still reference the original nested
+objects. Mutating the copy's top level never affects the original; mutating
+a shared nested element affects both. Closures capture by reference; the
+counter returns 1 2 3; loop variable is fresh per iteration; function
+declarations are hoisted in their block (mutual recursion), variables are
+not. Memory: instance arena with **weak** registry and accounting guards —
+temporaries freed normally, slots reused, only objects alive at teardown
+(cycles, host handles) force-cleared deterministically. No `RefCell` borrow
+held across user/native calls; re-entrancy is `E_REENTRANT`, never a panic.
+Cyclic collections: equality by visited pairs, display `[...]`/`{...}`,
+copy as above, diagnostics bounded.
+
+## 7. Numerics
+
+Overflow is `E_OVERFLOW`, never wraparound. `/` yields float; `//` floor
+division; `%` divisor's sign; division/modulo by zero `E_DIVZERO` (int and
+float). `^`: int^non-negative-int checked int, negative exponent float,
+`0^0=1`, `0^-1` error. `i64::MIN/-1=9223372036854775808.0`,
+`i64::MIN//-1` overflow, `i64::MIN%-1=0`. Literal magnitude `2^63` only
+under immediate unary minus. `int(float)` truncates, NaN/inf/out-of-range
+`E_CONVERT`. NaN/inf only from float ops; `-0.0` preserved, equals `0.0`,
+prints `"-0.0"`. Bit-exactness guaranteed for integer arithmetic and float
+`+ - * /`, not transcendentals. Reductions left-to-right; `+/` empty 0,
+`*/` empty 1, `fold(f,x)` empty `E_EMPTY`. Ranges inclusive, lazy, bounds
+evaluated once, step 0 `E_RANGE`, direction mismatch empty, safe at i64
+extremes, reversal never negates `i64::MIN` (direction + unsigned step).
+`len`/index/`first`/`last`/membership/reverse of a range are O(1).
+
+## 8. Collections, sequences, streams
+
+`list` materialized; `range` lazy re-iterable; `seq` lazy re-iterable
+transformation; `stream` lazy one-shot. Map/filter/vector ops: list→list,
+range/seq→seq, stream→stream; `list(x)` materializes. Both
+`+/(1..1000000000)^2` and `+/(1..1000000000|(_^2))` consume in O(1) extra
+memory and fail `E_OVERFLOW`. Re-iterating a `seq` re-runs its function:
+side effects repeat, captures read at iteration time, first error preserved
+per iteration. `count/sum/fold` consume without materializing. Lazy errors
+are observable when the failing element is pulled. Stream ownership: a
+stream value is a shared handle; `first(s)` pulls one element and leaves
+`s` open — a second `first(s)` returns the next element. `take/any/all`
+pull only what they need and leave the remainder. Resources close on
+exhaustion, on error (`E_STREAM_CLOSED` afterwards), or when the last
+reference is dropped — so a temporary `lines(path)` in a pipeline closes
+after early exit, while a stored stream stays open. Mutation during list
+iteration is `E_MUTATION`; reassigning the variable does not affect the
+ongoing iteration. Dicts preserve insertion order; keys are
+none/bool/int/float/str, `1`=`1.0` same key, `-0.0`=`0.0`, NaN `E_KEY_TYPE`.
+Stream memory O(1) in items, O(longest item).
+
+## 9. Errors and `??`
+
+Categories: syntax and programming (type, arity, undefined, overflow,
+div-zero, capability denied) never recoverable; operational (I/O,
+conversion, missing key/index/env) and `none` recoverable by `a ?? b`,
+lazy fallback, suppressed diagnostic via `last_error()`. No try/catch in v1.
+Diagnostics: stable code, span, message, suggestion; text and JSON.
+
+## 10. Standard library v1
+
+Pure: `len count count_true first last take drop sort reverse unique min max
+sum product fold map filter any all group_by keys values items get copy
+list append concat eq type str int float num upper lower split join trim
+contains starts_with ends_with replace abs floor ceil round sqrt is_nan
+is_inf last_error`. Semantics: `count` counts elements, `count_true` counts
+true in a mask; `append(list,x)` mutates and returns the list; `concat`
+pure; `+` is never concatenation; `split` is plain split, not CSV;
+`len(str)` code points O(1) via cached length; empty/error/laziness/
+complexity per primitive as specified in the historical 0C-bis table,
+unchanged except map/filter over range/seq → `seq`. Capability-gated:
+`stdin` (line stream), `lines(path)`, `read`, `write`, `list_dir`, `env`,
+`args`, `run(argv)` → `{"code","out","err"}` no shell, output capped with
+`"truncated"`, signal as `{"code":none,"signal":n}`, spawn failure
+operational; `exit(code)` raises `ExitSignal` in embedded mode, never kills
+the host.
+
+## 11. CLI and capabilities
+
+`zyq file.zyq`: no implicit print. `zyq -e 'expr'`: prints final expression
+value once if not `none`; explicit `>` never doubles. REPL prints each
+expression, last result `ans`. `zyq -`: program from stdin, `stdin` stream
+unavailable. `zyq expand`: desugared form + plan. `zyq check`: static
+syntax/scopes/capabilities; used capabilities need runtime observation.
+Diagnostics stderr, results stdout, exit 0/1/2, broken pipe clean exit 0,
+SIGINT 130. Capabilities required/granted/used are distinct; execution gets
+required ∩ granted; a script never grants itself anything. No manifest:
+CLI grants all, embedded grants pure computation only. Native host functions
+are trusted, outside confinement; deadlines are cooperative. Instances are
+strictly separated.
+
+## 12. Future extensions
+
+Modules, CSV/JSON, binary streams, regex, cycle collector, `freeze`,
+try/catch, static checker, bytecode VM, SIMD, parallel reductions under
+exact preservation, `compact`, Unicode operators. Each must justify a real
+gain. Not v1.
