@@ -465,6 +465,24 @@ mod tests {
     }
 
     #[test]
+    fn math_primitive_arity_respects_shadowing() {
+        let globals: HashSet<String> = ["clamp".to_string()].into_iter().collect();
+        let arities = HashMap::from([("clamp".to_string(), (3usize, Some(3usize)))]);
+        let options = CheckOptions {
+            globals: &globals,
+            capabilities: None,
+            capability_of: no_capability,
+            arities: &arities,
+        };
+        let program = Parser::parse_program("clamp(a,b,c,d)=a\n>clamp(1,2,3,4)").unwrap();
+        assert!(check_program(&program, &options).is_empty());
+        let program = Parser::parse_program("clamp(1,2)").unwrap();
+        let found = check_program(&program, &options);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, codes::ARITY);
+    }
+
+    #[test]
     fn break_inside_a_function_does_not_see_the_outer_loop() {
         let found = diagnostics("i:1..1 { f()={break}; f() }");
         assert_eq!(found.len(), 1);

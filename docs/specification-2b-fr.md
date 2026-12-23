@@ -169,11 +169,25 @@ surcharge binaire redondante.
 - `sign(n)` : -1, 0 ou 1 ; `sign(-0.0)` et `sign(0.0)` rendent 0 ;
   les infinis rendent -1 et 1 ; `sign(NaN)` est `E_DOMAIN`.
 - `mean(coll)` : résultat float ; `E_EMPTY` sur collection vide ;
-  un seul parcours dans l'ordre d'itération, mémoire auxiliaire O(1) ;
-  consomme les flux sans matérialiser ; accumulation flottante de
-  gauche à droite puis une division ; un résultat non fini issu
-  d'entrées finies est documenté au corpus ; NaN en entrée rend NaN,
-  jamais une valeur finie silencieuse.
+  `E_TYPE` sur un élément non numérique ; consomme sa collection une seule
+  fois (flux sans matérialiser), mémoire auxiliaire O(1). Chaque élément
+  est converti en f64, accumulé séquentiellement de gauche à droite depuis
+  `0.0`, puis divisé par le nombre d'éléments. IEEE 754 strict : aucune
+  réassociation, aucune stabilisation, aucun résultat fini artificiel.
+
+  | Entrée | Résultat |
+  |---|---|
+  | vide | `E_EMPTY` |
+  | élément non numérique | `E_TYPE` |
+  | un NaN | NaN (propagé) |
+  | un seul signe d'infini | cet infini est conservé |
+  | `+inf` et `-inf` | NaN |
+  | entrées finies dont l'accumulation déborde | résultat IEEE (souvent infini), documenté, jamais une valeur finie stabilisée |
+  | accumulation finie débordant en infini, puis infini de signe opposé | NaN (IEEE : `inf + (-inf)`) |
+  | sinon | somme accumulée / nombre |
+
+  `mean([1e16,1,-1e16])` vaut `0.0` (le `1` est perdu dans l'accumulation
+  gauche→droite), jamais une valeur réassociée.
 - `gcd(a, b)` : entiers uniquement ; résultat positif ou nul ;
   `gcd(0,0)=0` ; intermédiaires élargis ; `E_OVERFLOW` au-delà de i64.
 - `lcm(a, b)` : entiers uniquement ; résultat positif ou nul ; zéro

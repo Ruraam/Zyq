@@ -1822,3 +1822,19 @@ fn b4_lexical_paths() {
         0,
     );
 }
+
+#[test]
+fn b5_math_cli() {
+    assert_case("M01a", ">clamp(15,0,10)", Some("10"), None, 0);
+    assert_case(
+        "M02a",
+        ">sign(-3), sign(0), sign(3)",
+        Some("-1 0 1"),
+        None,
+        0,
+    );
+    assert_case("M03a", ">mean([1,2,3,4])", Some("2.5"), None, 0);
+    assert_case("M04a", ">gcd(12,18), lcm(4,6)", Some("6 12"), None, 0);
+    assert_case("M01c", "clamp(5,10,0)", None, Some("E_RANGE"), 1);
+    assert_case("M03b", "mean([])", None, Some("E_EMPTY"), 1);
+}

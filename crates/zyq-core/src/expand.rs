@@ -660,6 +660,10 @@ fn call_fact(name: &str, declared: &HashSet<String>) -> Option<Fact> {
         "exists" | "is_file" | "is_dir" => "call: one metadata lookup, O(1) host operation",
         "basename" | "dirname" => "call: lexical O(length) scan and bounded result copy",
         "join_path" => "call join_path: lexical O(components + total length) time and memory",
+        "clamp" => "call clamp: eager, O(1), exact int/float comparisons, returns the selected value unchanged",
+        "sign" => "call sign: eager, O(1)",
+        "mean" => "call mean: consumes once, O(n), O(1) auxiliary memory, sequential IEEE accumulation",
+        "gcd" | "lcm" => "call gcd/lcm: O(log min(|a|,|b|)) Euclidean steps",
         _ => return None,
     };
     Some(static_fact(text))
@@ -889,6 +893,19 @@ mod tests {
         assert!(out.contains("lexical"), "{out}");
         let out = expanded(r#">join_path(["a","b"])"#);
         assert!(out.contains("total length"), "{out}");
+    }
+
+    #[test]
+    fn math_primitive_complexities() {
+        let out = expanded(">mean(1..10)");
+        assert!(out.contains("O(1) auxiliary"), "{out}");
+        let out = expanded(">gcd(1,2)");
+        assert!(out.contains("Euclidean"), "{out}");
+        let out = expanded(">clamp(1,0,2)");
+        assert!(
+            out.contains("returns the selected value unchanged"),
+            "{out}"
+        );
     }
 
     #[test]

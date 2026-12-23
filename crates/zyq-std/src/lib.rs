@@ -85,6 +85,11 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("basename", 1, Some(1), basename);
     engine.register_native("dirname", 1, Some(1), dirname);
     engine.register_native("join_path", 1, Some(1), join_path);
+    engine.register_native("clamp", 3, Some(3), clamp);
+    engine.register_native("sign", 1, Some(1), sign);
+    engine.register_native("mean", 1, Some(1), mean);
+    engine.register_native("gcd", 2, Some(2), gcd);
+    engine.register_native("lcm", 2, Some(2), lcm);
     engine.register_native("abs", 1, Some(1), abs);
     engine.register_native("floor", 1, Some(1), floor);
     engine.register_native("ceil", 1, Some(1), ceil);
@@ -1261,6 +1266,125 @@ fn sqrt(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
         }
         other => Err(type_error(span, "a number", other.type_name())),
     }
+}
+
+fn is_nan_value(value: &Value) -> bool {
+    matches!(value, Value::Float(f) if f.is_nan())
+}
+
+fn number_f64(value: &Value, span: Span) -> Result<f64, Diagnostic> {
+    match value {
+        Value::Int(i) => Ok(*i as f64),
+        Value::Float(f) => Ok(*f),
+        other => Err(type_error(span, "a number", other.type_name())),
+    }
+}
+
+fn int_only(value: &Value, span: Span) -> Result<i64, Diagnostic> {
+    match value {
+        Value::Int(i) => Ok(*i),
+        other => Err(type_error(span, "an int", other.type_name())),
+    }
+}
+
+fn gcd_wide(engine: &mut Engine, a: i64, b: i64, span: Span) -> Result<i128, Diagnostic> {
+    // Widened intermediates: |i64::MIN| does not fit in i64.
+    let mut x = (a as i128).abs();
+    let mut y = (b as i128).abs();
+    while y != 0 {
+        engine.checkpoint(span)?;
+        let remainder = x % y;
+        x = y;
+        y = remainder;
+    }
+    Ok(x)
+}
+
+fn clamp(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    for arg in args.iter().take(3) {
+        if is_nan_value(arg) {
+            return Err(err(codes::DOMAIN, "clamp does not accept NaN", span));
+        }
+        if !arg.is_number() {
+            return Err(type_error(span, "a number", arg.type_name()));
+        }
+    }
+    let (value, min, max) = (&args[0], &args[1], &args[2]);
+    if engine.compare_order(min, max, span)? == std::cmp::Ordering::Greater {
+        return Err(err(
+            codes::RANGE,
+            "clamp minimum is greater than maximum",
+            span,
+        ));
+    }
+    if engine.compare_order(value, min, span)? == std::cmp::Ordering::Less {
+        return Ok(min.clone());
+    }
+    if engine.compare_order(value, max, span)? == std::cmp::Ordering::Greater {
+        return Ok(max.clone());
+    }
+    Ok(value.clone())
+}
+
+fn sign(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Int(i) => Ok(Value::Int(i.signum())),
+        Value::Float(f) => {
+            if f.is_nan() {
+                return Err(err(codes::DOMAIN, "sign of NaN", span));
+            }
+            Ok(Value::Int(if *f > 0.0 {
+                1
+            } else if *f < 0.0 {
+                -1
+            } else {
+                0
+            }))
+        }
+        other => Err(type_error(span, "a number", other.type_name())),
+    }
+}
+
+fn mean(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut iter = engine.iterate(&args[0])?;
+    let mut sum = 0.0f64;
+    let mut count = 0u64;
+    while let Some(item) = engine.next_item(&mut iter)? {
+        let value = number_f64(&item, span)?;
+        sum += value;
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| err(codes::OVERFLOW, "mean element count overflow", span))?;
+        if count.is_multiple_of(256) {
+            engine.checkpoint(span)?;
+        }
+    }
+    if count == 0 {
+        return Err(err(codes::EMPTY, "mean of an empty collection", span));
+    }
+    Ok(Value::Float(sum / count as f64))
+}
+
+fn gcd(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let a = int_only(&args[0], span)?;
+    let b = int_only(&args[1], span)?;
+    let value = gcd_wide(engine, a, b, span)?;
+    i64::try_from(value)
+        .map(Value::Int)
+        .map_err(|_| err(codes::OVERFLOW, "gcd result exceeds i64", span))
+}
+
+fn lcm(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let a = int_only(&args[0], span)?;
+    let b = int_only(&args[1], span)?;
+    if a == 0 || b == 0 {
+        return Ok(Value::Int(0));
+    }
+    let common = gcd_wide(engine, a, b, span)?;
+    let value = (a as i128).abs() / common * (b as i128).abs();
+    i64::try_from(value)
+        .map(Value::Int)
+        .map_err(|_| err(codes::OVERFLOW, "lcm result exceeds i64", span))
 }
 
 fn is_nan(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

@@ -664,3 +664,30 @@ fn b4_join_path_requires_a_real_list_of_strings() {
         codes::TYPE
     );
 }
+
+#[test]
+fn m03_mean_consumes_the_stream_once() {
+    let state = state_with_stdin(&["1", "2", "3"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, ">mean(stdin|num), count(stdin)").unwrap(),
+        "2.0 0"
+    );
+
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(
+        eval(engine, r#"mean(lines("/absent.txt")) ?? 0"#).unwrap(),
+        "0"
+    );
+}
+
+#[test]
+fn first_on_an_exhausted_stream_is_empty_error() {
+    let state = state_with_stdin(&["1"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    let error = eval(engine, "list(stdin); first(stdin)").unwrap_err();
+    assert_eq!(error.code, codes::EMPTY);
+}
