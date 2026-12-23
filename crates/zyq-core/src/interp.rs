@@ -509,7 +509,10 @@ impl Engine {
                 let mut rendered = Vec::with_capacity(exprs.len());
                 for expr in exprs {
                     let value = self.eval(expr, env)?;
-                    rendered.push(self.format_value(&value).map_err(Signal::Error)?);
+                    rendered.push(
+                        self.format_value(&value)
+                            .map_err(|diagnostic| Signal::Error(diagnostic.localize(expr.span)))?,
+                    );
                 }
                 self.output
                     .line(&rendered.join(" "))
@@ -568,7 +571,9 @@ impl Engine {
                 let source_value = self.eval(source, env)?;
                 let mut iter = self.make_iter(&source_value).map_err(Signal::Error)?;
                 loop {
-                    let item = self.next_item(&mut iter).map_err(Signal::Error)?;
+                    let item = self
+                        .next_item(&mut iter)
+                        .map_err(|diagnostic| Signal::Error(diagnostic.localize(source.span)))?;
                     let Some(item) = item else {
                         break;
                     };
@@ -630,7 +635,9 @@ impl Engine {
                         StringPiece::Text(part) => text.push_str(part),
                         StringPiece::Expr(expr) => {
                             let value = self.eval(expr, env)?;
-                            text.push_str(&self.format_value(&value).map_err(Signal::Error)?);
+                            text.push_str(&self.format_value(&value).map_err(|diagnostic| {
+                                Signal::Error(diagnostic.localize(expr.span))
+                            })?);
                         }
                     }
                 }
@@ -1179,7 +1186,13 @@ impl Engine {
             ReduceOp::Sum => Value::Int(0),
             ReduceOp::Product => Value::Int(1),
         };
-        while let Some(item) = self.next_item(&mut iter)? {
+        loop {
+            let item = self
+                .next_item(&mut iter)
+                .map_err(|diagnostic| diagnostic.localize(span))?;
+            let Some(item) = item else {
+                break;
+            };
             let bin = match op {
                 ReduceOp::Sum => BinOp::Add,
                 ReduceOp::Product => BinOp::Mul,
@@ -1377,7 +1390,13 @@ impl Engine {
             }
             Value::Seq(_) | Value::Stream(_) => {
                 let mut iter = self.make_iter(collection)?;
-                while let Some(item) = self.next_item(&mut iter)? {
+                loop {
+                    let item = self
+                        .next_item(&mut iter)
+                        .map_err(|diagnostic| diagnostic.localize(span))?;
+                    let Some(item) = item else {
+                        break;
+                    };
                     if self.equal(needle, &item, span)? {
                         return Ok(Value::Bool(true));
                     }
@@ -1946,25 +1965,26 @@ impl Engine {
         if core.failed.get() {
             return Err(stream_closed_error(core.span));
         }
-        let result = self.stream_next_inner(core);
-        match &result {
-            Ok(Some(_)) => {}
+        match self.stream_next_inner(core) {
+            Ok(Some(value)) => Ok(Some(value)),
             Ok(None) => {
                 // Exhausted: release the source chain.
                 if let Ok(mut kind) = core.kind.try_borrow_mut() {
                     *kind = StreamKind::Closed;
                 }
+                Ok(None)
             }
-            Err(_) => {
+            Err(diagnostic) => {
                 // Any error poisons the derived stream and releases its
-                // resources; later pulls are E_STREAM_CLOSED.
+                // resources; later pulls are E_STREAM_CLOSED. Never
+                // overwrite an existing span.
                 core.failed.set(true);
                 if let Ok(mut kind) = core.kind.try_borrow_mut() {
                     *kind = StreamKind::Closed;
                 }
+                Err(diagnostic.localize(core.span))
             }
         }
-        result
     }
 
     fn stream_next_inner(&mut self, core: &Rc<StreamCore>) -> Result<Option<Value>, Diagnostic> {
@@ -3278,5 +3298,30 @@ mod lot2_core_tests {
         assert_eq!(error.code, codes::IO);
         assert_eq!(error.span.start, 1, "span of the consuming call");
         assert!(error.span.end > error.span.start);
+    }
+    #[test]
+    fn loop_and_reduction_localize_deferred_errors() {
+        let pulls = Rc::new(Cell::new(0));
+        let dropped = Rc::new(Cell::new(false));
+
+        let mut engine = Engine::new();
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::IO)], &pulls, &dropped),
+            Span::default(),
+        );
+        engine.set_global("s", stream);
+        let error = engine.run("i:s { >i }").unwrap_err();
+        assert_eq!(error.code, codes::IO);
+        assert_eq!(error.span.start, 2, "span of the iteration source");
+
+        let mut engine = Engine::new();
+        let stream = engine.make_line_stream(
+            fake(vec![Err(codes::IO)], &pulls, &dropped),
+            Span::default(),
+        );
+        engine.set_global("s", stream);
+        let error = engine.run(">+/s").unwrap_err();
+        assert_eq!(error.code, codes::IO);
+        assert_eq!(error.span.start, 1, "span of the reduction");
     }
 }

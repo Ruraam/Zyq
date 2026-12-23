@@ -1126,3 +1126,21 @@ fn bug07_usage_errors_respect_json() {
         assert!(err.contains("E_USAGE"), "{args:?}: {err}");
     }
 }
+
+#[test]
+fn bug06_residual_loop_and_reduction_spans() {
+    let output = run_with_stdin_bytes(&["--json", "-e", "x=1; i:stdin { >i }"], b"ok\n\xff");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ok\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("\"start\":7"), "{err}");
+    assert!(err.contains("\"end\":12"), "{err}");
+    assert!(err.contains("\"column\":8"), "{err}");
+
+    let output = run_with_stdin_bytes(&["--json", "-e", "x=1; >+/(stdin|num)"], b"1\n\xff");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("\"start\":9"), "{err}");
+    assert!(err.contains("\"end\":18"), "{err}");
+    assert!(err.contains("\"column\":10"), "{err}");
+}

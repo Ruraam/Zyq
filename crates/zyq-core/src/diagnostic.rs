@@ -175,3 +175,16 @@ impl std::fmt::Display for Diagnostic {
 }
 
 impl std::error::Error for Diagnostic {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn localize_never_overwrites_an_existing_span() {
+        let located = Diagnostic::runtime(codes::IO, "x", Span::new(5, 6));
+        assert_eq!(located.localize(Span::new(1, 2)).span, Span::new(5, 6));
+        let unlocated = Diagnostic::runtime(codes::IO, "x", Span::default());
+        assert_eq!(unlocated.localize(Span::new(1, 2)).span, Span::new(1, 2));
+    }
+}
