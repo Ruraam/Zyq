@@ -2234,3 +2234,74 @@ fn d4_run_timeout_releases_resources() {
         .expect("fd count");
     assert!(count < 20, "descriptors leaked: {count}");
 }
+
+// ---------------------------------------------------------------------------
+// D4-bis: timeout without joining descendant pipes, per-entry REPL budget
+// ---------------------------------------------------------------------------
+
+#[test]
+fn d4_bis_timeout_returns_without_joining_descendant_pipes() {
+    let started = std::time::Instant::now();
+    let output = zyq(&[
+        "--run-timeout",
+        "100",
+        "-e",
+        r#"run(["sh","-c","sleep 2 & wait"])"#,
+    ]);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "run() waited for the descendant: {elapsed:?}"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_TIMEOUT"));
+}
+
+#[test]
+fn d4_bis_repl_budget_is_per_entry() {
+    let output = run_with_stdin(
+        &["--repl", "--fuel", "20"],
+        ">count(1..10)\n>count(1..10)\n",
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "10\n10\n",
+        "fuel is not reset per entry: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let output = run_with_stdin(&["--repl", "--deadline", "10"], "mean(1..5000000)\n1+1\n");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("2\n"),
+        "deadline is not reset per entry: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn d4_bis_strict_option_values() {
+    for option in ["--fuel", "--memory", "--deadline", "--run-timeout"] {
+        for value in ["-1", "+1", "1_0", " 1", "18446744073709551616"] {
+            let output = zyq(&[option, value, "-e", "1"]);
+            assert_eq!(output.status.code(), Some(2), "{option} {value}");
+        }
+    }
+
+    let output = zyq(&["--fuel", "0", "-e", "1+1"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_FUEL"));
+
+    let output = zyq(&["--deadline", "0", "-e", "1+1"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_DEADLINE"));
+}
+
+#[test]
+fn d4_bis_limits_apply_to_script_files() {
+    let dir = TempDir::new("d4-script");
+    let script = dir.join("s.zyq");
+    std::fs::write(&script, ">1+1\n").unwrap();
+    let output = zyq(&["--fuel", "100", script.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+}

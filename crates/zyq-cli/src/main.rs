@@ -342,10 +342,17 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
 }
 
 fn parse_u64(value: &str, option: &str, json: bool) -> Result<u64, i32> {
+    let strict = !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
+    if !strict {
+        return Err(usage_error(
+            json,
+            &format!("zyq: {option} expects a non-negative integer, got `{value}`"),
+        ));
+    }
     value.parse::<u64>().map_err(|_| {
         usage_error(
             json,
-            &format!("zyq: {option} expects a non-negative integer, got `{value}`"),
+            &format!("zyq: {option} value is out of range: `{value}`"),
         )
     })
 }
@@ -488,6 +495,13 @@ fn run_repl(
         match zyq_core::parser::Parser::parse_program(&buffer) {
             Ok(_) => {
                 let source = std::mem::take(&mut buffer);
+                // Budget per entry, not per session.
+                if let Some(fuel) = limits.fuel {
+                    engine.set_fuel(fuel);
+                }
+                if let Some(deadline) = limits.deadline {
+                    engine.set_deadline_after(deadline);
+                }
                 match engine.run(&source) {
                     Ok(outcome) => {
                         if let Some(exit) = outcome.exit {
@@ -876,9 +890,17 @@ impl Host for CliHost {
         })?;
         let out_reader = std::thread::spawn(move || read_capped(stdout));
         let err_reader = std::thread::spawn(move || read_capped(stderr));
-        let status = wait_with_timeout(&mut child, self.run_timeout, program);
-        // Always drain and join the readers before returning, so pipes and
-        // buffers are released even after a timeout.
+        let status = match wait_with_timeout(&mut child, self.run_timeout, program) {
+            Ok(status) => status,
+            Err(diagnostic) => {
+                // On timeout (or wait failure) return immediately: a
+                // descendant may still hold the pipes open, and joining the
+                // readers would block until it exits. The child has been
+                // killed and reaped; the detached readers end when the last
+                // pipe holder closes.
+                return Err(diagnostic);
+            }
+        };
         let (out, out_truncated, out_error) = out_reader.join().map_err(|_| {
             Diagnostic::runtime(codes::INTERNAL, "stdout reader panicked", Span::default())
         })?;
@@ -891,7 +913,6 @@ impl Host for CliHost {
         if let Some(error) = err_error {
             return Err(io_error("cannot read stderr of", program, &error));
         }
-        let status = status?;
         use std::os::unix::process::ExitStatusExt;
         Ok(ProcessOutput {
             code: status.code().map(i64::from),
@@ -916,7 +937,13 @@ fn wait_with_timeout(
             .wait()
             .map_err(|error| io_error("cannot wait for", program, &error));
     };
-    let deadline = std::time::Instant::now() + limit;
+    let Some(deadline) = std::time::Instant::now().checked_add(limit) else {
+        return Err(Diagnostic::runtime(
+            codes::RANGE,
+            "run timeout is too large for the monotonic clock",
+            Span::default(),
+        ));
+    };
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),

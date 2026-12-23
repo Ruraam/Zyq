@@ -673,7 +673,8 @@ impl Engine {
     }
 
     pub fn set_deadline_after(&mut self, duration: std::time::Duration) {
-        self.deadline = Some(Instant::now() + duration);
+        // An unrepresentable deadline is not installed (no panic).
+        self.deadline = Instant::now().checked_add(duration);
     }
 
     pub fn set_memory_limit(&mut self, bytes: Option<usize>) {
