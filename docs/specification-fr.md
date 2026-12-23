@@ -185,7 +185,13 @@ absente ou invalide = erreur d'usage (sortie 2), jamais de repli
 silencieux. `--run-timeout` tue et récupère l'enfant direct à expiration et
 rend un `E_TIMEOUT` opérationnel récupérable ; les descendants ne sont pas
 signalés et peuvent garder des pipes ouverts (limite documentée). SIGINT et
-pipe fermé inchangés.
+pipe fermé inchangés. Dans le REPL, `--fuel` et `--deadline` sont
+réappliqués avant chaque entrée : le budget est par entrée, pas par
+session. L'échéance de `--run-timeout` est calculée avant le lancement de
+l'enfant direct, de sorte que le temps de lancement est inclus dans le
+budget de délai ; l'expiration est vérifiée avant l'acceptation d'un
+statut de fin, si bien qu'un `--run-timeout 0` (déjà expiré au lancement)
+rend `E_TIMEOUT` même pour un enfant terminé immédiatement.
 
 `--json` rend les diagnostics en JSON sur stderr (`code`, `message`,
 `phase`, `span` en offsets UTF-8 avec ligne et colonne en points de code base
@@ -224,7 +230,10 @@ capacités sont accordées par l'hôte uniquement. Les fonctions natives de
 l'hôte sont du code de confiance hors confinement ; une réentrée de `run`
 est `E_REENTRANT`, jamais une panique. Fuel, échéance et limite mémoire
 approximative optionnels arrêtent un programme emballé par
-`E_FUEL`/`E_DEADLINE`/`E_MEMORY` ; le budget est revérifié au début de
+`E_FUEL`/`E_DEADLINE`/`E_MEMORY` ; `set_deadline_after` ne prolonge ni
+n'efface jamais une échéance existante (seul un candidat plus précoce la
+resserre, et un candidat non représentable la laisse intacte) ;
+`set_deadline` est le remplacement explicite. Le budget est revérifié au début de
 chaque évaluation et à chaque élément de flux/collection, et le contrôle
 mémoire inclut les matérialisations en cours. Un appel natif bloquant
 n'est pas préempté. Le budget de profondeur d'appel est configurable. Les

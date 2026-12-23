@@ -2178,7 +2178,8 @@ fn d4_cli_limits_are_validated_and_applied() {
         vec!["--fuel", "x", "-e", "1"],
         vec!["--memory", "x", "-e", "1"],
         vec!["--deadline", "x", "-e", "1"],
-        vec!["--run-timeout", "0", "-e", "1"],
+        // D6-bis: --run-timeout 0 is a valid immediate timeout, not a
+        // usage error (exercised in d4_run_timeout_releases_resources).
         vec!["--run-timeout", "x", "-e", "1"],
         vec!["--fuel"],
     ] {
@@ -2198,6 +2199,18 @@ fn d4_cli_limits_are_validated_and_applied() {
 
 #[test]
 fn d4_run_timeout_releases_resources() {
+    // D6-bis, deterministic: with --run-timeout 0 the deadline computed
+    // before spawn is already expired when spawn() returns, so even an
+    // immediately finished child must not be accepted. (Bitingly fails
+    // if wait_with_timeout accepts try_wait() status before checking.)
+    let output = zyq(&["--run-timeout", "0", "-e", r#"run(["true"])"#]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_TIMEOUT"));
+
+    let output = zyq(&["--run-timeout", "0", "-e", r#"run(["true"]) ?? "timeout""#]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "timeout\n");
+
     let started = std::time::Instant::now();
     let output = zyq(&[
         "--run-timeout",
@@ -2299,10 +2312,23 @@ fn d4_bis_strict_option_values() {
 
 #[test]
 fn d4_bis_limits_apply_to_script_files() {
+    // D6 reliquat — biting form: the script must exceed the fuel budget,
+    // so this fails if limits stop being applied to script files (the
+    // previous `>1+1` under `--fuel 100` passed either way). The same
+    // script without a limit is the finite control case.
     let dir = TempDir::new("d4-script");
     let script = dir.join("s.zyq");
-    std::fs::write(&script, ">1+1\n").unwrap();
-    let output = zyq(&["--fuel", "100", script.to_str().unwrap()]);
+    std::fs::write(&script, ">count(1..1000000)\n").unwrap();
+
+    let output = zyq(&["--fuel", "4", script.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_FUEL"));
+
+    let output = zyq(&["--deadline", "1", script.to_str().unwrap()]);
+    assert!(output.status.code() == Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_DEADLINE"));
+
+    let output = zyq(&[script.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1000000\n");
 }

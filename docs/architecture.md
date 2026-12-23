@@ -13,6 +13,14 @@ potentielles), interpréteur de référence, diagnostics structurés texte et
 JSON. L'AST résolu ou une IR indépendante est la frontière vers une future
 VM, sans réécriture du langage.
 
+Interpréteur : le module `interp` est découpé (D6, sans changement de
+comportement) en `mod.rs` (types, `Engine`, configuration, run, budgets),
+`exec` (exécution et appels), `ops` (opérateurs, comparaison, égalité),
+`collections` (index, dictionnaires, matérialisation), `construct`
+(allocations), `streams` (itération et flux paresseux), `values`
+(affichage et conversion hôte) et `helpers` (environnements, plans de
+flux, erreurs, arithmétique), avec les tests dans `interp/tests.rs`.
+
 Valeurs :
 
 ```rust

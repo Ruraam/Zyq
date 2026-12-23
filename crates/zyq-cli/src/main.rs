@@ -225,9 +225,8 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
                     return Err(usage_error(json, "zyq: --run-timeout requires a value"));
                 };
                 let millis = parse_u64(value, "--run-timeout", json)?;
-                if millis == 0 {
-                    return Err(usage_error(json, "zyq: --run-timeout must be positive"));
-                }
+                // 0 is accepted: the deadline expires at spawn time, so
+                // every run() call times out (see wait_with_timeout).
                 limits.run_timeout = Some(std::time::Duration::from_millis(millis));
                 index += 2;
             }
@@ -442,6 +441,16 @@ fn spawn_repl(json: bool, args: Vec<String>, granted: HashSet<Capability>, limit
     }
 }
 
+/// (Re-)arms the REPL deadline as an explicit absolute deadline.
+/// `set_deadline_after` never loosens an existing deadline, so the
+/// per-entry REPL budget must replace it through `set_deadline`.
+/// An unrepresentable duration leaves the current deadline untouched.
+fn apply_repl_deadline(engine: &mut Engine, duration: std::time::Duration) {
+    if let Some(at) = std::time::Instant::now().checked_add(duration) {
+        engine.set_deadline(at);
+    }
+}
+
 fn run_repl(
     json: bool,
     args: Vec<String>,
@@ -461,7 +470,7 @@ fn run_repl(
         engine.set_memory_limit(Some(memory));
     }
     if let Some(deadline) = limits.deadline {
-        engine.set_deadline_after(deadline);
+        apply_repl_deadline(&mut engine, deadline);
     }
     let run_timeout = limits.run_timeout;
     engine.set_host(Box::new(CliHost { run_timeout }));
@@ -500,7 +509,7 @@ fn run_repl(
                     engine.set_fuel(fuel);
                 }
                 if let Some(deadline) = limits.deadline {
-                    engine.set_deadline_after(deadline);
+                    apply_repl_deadline(&mut engine, deadline);
                 }
                 match engine.run(&source) {
                     Ok(outcome) => {
@@ -875,6 +884,23 @@ impl Host for CliHost {
                 &std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty argv"),
             ));
         };
+        // The run deadline is computed before spawn: spawning (fork/exec
+        // and reader-thread setup) is inside the timeout budget. An
+        // unrepresentable timeout fails before any child exists.
+        let deadline =
+            match self.run_timeout {
+                Some(limit) => Some(std::time::Instant::now().checked_add(limit).ok_or_else(
+                    || {
+                        Diagnostic::runtime(
+                            codes::RANGE,
+                            "run timeout is too large for the monotonic clock",
+                            Span::default(),
+                        )
+                    },
+                )?),
+                None => None,
+            };
+        let limit = self.run_timeout.unwrap_or_default();
         let mut child = Command::new(program)
             .args(&argv[1..])
             .stdin(Stdio::null())
@@ -890,7 +916,7 @@ impl Host for CliHost {
         })?;
         let out_reader = std::thread::spawn(move || read_capped(stdout));
         let err_reader = std::thread::spawn(move || read_capped(stderr));
-        let status = match wait_with_timeout(&mut child, self.run_timeout, program) {
+        let status = match wait_with_timeout(&mut child, deadline, limit, program) {
             Ok(status) => status,
             Err(diagnostic) => {
                 // On timeout (or wait failure) return immediately: a
@@ -924,39 +950,47 @@ impl Host for CliHost {
     }
 }
 
-/// Waits for the direct child, killing and reaping it on timeout. Only the
-/// direct child is signalled: descendants that keep the pipes open are a
-/// documented limit.
+fn timeout_diagnostic(limit: std::time::Duration) -> Diagnostic {
+    Diagnostic::runtime(
+        codes::TIMEOUT,
+        format!("process timed out after {} ms", limit.as_millis()),
+        Span::default(),
+    )
+    .recoverable()
+}
+
+/// Waits for the direct child until `deadline` (computed by the caller
+/// before spawn, so spawn time counts), killing and reaping it on
+/// expiry. The deadline is checked before a finished status is
+/// accepted: if it expires during spawn or reader setup, an already
+/// finished child still times out. Only the direct child is signalled:
+/// descendants that keep the pipes open are a documented limit. With
+/// no deadline it simply waits; `limit` is only used for the timeout
+/// message.
 fn wait_with_timeout(
     child: &mut std::process::Child,
-    timeout: Option<std::time::Duration>,
+    deadline: Option<std::time::Instant>,
+    limit: std::time::Duration,
     program: &str,
 ) -> Result<std::process::ExitStatus, Diagnostic> {
-    let Some(limit) = timeout else {
+    let Some(deadline) = deadline else {
         return child
             .wait()
             .map_err(|error| io_error("cannot wait for", program, &error));
     };
-    let Some(deadline) = std::time::Instant::now().checked_add(limit) else {
-        return Err(Diagnostic::runtime(
-            codes::RANGE,
-            "run timeout is too large for the monotonic clock",
-            Span::default(),
-        ));
-    };
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
+            Ok(Some(status)) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(timeout_diagnostic(limit));
+                }
+                return Ok(status);
+            }
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(Diagnostic::runtime(
-                        codes::TIMEOUT,
-                        format!("process timed out after {} ms", limit.as_millis()),
-                        Span::default(),
-                    )
-                    .recoverable());
+                    return Err(timeout_diagnostic(limit));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
