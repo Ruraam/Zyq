@@ -171,6 +171,25 @@ impl<'a> Parser<'a> {
         Diagnostic::syntax(code, message, span)
     }
 
+    /// Shared recursion budget for every nested construct (expressions,
+    /// unary chains, blocks, statements, else-if, interpolations).
+    fn enter_depth(&mut self, span: Span) -> Result<(), Diagnostic> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.depth -= 1;
+            return Err(self.err(
+                codes::SYNTAX,
+                format!("syntax nesting is too deep (limit {MAX_DEPTH})"),
+                span,
+            ));
+        }
+        Ok(())
+    }
+
+    fn leave_depth(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
     // -- statements --------------------------------------------------------
 
     fn program(mut self) -> Result<Program, Diagnostic> {
@@ -201,6 +220,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_block(&mut self) -> Result<Block, Diagnostic> {
+        self.enter_depth(self.peek().span)?;
+        let result = self.parse_block_inner();
+        self.leave_depth();
+        result
+    }
+
+    fn parse_block_inner(&mut self) -> Result<Block, Diagnostic> {
         let l = self.expect(&TokenKind::LBrace, "`{`")?;
         let saved_forming = std::mem::replace(&mut self.forming, false);
         self.groups.push(Group::barrier(l.span));
@@ -229,6 +255,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_statement(&mut self) -> Result<Stmt, Diagnostic> {
+        self.enter_depth(self.peek().span)?;
+        let result = self.parse_statement_inner();
+        self.leave_depth();
+        result
+    }
+
+    fn parse_statement_inner(&mut self) -> Result<Stmt, Diagnostic> {
         if self.at(&TokenKind::Gt) {
             return self.parse_emit();
         }
@@ -307,6 +340,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_if_statement(&mut self) -> Result<Stmt, Diagnostic> {
+        self.enter_depth(self.peek().span)?;
+        let result = self.parse_if_statement_inner();
+        self.leave_depth();
+        result
+    }
+
+    fn parse_if_statement_inner(&mut self) -> Result<Stmt, Diagnostic> {
         let if_tok = self.bump();
         self.skip_newlines();
         let cond = self.parse_expr()?;
@@ -459,17 +499,9 @@ impl<'a> Parser<'a> {
     // -- expressions -------------------------------------------------------
 
     fn parse_expr(&mut self) -> Result<Expr, Diagnostic> {
-        self.depth += 1;
-        if self.depth > MAX_DEPTH {
-            self.depth -= 1;
-            return Err(self.err(
-                codes::SYNTAX,
-                "expression nesting is too deep",
-                self.peek().span,
-            ));
-        }
+        self.enter_depth(self.peek().span)?;
         let result = self.parse_coalesce();
-        self.depth -= 1;
+        self.leave_depth();
         result
     }
 
@@ -802,6 +834,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
+        self.enter_depth(self.peek().span)?;
+        let result = self.parse_unary_inner();
+        self.leave_depth();
+        result
+    }
+
+    fn parse_unary_inner(&mut self) -> Result<Expr, Diagnostic> {
         match self.peek().kind {
             TokenKind::Minus => {
                 let minus = self.peek().span;
@@ -1010,6 +1049,8 @@ impl<'a> Parser<'a> {
     fn parse_interpolation(&self, span: Span) -> Result<Expr, Diagnostic> {
         let toks = tokenize_range(self.src, span)?;
         let mut sub = Parser::new(self.src, &toks);
+        // Interpolations share the outer parser's recursion budget.
+        sub.depth = self.depth;
         sub.skip_newlines();
         let expr = sub.parse_expr()?;
         sub.skip_newlines();
@@ -1421,6 +1462,74 @@ fn continuation_after(kind: &TokenKind) -> bool {
             | TokenKind::LBracket
             | TokenKind::LBrace
     )
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::Parser;
+    use crate::diagnostic::codes;
+
+    fn interpolation(n: usize) -> String {
+        let mut source = "1".to_string();
+        for _ in 0..n {
+            source = format!("\"x{{{source}}}\"");
+        }
+        source
+    }
+
+    fn deep_cases(n: usize) -> Vec<(&'static str, String)> {
+        vec![
+            ("parens", format!("{}1{}", "(".repeat(n), ")".repeat(n))),
+            ("lists", format!("{}1{}", "[".repeat(n), "]".repeat(n))),
+            (
+                "dicts",
+                format!(">{}1{}", "{\"a\":".repeat(n), "}".repeat(n)),
+            ),
+            ("calls", format!("{}1{}", "f(".repeat(n), ")".repeat(n))),
+            ("unary", format!("{}1", "-".repeat(n))),
+            ("power", format!("{}2", "2^".repeat(n))),
+            ("blocks", format!("{}1{}", "{".repeat(n), "}".repeat(n))),
+            ("interpolation", interpolation(n)),
+            (
+                "else-if",
+                format!("if true {{1}} {}else {{2}}", "else if true {1} ".repeat(n)),
+            ),
+            ("lambda", format!("{}1", "()->".repeat(n))),
+            ("iteration", format!("{}1", "i:1..2 ".repeat(n))),
+        ]
+    }
+
+    #[test]
+    fn deep_constructs_are_rejected_structurally() {
+        // The documented limits assume at least 8 MiB of stack; the default
+        // test thread is smaller, so this mirrors an embedding host.
+        let failures = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let mut failures = Vec::new();
+                for (name, source) in deep_cases(200) {
+                    match Parser::parse_program(&source) {
+                        Err(error)
+                            if error.code == codes::SYNTAX && error.message.contains("nesting") => {
+                        }
+                        Err(error) => failures.push(format!("{name}: unexpected error {error}")),
+                        Ok(_) => failures.push(format!("{name}: parsed unexpectedly")),
+                    }
+                }
+                failures
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn moderate_nesting_still_parses() {
+        for (name, source) in deep_cases(20) {
+            Parser::parse_program(&source).unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+    }
 }
 
 #[cfg(test)]
