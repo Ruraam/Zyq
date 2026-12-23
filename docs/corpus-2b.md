@@ -6,7 +6,7 @@ spécification 2B, pas contre l'implémentation.
 
 ## B1 JSON — valides
 
-- `>from_json("{\"a\":1,\"b\":[true,null]}")` → `{"a": 1, "b": [true, none]}`
+- `>from_json("\{\"a\":1,\"b\":[true,null]}")` → `{"a": 1, "b": [true, none]}`
 - `>to_json({"a":1,"b":[true,none]})` → `{"a":1,"b":[true,null]}`
 - `>from_json("9007199254740993")` → `9007199254740993` (exact, >2^53)
 - `>from_json("\"héllo\\n\"")` → chaîne avec saut de ligne
@@ -17,11 +17,12 @@ spécification 2B, pas contre l'implémentation.
 
 - `to_json({1:"x"})` → erreur structurée (clé non textuelle)
 - `d={}; d["self"]=d; to_json(d)` → erreur structurée (cycle)
-- `to_json(0/0)` impossible (division par zéro) ; NaN construit par
-  voie documentée → refus, jamais `null`
-- `from_json("{\"a\":1,\"a\":2}")` → erreur (clé dupliquée)
+- NaN construit réellement : `x=1e308*10.0; n=x-x; >is_nan(n)` →
+  `true` ; puis `to_json(n)` → refus `E_JSON`, jamais `null` ;
+  `sign(n)` → `E_DOMAIN`
+- `from_json("\{\"a\":1,\"a\":2}")` → erreur (clé dupliquée)
 - `from_json("99999999999999999999")` → erreur explicite (hors i64)
-- `from_json("{} garbage")` → erreur (contenu après la valeur)
+- `from_json("\{} garbage")` → erreur (contenu après la valeur)
 
 ## B2 Chaînes
 
@@ -34,7 +35,12 @@ spécification 2B, pas contre l'implémentation.
 ## B3 Collections
 
 - `>sort_by(["bbb","a","cc"],len)` → `["a", "cc", "bbb"]` (stable)
-- `>flatten([[1,2],[3]])` → `[1, 2, 3]` ; `flatten([1])` → erreur type
+- `>flatten([1,[2,3],4])` → `[1, 2, 3, 4]` (scalaires conservés) ;
+  `flatten([[1,[2]],3])` → `[1, [2], 3]` (un niveau) ; chaînes,
+  ranges, seq, dictionnaires et flux imbriqués conservés intacts ;
+  `flatten([s])` ne tire rien du flux `s` (test d'absence de tirage,
+  identité du handle, références multiples, flux épuisé, liste
+  cyclique) ; `flatten(42)` → `E_TYPE`
 - `>zip([1,2],["a","b"])` → `[[1, "a"], [2, "b"]]`
 - `zip([1,2,3],["a"])` → `E_LENGTH` immédiat
 - `>enumerate(["a","b"])` → `[[0, "a"], [1, "b"]]`
@@ -54,7 +60,8 @@ spécification 2B, pas contre l'implémentation.
 ## B5 Mathématiques
 
 - `>clamp(15,0,10)` → `10` ; `clamp(5,10,0)` → `E_RANGE`
-- `>sign(-3)` → `-1` ; `>sign(0.0)` → `0` ; `sign(NaN)` → `E_DOMAIN`
+- `>sign(-3)` → `-1` ; `>sign(0.0)` → `0` ; NaN construit comme en B1,
+  `sign(n)` → `E_DOMAIN`
 - `>mean([1,2,3,4])` → `2.5` ; `mean([])` → `E_EMPTY`
 - `>gcd(12,18)` → `6` ; `>gcd(0,0)` → `0` ; `>gcd(-12,18)` → `6`
 - `>lcm(4,6)` → `12` ; `>lcm(0,5)` → `0` ; dépassement i64 →
