@@ -233,7 +233,7 @@ pub enum StreamKind {
     },
     Enumerate {
         source: Value,
-        index: i64,
+        index: i128,
     },
     /// Wraps a non-stream iterable as a one-shot stream (used by zip).
     Iter {
@@ -453,6 +453,13 @@ impl Clearable for StreamCore {
     }
 
     fn heap_size(&self) -> usize {
-        64
+        let mut size = 64;
+        if let Ok(kind) = self.kind.try_borrow() {
+            if let StreamKind::Flatten { pending, .. } = &*kind {
+                // Persistent buffer: counted for its whole lifetime.
+                size += pending.capacity() * std::mem::size_of::<Value>();
+            }
+        }
+        size
     }
 }

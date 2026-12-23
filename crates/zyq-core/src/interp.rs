@@ -194,7 +194,7 @@ enum SeqState {
     },
     Enumerate {
         inner: Iter,
-        index: i64,
+        index: i128,
     },
 }
 
@@ -547,6 +547,10 @@ impl Engine {
 
     pub fn arena_scans(&self) -> u64 {
         self.arena.scans()
+    }
+
+    pub fn arena_live_bytes(&self) -> usize {
+        self.arena.live_bytes()
     }
 
     // -- running -----------------------------------------------------------
@@ -2006,15 +2010,24 @@ impl Engine {
                     }
                     k += 1;
                 }
+                let mut copied = 0usize;
                 while i < mid {
                     buffer[k] = items[i].clone();
                     i += 1;
                     k += 1;
+                    copied += 1;
+                    if copied.is_multiple_of(256) {
+                        self.checkpoint(span)?;
+                    }
                 }
                 while j < end {
                     buffer[k] = items[j].clone();
                     j += 1;
                     k += 1;
+                    copied += 1;
+                    if copied.is_multiple_of(256) {
+                        self.checkpoint(span)?;
+                    }
                 }
                 start = end;
             }
@@ -2551,10 +2564,18 @@ impl Engine {
                     SeqState::Enumerate { inner, index } => match self.next_item(inner)? {
                         Some(item) => {
                             let current = *index;
-                            *index = index.checked_add(1).ok_or_else(|| {
-                                runtime_error(codes::OVERFLOW, "enumerate index overflow", span)
-                            })?;
-                            Ok(Some(self.alloc_list(vec![Value::Int(current), item])))
+                            *index += 1;
+                            if current > i64::MAX as i128 {
+                                Err(runtime_error(
+                                    codes::OVERFLOW,
+                                    "enumerate index overflow",
+                                    span,
+                                ))
+                            } else {
+                                Ok(Some(
+                                    self.alloc_list(vec![Value::Int(current as i64), item]),
+                                ))
+                            }
                         }
                         None => Ok(None),
                     },
@@ -2663,14 +2684,19 @@ impl Engine {
                 }
             }
             PullPlan::Enumerate { source, index } => match self.next_stream_value(&source)? {
-                Some(item) => Ok(Some(self.alloc_list(vec![Value::Int(index), item]))),
+                Some(item) => {
+                    if index > i64::MAX as i128 {
+                        Err(runtime_error(
+                            codes::OVERFLOW,
+                            "enumerate index overflow",
+                            core.span,
+                        ))
+                    } else {
+                        Ok(Some(self.alloc_list(vec![Value::Int(index as i64), item])))
+                    }
+                }
                 None => Ok(None),
             },
-            PullPlan::Overflow => Err(runtime_error(
-                codes::OVERFLOW,
-                "enumerate index overflow",
-                core.span,
-            )),
             PullPlan::Iter => {
                 if core.pulling.replace(true) {
                     return Err(runtime_error(
@@ -3122,9 +3148,8 @@ enum PullPlan {
     Drop { source: Value, skip: i64 },
     Flatten { source: Value },
     Zip { left: Value, right: Value },
-    Enumerate { source: Value, index: i64 },
+    Enumerate { source: Value, index: i128 },
     Iter,
-    Overflow,
     Value(Value),
     Done,
 }
@@ -3189,15 +3214,11 @@ fn stream_plan(core: &StreamCore) -> PullPlan {
             right: right.clone(),
         },
         StreamKind::Enumerate { source, index } => {
-            if *index == i64::MAX {
-                PullPlan::Overflow
-            } else {
-                let current = *index;
-                *index += 1;
-                PullPlan::Enumerate {
-                    source: source.clone(),
-                    index: current,
-                }
+            let current = *index;
+            *index += 1;
+            PullPlan::Enumerate {
+                source: source.clone(),
+                index: current,
             }
         }
         StreamKind::Iter { .. } => PullPlan::Iter,
@@ -4179,10 +4200,10 @@ mod lot2_core_tests {
     }
 
     #[test]
-    fn enumerate_stream_overflow_is_an_error() {
-        let mut engine = Engine::new();
+    fn enumerate_stream_max_index_is_valid_then_honest() {
         let pulls = Rc::new(Cell::new(0));
         let dropped = Rc::new(Cell::new(false));
+        let mut engine = Engine::new();
         let source = engine.make_line_stream(
             fake(vec![Ok("a".to_string())], &pulls, &dropped),
             Span::default(),
@@ -4190,13 +4211,62 @@ mod lot2_core_tests {
         let stream = engine.alloc_stream(
             StreamKind::Enumerate {
                 source,
-                index: i64::MAX,
+                index: i64::MAX as i128,
             },
             Span::default(),
         );
         let mut iter = engine.iterate(&stream).unwrap();
-        let error = engine.next_item(&mut iter).unwrap_err();
-        assert_eq!(error.code, codes::OVERFLOW);
+        let value = engine.next_item(&mut iter).unwrap().unwrap();
+        assert_eq!(
+            engine.format_value(&value).unwrap(),
+            "[9223372036854775807, \"a\"]"
+        );
+        // Exhaustion is not a false overflow.
+        assert!(engine.next_item(&mut iter).unwrap().is_none());
+
+        let mut engine = Engine::new();
+        let source = engine.make_line_stream(
+            fake(
+                vec![Ok("a".to_string()), Ok("b".to_string())],
+                &pulls,
+                &dropped,
+            ),
+            Span::default(),
+        );
+        let stream = engine.alloc_stream(
+            StreamKind::Enumerate {
+                source,
+                index: i64::MAX as i128,
+            },
+            Span::default(),
+        );
+        let mut iter = engine.iterate(&stream).unwrap();
+        assert!(engine.next_item(&mut iter).unwrap().is_some());
+        // A second element would need i64::MAX + 1.
+        assert_eq!(
+            engine.next_item(&mut iter).unwrap_err().code,
+            codes::OVERFLOW
+        );
+    }
+
+    #[test]
+    fn flatten_stream_buffer_is_counted_in_live_memory() {
+        let mut engine = Engine::new();
+        let before = engine.arena_live_bytes();
+        let stream = engine.alloc_stream(
+            StreamKind::Flatten {
+                source: Value::None,
+                pending: vec![Value::Int(1); 1000],
+                index: 0,
+            },
+            Span::default(),
+        );
+        let after = engine.arena_live_bytes();
+        assert!(
+            after >= before + 1000 * std::mem::size_of::<Value>(),
+            "persistent flatten buffer is not accounted"
+        );
+        drop(stream);
     }
 }
 

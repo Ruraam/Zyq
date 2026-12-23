@@ -125,6 +125,9 @@ des flottants, objets vides, tableaux vides.
 | C05d | `>list(take(3, zip(1..1000000000, 1..1000000000)))` | `[[1, 1], [2, 2], [3, 3]]` | — | 0 | paresseux |
 | C05e | `t=take(1,stdin); z=zip(t,stdin); list(z)` sur `a\nb\nc\n` | — | `E_LENGTH` | 1 | différé, un élément de plus consommé (documenté) |
 | C05f | `>list(take(2, zip(stdin,stdin)))` sur `a\nb\nc\nd\n` | `[["a", "b"], ["c", "d"]]` | — | 0 | arrêt anticipé |
+| C05g | `z=zip([1,2],stdin); >list(z)` sur `a\nb\n` | `[[1, "a"], [2, "b"]]` | — | 0 | liste + flux |
+| C05h | `z=zip(stdin,[1,2]); >list(z)` sur `a\nb\n` | `[["a", 1], ["b", 2]]` | — | 0 | flux + liste |
+| C05i | `z=zip(1..3,stdin); >list(z)` sur `a\nb\nc\n` | `[[1, "a"], [2, "b"], [3, "c"]]` | — | 0 | plage + flux |
 | C06a | `>enumerate(["a","b"])` | `[[0, "a"], [1, "b"]]` | — | 0 | base 0 |
 | C06b | `>list(take(3, enumerate(1..1000000000)))` | `[[0, 1], [1, 2], [2, 3]]` | — | 0 | paresseux, aucun matérialisation |
 | C06c | `>type(enumerate(1..3))` | `seq` | — | 0 | type paresseux |
