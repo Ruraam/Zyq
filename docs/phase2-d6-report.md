@@ -186,3 +186,79 @@ identiques octet pour octet (`cmp`) au build de référence.
   implémentation ; v0.1 n'est pas publiée ici.
 - Audit indépendant Muse requis ; fusion après validation explicite de
   Rom.
+
+## D6-bis — contre-audit ChatGPT, correctif ciblé (2026-12-23)
+
+- Base vérifiée : head `60bdc8d7264afc2baba2903ea7137ff200c7481a` (D6).
+- SHA du commit de correction :
+  `dd4509d84bcb716b60c04cd4dc64ab97651559a4`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+- Aucune fusion, tag, release ni publication. Aucun nettoyage
+  opportuniste, aucune suppression d'archives (5 fichiers touchés :
+  `main.rs`, `cli.rs` tests, specs EN/FR, matrice de tests).
+
+### Correction
+
+`wait_with_timeout` vérifie désormais l'échéance **avant** d'accepter un
+statut de fin : dans la branche `Ok(Some(status))` de `try_wait()`, si
+`Instant::now() >= deadline` le résultat est `E_TIMEOUT` même si l'enfant
+est déjà terminé. Le budget `--run-timeout` inclut donc intégralement le
+temps de lancement (`spawn()` + création des lecteurs) : un enfant fini
+pendant cette fenêtre n'est plus accepté sans contrôle d'expiration.
+La branche encore-en-cours tue et récupère comme avant ; diagnostic
+factorisé dans `timeout_diagnostic`.
+
+Conséquence assumée et documentée (specs EN/FR §11) : `--run-timeout 0`
+est accepté comme échéance immédiate — l'échéance calculée avant spawn
+est déjà expirée au retour du lancement — au lieu d'être une erreur
+d'usage. Le test de validation strict retire `0` de sa liste d'invalides
+(les autres valeurs invalides, dont `x`, restent couvertes) ; le scénario
+mordant est ajouté au test timeout existant, sans changer le nombre de
+tests (311). Les tests de timeout existants
+(`sleep` sous timeout, descendant retenant les pipes, répétition sans
+fuite de descripteurs) sont conservés inchangés.
+
+### Test permanent déterministe
+
+Dans `d4_run_timeout_releases_resources` : `--run-timeout 0` sur
+`run(["true"])` → code 1, `E_TIMEOUT` (l'enfant se termine
+immédiatement, donc déterministe : l'échéance pré-spawn est toujours
+déjà atteinte au contrôle) ; forme récupérable `?? "timeout"` → code 0,
+`timeout`. Vérifié manuellement 10/10 avant la suite, et le contrôle
+`--run-timeout 50` sur `true` rend toujours le code 0.
+
+### Cinq commandes rejouées (résultats réels, `ci_exit=0`)
+
+```
+cargo +1.85.1 fmt --all -- --check                      exit=0
+cargo +1.85.1 clippy --workspace --all-targets -- -D warnings exit=0
+cargo +1.85.1 test --workspace                         exit=0  (311/311)
+cargo +1.85.1 test --workspace --release               exit=0  (311/311)
+cargo +1.85.1 build --release                          exit=0
+cargo +1.99.1 fmt --all -- --check                      exit=0   (stable local)
+cargo +1.99.1 clippy --workspace --all-targets -- -D warnings exit=0
+cargo +1.99.1 test --workspace                         exit=0  (311/311)
+cargo +1.99.1 test --workspace --release               exit=0  (311/311)
+cargo +1.99.1 build --release                          exit=0
+```
+
+Qualification rafraîchie sur le commit de correction : ARM64 musl
+natif 311/311 ; x86-64 core/std sous QEMU 216/216 (`exit=0` partout,
+binaires core/std inchangés par le correctif qui ne touche que
+`zyq-cli`) ; binaires release reconstruits — ARM64 musl 1 574 152 o,
+SHA-256 `510fdafb2c835d0484617071b2db0284fde1716ed2362fb6968d4a376058e81c`
+(statiquement lié, `2+3*4` → 14 natif) ; x86-64 musl 1 658 688 o,
+SHA-256 `13a7655f8d4cfeba20d7eafb9575d31b684d7903f2e06a16333e982728962725`
+(static-pie, `14` sous QEMU) ; glibc ARM64 1 476 408 o, SHA-256
+`6353b31f44131a96d4f21cd4969ef38d8f78ced8cda551a3c105fdf39abb6a21`,
+reproductible (`cmp` identique sur deux builds propres séparés).
+
+### Limites restantes (D6-bis)
+
+Inchangées par rapport à D6 ci-dessus (Bionic/ARMv7/Windows non
+qualifiés, x86-64 sous QEMU, musl sous 1.99.1, aucune archive supprimée),
+plus : le contrôle d'expiration à l'acceptation est strict — un enfant
+terminé juste avant l'échéance mais observé après (granularité de
+sondage 5 ms) rend `E_TIMEOUT` ; c'est la sémantique demandée par le
+contre-audit. Ré-audit Muse puis ChatGPT requis après correction ;
+fusion après les deux GO et validation explicite de Rom.
