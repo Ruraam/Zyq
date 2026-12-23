@@ -194,3 +194,63 @@ sandbox de chemins, liens cassés traités comme absents, `join_path` lexical
 Unix sans résolution physique, Bionic natif et ARMv7 non qualifiés,
 B5 non engagé. Audits indépendants Muse et ChatGPT requis sur ce commit ;
 fusion et B5 après validation de Rom.
+
+## B4-ter — dernier résidu B4-R02
+
+Correction strictement locale du 2026-12-23.
+
+- Base vérifiée : head `fef5633e5f49a6dd73adf425066fa8fa74318bc0`.
+- SHA du commit de correction : `4c8e8380768768d3dab75f4b40b386b641a9d659`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+Dans `join_path`, les trois boucles (validation des composants, calcul des
+dimensions, construction du chemin) consomment désormais le budget
+coopératif **une fois par composant**, indépendamment du nombre de
+caractères produits ; les composants vides sont comptés. Les frais par
+octet de caractère copié restent en plus.
+
+Tests ciblés sur listes préconstruites de composants vides :
+
+```
+parts = 10000 × "" ; set_fuel(100) ; join_path(parts)        → E_FUEL
+                                  join_path(parts) ?? []    → E_FUEL
+parts = 500000 × "" ; échéance 1 ms ; join_path(parts)       → E_DEADLINE
+                                       join_path(parts) ?? [] → E_DEADLINE
+```
+
+Sans la correction, les boucles de validation/dimension/construction ne consommaient aucun tick et `join_path` de 10 000 composants vides passait avec 100 ticks de fuel.
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 278/278
+cargo test --workspace --release → 278/278
+cargo build --release            → OK
+```
+
+Détail ARM64 : 77 CLI, 89 core, 24 capacités, 13 collections, 16 JSON,
+48 sémantique, 11 chaînes. Les 276 tests précédents sont conservés ;
+2 nouveaux, aucun supprimé, ignoré ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 89 core, 24 capacités, 13 collections, 16 JSON,
+48 sémantique, 11 chaînes, soit **201 tests x86-64** sans échec. ARMv7
+explicitement non qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 468 424` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `62bd4a75a5b3133c56219a531789f5992dba9fda242f083c2c82ec0c81c8384a`.
+
+### Limites restantes
+
+Inchangées : opérations de fichiers de l'hôte non préemptées, pas de
+sandbox de chemins, liens cassés traités comme absents, `join_path` lexical
+Unix sans résolution physique, Bionic natif et ARMv7 non qualifiés,
+B5 non engagé. Audits indépendants Muse et ChatGPT requis sur ce commit ;
+fusion et B5 après validation de Rom.
