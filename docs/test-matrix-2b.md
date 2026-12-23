@@ -28,6 +28,48 @@ release, build release), zéro crate externe, aucun `unsafe`.
   E_EMPTY, flux sans matérialisation, O(1) auxiliaire ; gcd/lcm
   signes, zéros, intermédiaires élargis, E_OVERFLOW, entiers seuls.
 
+## B1 JSON — scénarios exécutables précis (R03)
+
+Chaque scénario est exécuté en CLI (`zyq -e`), avec vérification texte et,
+pour les erreurs, JSON (même code, même position). `fb` = fallback.
+
+| ID | Programme complet | Fixtures/capacités | stdout exact | stderr / position | Code | Propriétés |
+|---|---|---|---|---|---|---|
+| J01 | `>from_json("{\"a\":1}")` | — | `{"a": 1}` | — | 0 | null/objets/ordre |
+| J02 | `>from_json("9007199254740993")` | — | `9007199254740993` | — | 0 | i64 exact >2^53 |
+| J03 | `from_json("{\"a\":1,\"a\":2}")` | — | — | `E_JSON` offset 7, clé `a` dupliquée | 1 | clé dupliquée refusée |
+| J04 | `>from_json("bad") ?? "fb"` | — | `fb` | `last_error()` = `E_JSON` | 0 | lecture récupérable |
+| J05 | `x=1e308*10.0; n=x-x; to_json(n)` | — | — | `E_JSON` non récupérable | 1 | NaN refusé, jamais null |
+| J06 | `d={}; d["self"]=d; to_json(d)` | — | — | `E_JSON` | 1 | cycle refusé |
+| J07 | `to_json({1:"x"})` | — | — | `E_JSON` | 1 | clé non textuelle refusée |
+| J08 | `v={"a":[1,2],"b":{"c":true},"z":none}; >from_json(to_json(v))==v, keys(from_json(to_json(v)))` | — | `true ["a", "b", "z"]` | — | 0 | aller-retour + ordre |
+| J09 | `>to_json_pretty({"a":[1,true]})` | — | voir ci-dessous | — | 0 | pretty 2 espaces |
+
+J09, stdout exact :
+
+```
+{
+  "a": [
+    1,
+    true
+  ]
+}
+```
+
+Cas supplémentaires exigés par B1 (minimums) : chaîne Unicode et
+échappements RFC 8259 (dont paire de substitution), contenu après la valeur
+refusé, nombre hors i64 refusé, `from_json("1e999")` refusé, aller-retour
+des flottants, objets vides, tableaux vides.
+
+## B1 JSON — R01 (récupérabilité)
+
+| ID | Programme | stdout | stderr | Code |
+|---|---|---|---|---|
+| R01-a | `>from_json("bad") ?? "fallback"` | `fallback` | diagnostic conservé dans `last_error()` | 0 |
+| R01-b | `to_json({1:"x"}) ?? "fallback"` | — | `E_JSON` | 1 |
+| R01-c | `x=0; f()={x=x+1; "fb"}; v=from_json("1") ?? f(); >x` | `0` | — | 0 |
+| R01-d | limits basses (fuel/échéance/mémoire) sur `from_json`/`to_json` | — | `E_FUEL`/`E_DEADLINE`/`E_MEMORY`, jamais `E_JSON` | 1 |
+
 ## Transversal
 
 - Fuel/échéance/mémoire dans chaque primitive, parcours internes

@@ -21,6 +21,8 @@ pub struct CheckOptions<'a> {
     pub capabilities: Option<&'a HashSet<Capability>>,
     /// Maps a global name to the capability it needs.
     pub capability_of: fn(&str) -> Option<Capability>,
+    /// Declared arities of known native globals (empty disables the check).
+    pub arities: &'a HashMap<String, (usize, Option<usize>)>,
 }
 
 struct BindingKind {
@@ -37,6 +39,7 @@ struct Checker<'a> {
     globals: &'a HashSet<String>,
     capabilities: Option<&'a HashSet<Capability>>,
     capability_of: fn(&str) -> Option<Capability>,
+    arities: &'a HashMap<String, (usize, Option<usize>)>,
 }
 
 /// Returns every static diagnostic, in source order.
@@ -51,6 +54,7 @@ pub fn check_program(program: &Program, options: &CheckOptions<'_>) -> Vec<Diagn
         globals: options.globals,
         capabilities: options.capabilities,
         capability_of: options.capability_of,
+        arities: options.arities,
     };
     checker.hoist(&program.stmts);
     for stmt in &program.stmts {
@@ -311,6 +315,23 @@ impl Checker<'_> {
                 self.check_expr(stage);
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Ident(name) = &callee.kind {
+                    if let Some((min, max)) = self.arities.get(name) {
+                        let count = args.len();
+                        if count < *min || max.map(|max| count > max).unwrap_or(false) {
+                            let expected = match max {
+                                Some(max) if max == min => format!("{min}"),
+                                Some(max) => format!("{min}..={max}"),
+                                None => format!("at least {min}"),
+                            };
+                            self.diagnostics.push(Diagnostic::runtime(
+                                codes::ARITY,
+                                format!("`{name}` expects {expected} argument(s), got {count}"),
+                                expr.span,
+                            ));
+                        }
+                    }
+                }
                 self.check_expr(callee);
                 for arg in args {
                     self.check_expr(arg);
@@ -348,10 +369,12 @@ mod tests {
     fn diagnostics(source: &str) -> Vec<Diagnostic> {
         let program = Parser::parse_program(source).unwrap();
         let globals = HashSet::new();
+        let arities = HashMap::new();
         let options = CheckOptions {
             globals: &globals,
             capabilities: None,
             capability_of: no_capability,
+            arities: &arities,
         };
         check_program(&program, &options)
     }
