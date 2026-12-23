@@ -173,3 +173,61 @@ Inchangées : `find` O(n·m) pire cas, `repeat` sans garantie anti-OOM
 absolue (échec structuré via `try_reserve`), mémoire approximative, Bionic
 natif et ARMv7 non qualifiés, B3–B5 non engagés. Audits indépendants Muse
 et ChatGPT requis sur ce commit ; fusion et B3 après validation de Rom.
+
+## B2-ter — cadence des contrôles coopératifs (résidu B2-R01)
+
+Correction strictement corrective du 2026-12-23.
+
+- Base vérifiée : head `c7a598e790524383275daa673f51b76e75c8a4a3`.
+- SHA du commit de correction : `e2637c5c2c6f09174b82a94e853a488ea220ecbf`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+Le travail coopératif est désormais compté en unités réelles, indépendantes
+de la largeur UTF-8 : caractères parcourus/copiés pour `trim_start` et
+`trim_end`, positions comparées pour `find`, octets répétés pour `repeat`.
+La copie du résultat de `trim_*` participe au budget par blocs, et plus
+seulement le parcours.
+
+Preuves de non-régression :
+
+- même nombre de ticks pour une chaîne ASCII et une chaîne Unicode de même
+  nombre de caractères (parcours, copie et recherche) ;
+- fuel borné sur chaînes Unicode multi-octets pour les quatre primitives ;
+- échéance expirant **pendant** le traitement d'une valeur déjà construite
+  (et non seulement à l'entrée) pour les quatre primitives ;
+- `repeat("", n)` reste immédiat ;
+- `E_FUEL`/`E_DEADLINE` jamais récupérés par `??`.
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 236/236
+cargo test --workspace --release → 236/236
+cargo build --release            → OK
+```
+
+Détail ARM64 : 72 CLI, 83 core, 14 capacités, 16 JSON, 42 sémantique,
+9 chaînes. Les 233 tests précédents sont conservés ; 3 nouveaux, aucun
+supprimé, ignoré ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 83 core, 14 capacités, 16 JSON, 42 sémantique,
+9 chaînes, soit **164 tests x86-64** sans échec. ARMv7 explicitement non
+qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 393 304` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `28b543de237d5c328eb375740ad6bab35cbdca85880e2391129fce7bc067c3f4`.
+
+### Limites restantes
+
+Inchangées : `find` O(n·m) pire cas, `repeat` sans garantie anti-OOM
+absolue (échec structuré via `try_reserve`), mémoire approximative, Bionic
+natif et ARMv7 non qualifiés, B3–B5 non engagés. Audits indépendants Muse
+et ChatGPT requis sur ce commit ; fusion et B3 après validation de Rom.
