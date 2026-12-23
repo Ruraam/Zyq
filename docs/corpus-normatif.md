@@ -51,6 +51,23 @@ pas contre l'implémentation. Format : programme → sortie ou code d'erreur.
 | I16 | `>1 2` | `E_SYNTAX` sur `2`, séparateur obligatoire |
 | I14 | `>read("absent.txt")` sans capacité fs.read en embarqué | `E_CAPABILITY` (1:2), non récupérable par `??` |
 
+## D1 capacités CLI (consolidation)
+
+- `zyq -e '>read("f")'` → `E_CAPABILITY` (refus par défaut).
+- `zyq --allow fs.read -e '>read("f")'` → contenu du fichier.
+- `zyq --allow-all --deny env -e 'env("HOME")'` → `E_CAPABILITY` (`--deny`
+  prioritaire).
+- `zyq --allow env --deny env -e 'env("HOME")'` → `E_CAPABILITY`.
+- `zyq --allow-all --manifest caps -e ...` → capacités = manifeste
+  (restriction seulement).
+- `zyq --manifest caps -e '>read("f")'` → `E_CAPABILITY` : un manifeste
+  n'accorde jamais.
+- `zyq --allow-all --manifest absent script.zyq` → `E_IO`, sans repli sur
+  `script.zyq.manifest`.
+- `zyq --allow-all -e '>args()' -- --allow env` → `["--allow", "env"]`.
+- `zyq --allow-all --deny fs.read script.zyq` → le script se charge et
+  s'exécute : charger le programme n'est pas la capacité `fs.read`.
+
 ## AST de référence (expressions sensibles)
 
 Voir le tableau de parenthésage canonique de `specification-en.md` §3 :

@@ -159,16 +159,24 @@ publique ExitSignal (lot 4).
 Fichier sans affichage implicite, `-e` calculatrice sans double affichage,
 REPL avec `ans`, `zyq -` programme sur stdin, `expand`, `check` statique.
 Diagnostics stderr, codes 0/1/2, pipe fermé propre. Capacités
-requises/accordées/utilisées distinctes, intersection seulement, sans
-manifeste CLI accorde tout et embarqué le calcul pur. Instances séparées.
+requises/accordées/utilisées distinctes, intersection seulement, et rien
+n'est accordé par défaut dans aucun mode. La CLI accorde explicitement avec
+`--allow` (répétable, CSV) ou `--allow-all` ; `--deny` (répétable, CSV)
+l'emporte toujours. Un manifeste ne fait que restreindre et n'accorde
+jamais ; un `--manifest` explicite prime sur le `<script>.manifest`
+adjacent, sans repli silencieux en cas d'erreur. `--` sépare les options CLI
+des arguments du programme. Lire le script et son manifeste est du
+chargement de programme, pas la capacité `fs.read` du programme. Instances
+séparées.
 `--json` rend les diagnostics en JSON sur stderr (`code`, `message`,
 `phase`, `span` en offsets UTF-8 avec ligne et colonne en points de code base
-1, `suggestion`). `--manifest <fichier>` restreint les capacités accordées à
-celles listées (séparées par espaces ou virgules, commentaires `#`) ; pour un
-script, `<script>.manifest` est découvert automatiquement. Sans manifeste, la
-CLI accorde tout. Un manifeste ne peut que restreindre : un script ne
-s'accorde jamais de permission. Requises, accordées et utilisées sont
-distinctes.
+1, `suggestion`). `--manifest <fichier>` charge un manifeste explicite
+(séparé par espaces ou virgules, commentaires `#`) ; pour un script, le
+`<script>.manifest` adjacent est auto-chargé comme restriction si aucun
+explicite n'est fourni. Sans option d'autorisation, rien n'est accordé ; un
+embarqué n'accorde rien sauf si l'hôte le fait. Un manifeste ne peut que
+restreindre : un script ne s'accorde jamais de permission. Requises,
+accordées et utilisées sont distinctes.
 
 `zyq expand` affiche la forme dépliée et un plan d'exécution : propriétés
 prouvées statiquement marquées `static`, dépendantes des valeurs

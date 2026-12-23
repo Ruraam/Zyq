@@ -356,19 +356,25 @@ unavailable. `zyq expand`: desugared form + plan. `zyq check`: static
 syntax/scopes/capabilities; used capabilities need runtime observation.
 Diagnostics stderr, results stdout, exit 0/1/2, broken pipe clean exit 0,
 SIGINT 130. Capabilities required/granted/used are distinct; execution gets
-required ∩ granted; a script never grants itself anything. No manifest:
-CLI grants all, embedded grants pure computation only. Native host functions
-are trusted, outside confinement; deadlines are cooperative. Instances are
-strictly separated.
+required ∩ granted, and nothing is granted by default in any mode. The CLI
+grants explicitly with `--allow` (repeatable, CSV) or `--allow-all`;
+`--deny` (repeatable, CSV) always wins. A manifest only restricts and never
+grants; an explicit `--manifest` takes priority over the adjacent
+`<script>.manifest`, and a manifest error never falls back silently. `--`
+separates CLI options from program arguments. Reading the script and its
+manifest is program loading, not the program's `fs.read` capability. Native
+host functions are trusted, outside confinement; deadlines are cooperative.
+Instances are strictly separated.
 
 `--json` renders diagnostics as JSON on stderr: `code`, `message`,
 `phase`, `span` (UTF-8 offsets plus 1-based line and code-point columns)
-and `suggestion`. `--manifest <file>` restricts granted capabilities to
-those listed in the manifest (whitespace or comma separated, `#`
-comments); for script runs `<script>.manifest` is discovered
-automatically. Without a manifest the CLI grants everything and the script
-runs as the user. A manifest only restricts: a script never grants itself
-anything. Required, granted and used capabilities are distinct.
+and `suggestion`. `--manifest <file>` loads an explicit manifest
+(whitespace or comma separated, `#` comments); for script runs the adjacent
+`<script>.manifest` is auto-loaded as a restriction when no explicit one is
+given. Without any allow option nothing is granted; embedded instances
+grant nothing unless the host does. A manifest only restricts: a script
+never grants itself anything. Required, granted and used capabilities are
+distinct.
 
 `zyq expand` prints the desugared form and an execution plan: statically
 proved properties are tagged `static`, value-dependent ones

@@ -18,7 +18,7 @@ zyq -e '+/(1..100)^2'
 - **Lazy by design.** Ranges and streams are processed without materializing them. ZYQ has processed 3 million lines under a 192 MiB memory limit.
 - **Strict and predictable.** Dynamic but strict typing, checked integer overflow, exact integer/float comparisons, and structured diagnostics with precise source spans.
 - **Unix-native.** `stdin` is a lazy line stream, diagnostics go to stderr, exit codes are documented, broken pipes exit cleanly, and scripts can run through a shebang.
-- **Capability-based.** File, environment, argument, stdin, and process access can be restricted by a declarative manifest. A script can never grant itself permissions.
+- **Capability-based.** File, environment, argument, stdin, and process access is denied by default and granted explicitly (`--allow`, `--allow-all`); `--deny` always wins, and a declarative manifest can only restrict. A script can never grant itself permissions.
 - **Small and self-contained.** Written in stable Rust, zero external crates, no `unsafe`, roughly 1.3 MB on ARM64.
 - **Honest tooling.** `zyq expand` shows the desugared program and execution plan; `zyq check` performs static analysis. Neither executes your code, and neither claims a complexity it cannot prove.
 
@@ -131,14 +131,14 @@ cargo build --release
 - Placeholders `_`, `_1`, `_2` for terse anonymous functions
 - Closures by reference, recursion, constants, block scoping
 - Recoverable operational errors with lazy fallback: `count(lines("app.log")) ?? 0`
-- Capability manifests restricting `fs.read`, `fs.write`, `env`, `args`, `stdin`, and `process.run`
+- Capability policy (`--allow`/`--deny`/`--allow-all`) for `fs.read`, `fs.write`, `env`, `args`, `stdin`, and `process.run`; manifests restrict only
 - Structured diagnostics in text or JSON (`--json`), always on stderr
 - `expand` and `check` tooling, an interactive REPL, shebang scripts
 - Embeddable architecture: `zyq-core` (no implicit I/O), `zyq-std`, `zyq-cli`
 
 ## Status
 
-Phase 1 is complete. Lots 1–4 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public embeddable API with hardened fuel, deadline, memory, and depth limits — covered by 290 automated tests, audited independently, with zero external dependencies and no `unsafe`.
+Phase 1 is complete. Lots 1–4 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public embeddable API with hardened fuel, deadline, memory, and depth limits — covered by 299 automated tests, audited independently, with zero external dependencies and no `unsafe`.
 
 Phase 2B is complete: all 24 standard-library functions (JSON, strings, collections, files/paths, mathematics) are implemented and merged, specified in [docs/specification-2b-en.md](docs/specification-2b-en.md), roadmap in [docs/phase-2-roadmap.md](docs/phase-2-roadmap.md). A consolidation lot (capabilities, parser robustness, resources, CLI/process, portability/MSRV, maintenance) is required before the first public v0.1 release. Benchmarks come after correctness: ZYQ makes no performance claim it has not measured.
 
