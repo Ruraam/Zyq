@@ -887,10 +887,17 @@ impl Engine {
                     declare(&call_env, name, value, false);
                 }
                 self.call_depth += 1;
+                // Nested closures created in this body inherit the source
+                // of the function that creates them, not the caller entry.
+                let saved_source = self.current_source.clone();
+                if let Some(source) = &closure.source {
+                    self.current_source = Some(source.clone());
+                }
                 let result = match &closure.body {
                     FuncBody::Expr(expr) => self.eval(expr, &call_env),
                     FuncBody::Block(block) => self.exec_block(block, &call_env, true),
                 };
+                self.current_source = saved_source;
                 self.call_depth -= 1;
                 match result {
                     Ok(value) => Ok(value),

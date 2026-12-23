@@ -1395,12 +1395,18 @@ fn bug08_repl_honors_granted_capabilities() {
 
     let read_only = dir.join("read.manifest");
     std::fs::write(&read_only, "fs.read\n").unwrap();
+    let data = dir.join("data.txt");
+    std::fs::write(&data, "hermetic content").unwrap();
+    let program = format!(">read(\"{}\")\n", data.display());
     let output = run_with_stdin(
         &["--manifest", read_only.to_str().unwrap(), "--repl"],
-        ">read(\"/etc/hostname\")\n",
+        &program,
     );
     assert_eq!(output.status.code(), Some(0));
-    assert!(!String::from_utf8_lossy(&output.stdout).trim().is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "hermetic content\n"
+    );
 }
 
 #[test]
@@ -1504,4 +1510,18 @@ fn repl_diagnostics_use_the_defining_entry_source() {
     assert!(json_valid(err.trim()), "{err}");
     assert!(err.contains("\"start\":8"), "{err}");
     assert!(err.contains("\"line\":2"), "{err}");
+}
+
+#[test]
+fn repl_nested_closure_keeps_the_defining_source() {
+    let output = run_with_stdin(&["--repl"], "f()=()->missing\ng=f()\ng()\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("f()=()->missing"), "{err}");
+    assert!(err.contains("1:9"), "{err}");
+
+    let output = run_with_stdin(&["--json", "--repl"], "f()=()->missing\ng=f()\ng()\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("\"start\":8"), "{err}");
+    assert!(err.contains("\"line\":1"), "{err}");
 }

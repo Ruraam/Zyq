@@ -292,6 +292,27 @@ fn binary_name(op: BinOp) -> &'static str {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexKind {
+    Int,
+    Mask,
+    Slice,
+    Unknown,
+}
+
+fn index_kind(expr: &Expr) -> IndexKind {
+    match &expr.kind {
+        ExprKind::IntLit(_) => IndexKind::Int,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } if matches!(operand.kind, ExprKind::IntLit(_)) => IndexKind::Int,
+        ExprKind::Range { .. } => IndexKind::Slice,
+        ExprKind::List(_) => IndexKind::Mask,
+        _ => IndexKind::Unknown,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
     Range,
     List,
@@ -467,15 +488,38 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>, declared: &HashSet<String>) {
             plan_expr(operand, facts, declared);
         }
         ExprKind::Index { base, index } => {
-            match shape(base, declared) {
-                Shape::List => facts.push(static_fact("index on list: O(1)")),
-                Shape::Range => facts.push(static_fact("index on range: O(1)")),
-                Shape::Str => facts.push(static_fact("index on string: O(n) code points")),
-                Shape::Dict => facts.push(static_fact(
+            let base_shape = shape(base, declared);
+            let index_kind = index_kind(index);
+            match (base_shape, index_kind) {
+                (Shape::List, IndexKind::Int) => {
+                    facts.push(static_fact("index on list with an int: O(1)"))
+                }
+                (Shape::List, IndexKind::Mask) => facts.push(static_fact(
+                    "index on list with a bool mask: O(n) scan, O(k) result allocation",
+                )),
+                (Shape::List, IndexKind::Slice) => facts.push(static_fact(
+                    "index on list with a range: O(k) slice, O(k) result allocation",
+                )),
+                (Shape::Range, IndexKind::Int) => {
+                    facts.push(static_fact("index on range: O(1)"))
+                }
+                (Shape::Range, IndexKind::Mask | IndexKind::Slice) => facts.push(static_fact(
+                    "index on range with a mask/range: E_TYPE in the current implementation",
+                )),
+                (Shape::Str, IndexKind::Int) => {
+                    facts.push(static_fact("index on string: O(n) code points"))
+                }
+                (Shape::Str, IndexKind::Slice) => facts.push(static_fact(
+                    "slice of string: O(n) code points, O(k) result allocation",
+                )),
+                (Shape::Dict, _) => facts.push(static_fact(
                     "index on dict: O(n) linear key search in the current implementation",
                 )),
+                (_, IndexKind::Int) => facts.push(value_fact(
+                    "index with an int: O(1) on list/range, O(n) on str/dict/seq (base type unknown)",
+                )),
                 _ => facts.push(value_fact(
-                    "index: O(1) for list/range, O(n) for str/seq/dict (base type unknown)",
+                    "index: complexity depends on the base type and on whether the index is an int, a mask or a slice",
                 )),
             }
             plan_expr(base, facts, declared);
@@ -777,6 +821,20 @@ mod tests {
         let out = expanded(">get({\"a\":1},\"a\",0)");
         assert!(out.contains("O(n) linear"), "{out}");
         assert!(!out.contains("O(1) average"), "{out}");
+    }
+
+    #[test]
+    fn index_complexity_distinguishes_int_mask_and_slice() {
+        let int = expanded(">[1,2,3][1]");
+        assert!(int.contains("index on list with an int: O(1)"), "{int}");
+
+        let mask = expanded(">[1,2,3][[true,false,true]]");
+        assert!(mask.contains("O(n) scan"), "{mask}");
+        assert!(!mask.contains("index on list: O(1)"), "{mask}");
+
+        let slice = expanded(">[1,2,3][1..2]");
+        assert!(slice.contains("O(k) slice"), "{slice}");
+        assert!(!slice.contains("index on list: O(1)"), "{slice}");
     }
 
     #[test]
