@@ -100,3 +100,84 @@ ARMv7 explicitement non qualifié.
   sous-lots B2–B5 restent à qualifier.
 - Audits indépendants Muse et ChatGPT, puis porte Go/No-Go de Rom avant
   B2 et fusion.
+
+## B1-bis — réserves d'audit
+
+Corrections strictement correctives du 2026-12-23.
+
+- Base vérifiée : head `fb33cd679f7e81c96f91dd6646cbc3c34c654e44`.
+- SHA du commit de correction : `7bb05d634ce654016f64c83f069d0f09d8dd88ce`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### B1-R01 — arité et masquage
+
+`check` n'applique l'arité d'une primitive native que si le nom se résout
+sur la primitive globale. Fonctions utilisateur, paramètres, `local` et
+affectations masquent la primitive : plus de faux `E_ARITY`.
+
+```
+from_json(a,b)=a+b; >from_json(1,2)     → check 0 (exécute 3)
+f(from_json)=from_json(1,2); >f(1)      → check 0
+f()={ local from_json=1; from_json(1,2) } → check 0
+from_json=1; from_json(1,2)             → check 0
+from_json()                            → E_ARITY, check 2 (vraie primitive)
+```
+
+### B1-R02 — profondeur JSON harmonisée
+
+`from_json` et `to_json`/`to_json_pretty` comptent les conteneurs de la
+même façon : 128 conteneurs imbriqués acceptés (aller-retour prouvé), 129
+refusés par `E_DEPTH`, jamais `E_JSON`.
+
+```
+a=1; i:1..128 { a=[a] }; s=to_json(a); b=from_json(s); >a==b  → true
+a=1; i:1..129 { a=[a] }; to_json(a)                           → E_DEPTH
+from_json("[[…1…]]") avec 128 tableaux                        → list
+from_json("[[…1…]]") avec 129 tableaux                        → E_DEPTH
+```
+
+### B1-R03 — limites de ressources en sérialisation
+
+Fuel, échéance et mémoire approximative testés sur `to_json` et
+`to_json_pretty` : `E_FUEL`, `E_DEADLINE`, `E_MEMORY` propagés, non
+récupérables par `??`, jamais convertis en `E_JSON`.
+
+### B1-R04 — exemples documentaires
+
+Les lignes J01 et J03 de `docs/test-matrix-2b.md` montrent désormais la
+source ZYQ réellement testée, avec `\{` échappé (obligatoire pour un
+accolade littérale dans une chaîne ZYQ).
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 223/223
+cargo test --workspace --release → 223/223
+cargo build --release            → OK
+```
+
+Détail ARM64 : 71 CLI, 81 core, 14 capacités, 15 JSON, 42 sémantique. Les
+220 tests précédents sont conservés ; 3 nouveaux, aucun supprimé, ignoré
+ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 81 core, 14 capacités, 15 JSON, 42 sémantique,
+soit **152 tests x86-64** sans échec. ARMv7 explicitement non qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 391 832` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `56efdc10084f4e8d07f551fbeb612237df449ed5687c741ed0bf6883e9cb3c8e`.
+
+### Limites restantes
+
+Inchangées : span `from_json` = appel avec offset dans le message,
+mémoire approximative, profondeur JSON 128, valeurs paresseuses refusées
+par `to_json`, recherche de clé linéaire, Bionic natif et ARMv7 non
+qualifiés, B2–B5 non engagés. Audits indépendants Muse et ChatGPT requis
+sur ce commit ; fusion et B2 après validation de Rom.
