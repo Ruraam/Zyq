@@ -656,6 +656,10 @@ fn call_fact(name: &str, declared: &HashSet<String>) -> Option<Fact> {
         "zip" => "call zip: lazy on seq/stream, eager list on lists; E_LENGTH on length mismatch",
         "enumerate" => "call enumerate: lazy on seq/stream, eager list on list",
         "find_first" => "call find_first: early exit, O(k) predicate calls, O(1) memory",
+        "append_file" => "call append_file: host I/O, eager, O(text), not atomic",
+        "exists" | "is_file" | "is_dir" => "call: one metadata lookup, O(1) host operation",
+        "basename" | "dirname" => "call: lexical O(length) scan and bounded result copy",
+        "join_path" => "call join_path: lexical O(components + total length) time and memory",
         _ => return None,
     };
     Some(static_fact(text))
@@ -873,6 +877,18 @@ mod tests {
         assert!(out.contains("E_LENGTH"), "{out}");
         let out = expanded(">find_first([1],(_>0))");
         assert!(out.contains("early exit"), "{out}");
+    }
+
+    #[test]
+    fn file_primitive_complexities() {
+        let out = expanded(r#">append_file("/tmp/x","y")"#);
+        assert!(out.contains("not atomic"), "{out}");
+        let out = expanded(r#">exists("/tmp")"#);
+        assert!(out.contains("metadata lookup"), "{out}");
+        let out = expanded(r#">basename("/a/b")"#);
+        assert!(out.contains("lexical"), "{out}");
+        let out = expanded(r#">join_path(["a","b"])"#);
+        assert!(out.contains("total length"), "{out}");
     }
 
     #[test]

@@ -39,6 +39,11 @@ pub trait Host {
     /// Runs `argv` without a shell. stdin is the host's choice and must be
     /// documented by the implementation.
     fn run_process(&mut self, argv: &[String]) -> Result<ProcessOutput, Diagnostic>;
+    /// Appends without truncating (creation allowed). Not atomic.
+    fn append_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic>;
+    fn path_exists(&mut self, path: &str) -> Result<bool, Diagnostic>;
+    fn path_is_file(&mut self, path: &str) -> Result<bool, Diagnostic>;
+    fn path_is_dir(&mut self, path: &str) -> Result<bool, Diagnostic>;
 }
 
 /// Capabilities an instance may hold. Names are the manifest vocabulary.

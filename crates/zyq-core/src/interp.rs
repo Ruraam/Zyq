@@ -488,6 +488,35 @@ impl Engine {
         host.env_var(name).map_err(|d| d.localize(span))
     }
 
+    pub fn host_append_file(
+        &mut self,
+        path: &str,
+        data: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.require_capability(Capability::FsWrite, span)?;
+        let host = self.host_mut(span)?;
+        host.append_file(path, data).map_err(|d| d.localize(span))
+    }
+
+    pub fn host_path_exists(&mut self, path: &str, span: Span) -> Result<bool, Diagnostic> {
+        self.require_capability(Capability::FsRead, span)?;
+        let host = self.host_mut(span)?;
+        host.path_exists(path).map_err(|d| d.localize(span))
+    }
+
+    pub fn host_path_is_file(&mut self, path: &str, span: Span) -> Result<bool, Diagnostic> {
+        self.require_capability(Capability::FsRead, span)?;
+        let host = self.host_mut(span)?;
+        host.path_is_file(path).map_err(|d| d.localize(span))
+    }
+
+    pub fn host_path_is_dir(&mut self, path: &str, span: Span) -> Result<bool, Diagnostic> {
+        self.require_capability(Capability::FsRead, span)?;
+        let host = self.host_mut(span)?;
+        host.path_is_dir(path).map_err(|d| d.localize(span))
+    }
+
     pub fn host_run_process(
         &mut self,
         argv: &[String],

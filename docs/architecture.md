@@ -46,3 +46,9 @@ langage ; la CLI fournit l'hôte natif. Un manifeste ne peut que restreindre
 les capacités accordées, jamais les élargir. Les flux sont des handles
 partagés à consommation unique, fermés à épuisement, erreur ou abandon de
 la dernière référence.
+
+Interface d'hôte (Rust embarqué) : le trait `Host` expose entrée standard et
+lignes, lecture, écriture, ajout, listage, variables d'environnement,
+métadonnées de chemin et exécution de processus. La CLI l'implémente avec le
+système ; les tests avec un hôte mémoire. Les opérations d'hôte sont du code
+de confiance non préempté par le budget coopératif, documenté comme tel.

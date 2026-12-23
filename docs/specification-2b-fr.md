@@ -146,6 +146,14 @@ prétendue.
   `join_path` accepte une liste de chaînes. Composants absolus,
   chemins vides, séparateurs et chemins relatifs spécifiés au corpus ;
   règles de la plateforme documentées par plateforme.
+  Règles lexicales Unix (documentées) : `.` et `..` sont des composants
+  ordinaires jamais résolus ; séparateurs répétés non normalisés.
+  `basename("/a/b/")` = `b`, `basename("/")` = `/`, `basename("")` vide.
+  `dirname("a")` = `.`, `dirname("/a")` = `/`, `dirname("")` = `.`,
+  `dirname("a//b//")` = `a`. `join_path` joint par un `/`, un composant
+  absolu réinitialise, un composant vide non initial laisse un séparateur
+  final, `join_path([])` est vide. Seule une vraie liste de chaînes est
+  acceptée : flux et autres itérables jamais consommés implicitement.
 - Pas de suppression, renommage, permissions ni écriture récursive.
 
 ## B5 — Mathématiques

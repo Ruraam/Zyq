@@ -56,8 +56,14 @@ spécification 2B, pas contre l'implémentation.
 - `exists` vrai/faux ; `is_file`/`is_dir` distinguent ; sous manifeste
   sans `fs.read` → `E_CAPABILITY` non récupérable par `??`.
 - `>basename("/a/b/c.txt")` → `c.txt` ; `>dirname("/a/b/c.txt")` →
-  `/a/b` ; `>join_path(["a","b","c"])` → `a/b/c` ; composants
-  absolus, chemins vides et relatifs : cas explicites au corpus final.
+  `/a/b` ; `>join_path(["a","b","c"])` → `a/b/c`
+- `>basename("/a/b/")` → `b` ; `>basename("/")` → `/` ; `>basename("")`
+  → chaîne vide
+- `>dirname("a")` → `.` ; `>dirname("/a")` → `/` ; `>dirname("")` → `.` ;
+  `>dirname("a//b//")` → `a`
+- `>join_path(["a","/b","c"])` → `/b/c` ; `>join_path(["a",""])` → `a/` ;
+  `>join_path([])` → chaîne vide ; `join_path(1..3)` → `E_TYPE` (aucun
+  itérable implicite)
 
 ## B5 Mathématiques
 

@@ -142,6 +142,15 @@ approximate and no absolute anti-OOM guarantee is claimed.
   list of strings. Absolute components, empty paths, separators, and
   relative paths are specified in the corpus; behavior follows the
   host path rules of the platform, documented per platform.
+  Unix lexical rules (documented): `.` and `..` are ordinary components and
+  are never resolved; repeated separators are not normalized.
+  `basename("/a/b/")` is `b`, `basename("/")` is `/`, `basename("")` is
+  empty. `dirname("a")` is `.`, `dirname("/a")` is `/`, `dirname("")` is
+  `.`, `dirname("a//b//")` is `a`. `join_path` joins with one `/`, an
+  absolute component resets the result, an empty non-first component
+  leaves a trailing separator, and `join_path([])` is empty. Only a real
+  list of strings is accepted: streams and other iterables are never
+  consumed implicitly.
 - No deletion, renaming, permission change, or recursive writing in
   this lot.
 

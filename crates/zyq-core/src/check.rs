@@ -447,6 +447,24 @@ mod tests {
     }
 
     #[test]
+    fn file_primitive_arity_respects_shadowing() {
+        let globals: HashSet<String> = ["append_file".to_string()].into_iter().collect();
+        let arities = HashMap::from([("append_file".to_string(), (2usize, Some(2usize)))]);
+        let options = CheckOptions {
+            globals: &globals,
+            capabilities: None,
+            capability_of: no_capability,
+            arities: &arities,
+        };
+        let program = Parser::parse_program("append_file(a,b,c)=a\n>append_file(1,2,3)").unwrap();
+        assert!(check_program(&program, &options).is_empty());
+        let program = Parser::parse_program("append_file(1)").unwrap();
+        let found = check_program(&program, &options);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, codes::ARITY);
+    }
+
+    #[test]
     fn break_inside_a_function_does_not_see_the_outer_loop() {
         let found = diagnostics("i:1..1 { f()={break}; f() }");
         assert_eq!(found.len(), 1);

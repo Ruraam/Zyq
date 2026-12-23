@@ -137,6 +137,33 @@ des flottants, objets vides, tableaux vides.
 | C07d | `x=0; f(n)={x=x+1; n==3}; >find_first(1..10,f), x` | `3 3` | — | 0 | arrêt immédiat, appels exacts |
 | C07e | `>find_first([none,1],(_==none))` | `none` | — | 0 | ambiguïté documentée |
 
+## B4 Fichiers et chemins — scénarios exécutables précis (R03)
+
+Fixtures hermétiques : répertoire temporaire créé par le test ; `p` = fichier
+temporaire, `d` = répertoire temporaire, `s` = lien symbolique.
+
+| ID | Programme complet | Fixture | stdout exact | stderr | Code |
+|---|---|---|---|---|---|
+| F01a | `write(p,"a"); append_file(p,"b"); >read(p)` | `p` existant | `ab` | — | 0 |
+| F01b | `append_file(p,"x"); >read(p)` | `p` absent | `x` | — | 0 |
+| F01c | `write(p,"a"); append_file(p,"b"); >len(read(p))` | `p` | `2` | — | 0 |
+| F01d | `append_file(d,"x")` | `d` répertoire | — | `E_IO` | 1 |
+| F02a | `>exists(p), is_file(p), is_dir(p)` | fichier | `true true false` | — | 0 |
+| F02b | `>exists(d), is_file(d), is_dir(d)` | répertoire | `true false true` | — | 0 |
+| F02c | `>exists(m), is_file(m), is_dir(m)` | `m` absent | `false false false` | — | 0 |
+| F02d | `>exists(s), is_file(s), is_dir(s)` | `s` → fichier | `true true false` | — | 0 |
+| F02e | `>exists(s), is_file(s), is_dir(s)` | `s` cassé | `false false false` | — | 0 |
+| F02f | `exists(p+"/child")` | `p` fichier | — | `E_IO` (pas false) | 1 |
+| F03a | `>exists(p) ?? false` | manifeste sans `fs.read` | — | `E_CAPABILITY` | 1 |
+| F03b | `>append_file(p,"x") ?? false` | manifeste sans `fs.write` | — | `E_CAPABILITY`, `p` non créé | 1 |
+| F04a | `>basename("/a/b/c.txt"), dirname("/a/b/c.txt"), join_path(["a","b","c"])` | — | `c.txt /a/b a/b/c` | — | 0 |
+| F04b | `>len(basename("")), dirname("")` | — | `0 .` | — | 0 |
+| F04c | `>basename("/"), dirname("/"), basename("a/.."), dirname("a"), dirname("a/b")` | — | `/ / .. . a` | — | 0 |
+| F04d | `>basename("a//b//"), dirname("a//b//")` | — | `b a` | — | 0 |
+| F04e | `>join_path(["a","/b","c"])` | — | `/b/c` | — | 0 |
+| F04f | `>len(join_path([])), join_path(["a",""]), join_path(["","a"])` | — | `0 a/ a` | — | 0 |
+| F04g | `>basename("x/y")` en embarqué sans hôte | aucune capacité | `y` | — | 0 |
+
 ## Transversal
 
 - Fuel/échéance/mémoire dans chaque primitive, parcours internes
