@@ -40,7 +40,7 @@ s="  x  "; >trim_start(s)=="x  ", trim_end(s)=="  x", trim(s)=="x" => true true 
 >find("abc","z")                                      => none
 >find("abc","")                                       => 0
 >find("a😀b😀","😀")                                   => 1
->find("e<U+0301>x","x")                                => 2
+>find("éx","x")                                => 2
 >find("é","e")                                        => none
 >find("😀a","a")                                      => 1
 >repeat("ab",3)                                       => ababab
@@ -99,3 +99,77 @@ explicitement non qualifié.
 - Bionic natif et ARMv7 non qualifiés ; B3–B5 non engagés.
 - Audits indépendants Muse et ChatGPT requis sur ce commit ; porte
   Go/No-Go de Rom avant B3 et avant fusion.
+
+## B2-bis — réserves d'audit
+
+Corrections strictement correctives du 2026-12-23.
+
+- Base vérifiée : head `809a329268c56a463177a10bcaf1b9903fe7a485`.
+- SHA du commit de correction : `af877e11fc823dc6c3dd4891b1c8db06174ff1d7`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### B2-R01 — fuel et échéance
+
+Les quatre primitives participent au budget coopératif :
+
+- `trim_start`/`trim_end` parcourent la chaîne par blocs avec checkpoint ;
+- `find` effectue elle-même la recherche, avec checkpoint tous les 256
+  octets ;
+- `repeat` vérifie le budget pendant la boucle de copie ;
+- `repeat("", n)` reste immédiat.
+
+Tests dédiés : `E_FUEL` et `E_DEADLINE`, non récupérables par `??`, sur
+chaîne longue pour chaque primitive.
+
+### B2-R02 — mémoire
+
+Les chaînes produites par `trim_start`/`trim_end` sont comptabilisées
+auprès de l'instance **avant** leur allocation (`check_memory_hint`) :
+dépassement = `E_MEMORY` structuré, non récupérable. `repeat` vérifiait
+déjà dimension et budget ; le modèle reste approximatif, sans promesse
+anti-OOM absolue, sans réécriture générale.
+
+### B2-R03 — documentation
+
+- `expand` n'annonce plus de « O(n) moyenne » pour `find` : seule la borne
+  O(n·m) pire cas documentée est affichée.
+- Complexités synchronisées : `trim_*` O(n) scan + O(k) allocation du
+  résultat ; `repeat` O(taille produite) temps et mémoire ; `find` sans
+  matérialisation.
+- Scénarios S01f et S02e de la matrice remplacés par les véritables
+  chaînes Unicode testées (U+00A0, U+2003, accent combiné U+0301), plus
+  aucun substitut textuel.
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 233/233
+cargo test --workspace --release → 233/233
+cargo build --release            → OK
+```
+
+Détail ARM64 : 72 CLI, 83 core, 14 capacités, 16 JSON, 42 sémantique,
+6 chaînes. Les 231 tests précédents sont conservés ; 2 nouveaux, aucun
+supprimé, ignoré ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 83 core, 14 capacités, 16 JSON, 42 sémantique,
+6 chaînes, soit **161 tests x86-64** sans échec. ARMv7 explicitement non
+qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 393 272` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `e553f36d37544a86b86e3966224df4edbbdf57513169ad2a3f0efe77b9f94e26`.
+
+### Limites restantes
+
+Inchangées : `find` O(n·m) pire cas, `repeat` sans garantie anti-OOM
+absolue (échec structuré via `try_reserve`), mémoire approximative, Bionic
+natif et ARMv7 non qualifiés, B3–B5 non engagés. Audits indépendants Muse
+et ChatGPT requis sur ce commit ; fusion et B3 après validation de Rom.
