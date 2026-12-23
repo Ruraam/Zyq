@@ -104,7 +104,7 @@ B2 chaînes (trim_start, trim_end, find, repeat) ; B3 collections
 (sort_by, flatten, zip, enumerate, find_first) ; B4 fichiers/chemins
 (append_file, exists, is_file, is_dir, basename, dirname, join_path) ;
 B5 maths (clamp, sign, mean, gcd, lcm ; min/max binaires à étudier).
-Inventaire Muse sur main 164c9b2 : aucune de ces 22 fonctions
+Inventaire Muse sur main 164c9b2 : aucune de ces 24 fonctions
 n'existe encore. bool/range reportées. Hors périmètre : CSV, HTTP,
 regex, modules, dates, crypto, concurrence, syntaxe, error-handling,
 VM, optimisations. Proposition, pas autorisation d'implémentation.
