@@ -189,7 +189,8 @@ temporaire, `d` = répertoire temporaire, `s` = lien symbolique.
 | M03g | `>mean([1e308*10,-1e308*10])` | `nan` | — | 0 |
 | M03h | `>mean([1e308,1e308])` | `inf` | — | 0 |
 | M03i | limite mémoire 1 Kio : `>mean(1..100000)` | `50000.5` | — | 0 |
-| M03j | `>mean(stdin|num), first(stdin)` sur `1\n2\n3\n` | `2.0 none` | — | 0 |
+| M03j | `>mean(stdin|num), count(stdin)` sur `1\n2\n3\n` | `2.0 0` | — | 0 |
+| M03k | `list(stdin); first(stdin)` sur `1\n` | — | `E_EMPTY` (jamais `none`) | 1 |
 | M04a | `>gcd(12,18), gcd(0,0), gcd(-12,18), gcd(12,-18)` | `6 0 6 6` | — | 0 |
 | M04b | `>lcm(4,6), lcm(0,5), lcm(-4,6)` | `12 0 12` | — | 0 |
 | M04c | `gcd(-9223372036854775808,0)` | — | `E_OVERFLOW` | 1 |

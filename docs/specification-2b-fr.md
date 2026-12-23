@@ -183,6 +183,7 @@ surcharge binaire redondante.
   | un seul signe d'infini | cet infini est conservé |
   | `+inf` et `-inf` | NaN |
   | entrées finies dont l'accumulation déborde | résultat IEEE (souvent infini), documenté, jamais une valeur finie stabilisée |
+  | accumulation finie débordant en infini, puis infini de signe opposé | NaN (IEEE : `inf + (-inf)`) |
   | sinon | somme accumulée / nombre |
 
   `mean([1e16,1,-1e16])` vaut `0.0` (le `1` est perdu dans l'accumulation

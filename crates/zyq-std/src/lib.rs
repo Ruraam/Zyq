@@ -1352,7 +1352,9 @@ fn mean(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     while let Some(item) = engine.next_item(&mut iter)? {
         let value = number_f64(&item, span)?;
         sum += value;
-        count += 1;
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| err(codes::OVERFLOW, "mean element count overflow", span))?;
         if count.is_multiple_of(256) {
             engine.checkpoint(span)?;
         }

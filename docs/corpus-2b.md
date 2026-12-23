@@ -75,7 +75,10 @@ spécification 2B, pas contre l'implémentation.
 - `>mean([1,2,3,4])` → `2.5` ; `mean([])` → `E_EMPTY` ;
   `>mean([1e16,1,-1e16])` → `0.0` (ordre séquentiel) ;
   `>mean([1e308,1e308])` → `inf` (débordement d'accumulation documenté) ;
-  `>mean([1e308*10,-1e308*10])` → `nan` (infinis opposés)
+  `>mean([1e308*10,-1e308*10])` → `nan` (infinis opposés) ;
+  `>mean(stdin|num), count(stdin)` sur `1\n2\n3\n` → `2.0 0` (flux
+  consommé une seule fois) ; `first` sur un flux épuisé → `E_EMPTY`,
+  jamais `none`
 - `>gcd(12,18), gcd(0,0), gcd(-12,18)` → `6 0 6` ;
   `>lcm(4,6), lcm(0,5), lcm(-4,6)` → `12 0 12` ;
   `gcd(-9223372036854775808,0)` → `E_OVERFLOW`

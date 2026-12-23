@@ -73,6 +73,8 @@ fn m03_mean_r02_table() {
     assert_eq!(ok(">mean([1e308*10,1])"), "inf");
     assert_eq!(ok(">mean([1e308*10,-1e308*10])"), "nan");
     assert_eq!(ok(">mean([1e308,1e308])"), "inf");
+    // Finite accumulation overflows to +inf, then -inf gives NaN.
+    assert_eq!(ok(">mean([1e308,1e308,-1e308*10])"), "nan");
 }
 
 #[test]
@@ -125,4 +127,15 @@ fn math_budgets_are_cooperative_and_never_recovered() {
     install(&mut engine);
     engine.set_deadline(std::time::Instant::now());
     assert_eq!(engine.run("mean(1..10)").unwrap_err().code, codes::DEADLINE);
+}
+
+#[test]
+fn mean_deadline_is_checked_during_processing() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_deadline_after(std::time::Duration::from_millis(1));
+    assert_eq!(
+        engine.run("mean(1..5000000)").unwrap_err().code,
+        codes::DEADLINE
+    );
 }

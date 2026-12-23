@@ -682,3 +682,12 @@ fn m03_mean_consumes_the_stream_once() {
         "0"
     );
 }
+
+#[test]
+fn first_on_an_exhausted_stream_is_empty_error() {
+    let state = state_with_stdin(&["1"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    let error = eval(engine, "list(stdin); first(stdin)").unwrap_err();
+    assert_eq!(error.code, codes::EMPTY);
+}

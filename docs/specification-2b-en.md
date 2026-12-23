@@ -181,6 +181,7 @@ is_nan is_inf`. No silent change of return types or numeric rules.
   | one infinity sign only | that infinity is preserved |
   | both `+inf` and `-inf` | NaN |
   | finite inputs whose accumulation overflows | the IEEE result (usually infinity), documented, never a stabilized finite value |
+  | finite accumulation that overflows to an infinity, then an infinity of the opposite sign | NaN (IEEE: `inf + (-inf)`) |
   | otherwise | accumulated sum / count |
 
   `mean([1e16,1,-1e16])` is `0.0` (the `1` is lost in the left-to-right
