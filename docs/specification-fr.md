@@ -26,7 +26,15 @@ blocs.
 
 ## 3. Grammaire et algorithme de lecture
 
-EBNF complète dans le texte anglais, identique. Séparateur obligatoire entre
+EBNF complète dans le texte anglais, identique. Imbrication syntaxique bornée par un budget de récursion partagé de 128
+(expressions, parenthèses, listes, dictionnaires, appels, chaînes unaires,
+puissances, blocs, instructions, chaînes else-if, interpolations) :
+dépassement = `E_SYNTAX` sur le jeton fautif, jamais panic ni débordement
+de pile. Les limites par défaut supposent au moins 8 Mio de pile pour un
+hôte embarqué ; un hôte à pile plus petite doit abaisser le budget de
+profondeur d'appel et ne peut prétendre aux mêmes garanties.
+
+Séparateur obligatoire entre
 deux instructions : `x=1 y=2` et `>1 2` sont `E_SYNTAX`. Algorithme
 normatif : la source d'un pipe est une plage dont les bornes sont des
 expressions arithmétiques sans pipe ni plage, gloutonnes ; les étapes

@@ -2077,3 +2077,65 @@ fn d1_repl_obeys_default_deny() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
     assert!(output.stdout.is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// D2: bounded parser depth
+// ---------------------------------------------------------------------------
+
+fn deep_interpolation(n: usize) -> String {
+    let mut source = "1".to_string();
+    for _ in 0..n {
+        source = format!("\"x{{{source}}}\"");
+    }
+    source
+}
+
+fn deep_cases(n: usize) -> Vec<(&'static str, String)> {
+    vec![
+        ("parens", format!("{}1{}", "(".repeat(n), ")".repeat(n))),
+        ("lists", format!("{}1{}", "[".repeat(n), "]".repeat(n))),
+        (
+            "dicts",
+            format!(">{}1{}", "{\"a\":".repeat(n), "}".repeat(n)),
+        ),
+        ("calls", format!("{}1{}", "f(".repeat(n), ")".repeat(n))),
+        ("unary", format!("{}1", "-".repeat(n))),
+        ("power", format!("{}2", "2^".repeat(n))),
+        ("blocks", format!("{}1{}", "{".repeat(n), "}".repeat(n))),
+        ("interpolation", deep_interpolation(n)),
+        (
+            "else-if",
+            format!("if true {{1}} {}else {{2}}", "else if true {1} ".repeat(n)),
+        ),
+        ("lambda", format!("{}1", "()->".repeat(n))),
+        ("iteration", format!("{}1", "i:1..2 ".repeat(n))),
+    ]
+}
+
+#[test]
+fn d2_deep_inputs_are_structured_in_every_mode() {
+    for (name, source) in deep_cases(200) {
+        for args in [
+            vec!["-e", source.as_str()],
+            vec!["check", "-e", source.as_str()],
+            vec!["expand", "-e", source.as_str()],
+        ] {
+            let output = zyq_raw(&args);
+            assert_eq!(output.status.code(), Some(2), "{name} {args:?}");
+            let err = String::from_utf8_lossy(&output.stderr);
+            assert!(err.contains("E_SYNTAX"), "{name}: {err}");
+            assert!(!err.contains("panicked"), "{name}: {err}");
+            assert!(!err.contains("overflowed"), "{name}: {err}");
+        }
+    }
+
+    let session: String = deep_cases(200)
+        .into_iter()
+        .map(|(_, source)| format!("{source}\n"))
+        .collect();
+    let output = run_with_stdin(&["--repl"], &session);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("nesting is too deep"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(!err.contains("overflowed"), "{err}");
+}

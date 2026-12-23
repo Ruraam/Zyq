@@ -92,6 +92,14 @@ literal      = INT | FLOAT | STRING | "true" | "false" | "none" ;
 placeholder  = "_" | "_" [1-9] { [0-9] } ;  (* contextual, §5 *)
 ```
 
+Syntactic nesting is bounded by a shared recursion budget of 128
+(expressions, parentheses, lists, dicts, calls, unary chains, powers,
+blocks, statements, else-if chains and interpolations). Exceeding it is
+`E_SYNTAX` at the offending token, never a panic or a stack overflow. The
+default limits assume at least 8 MiB of stack for an embedding host; a
+host with a smaller stack must lower the call-depth budget and cannot
+claim the same guarantees.
+
 Separator rule (normative): two ordinary statements require at least one
 separator; leading/trailing separators are allowed. `x=1 y=2` and `>1 2`
 are syntax errors `E_SYNTAX` at the second statement start.
