@@ -1,0 +1,142 @@
+# ZYQ — Spécification phase 2B : JSON et extension de la bibliothèque standard
+
+Statut : proposition normative, périmètre validé par Rom le 2026-12-23.
+L'anglais fait foi ; cette traduction française est synchronisée.
+Aucune implémentation avant audit conjoint et validation explicite de
+Rom. Les 204 tests de la phase 1, la compatibilité ascendante et
+l'indépendance des autres projets Ruraam sont préservés. Seule la
+syntaxe ZYQ réelle est utilisée (`and`, jamais `&&`).
+
+## Décisions et exclusions
+
+Décisions : 22 nouvelles fonctions en cinq sous-lots (B1–B5) ; refus
+explicites plutôt que conversions silencieuses ; `find_first` rend la
+valeur ou `none` (ambiguïté documentée) ; `sign(NaN)` est `E_DOMAIN` ;
+`min`/`max` gardent leurs signatures sur collection ; `bool` et
+`range` reportées. Exclusions : CSV, HTTP, réseau, regex, modules,
+dates, cryptographie, concurrence, nouvelle syntaxe, gestion avancée
+des erreurs, VM, optimisations de performances. Pas d'alias
+`to_upper`/`to_lower`.
+
+Chaque primitive documente : signature, types acceptés et rendus,
+comportement sur entrées vides, erreurs et positions, complexités
+temporelle et mémoire, caractère paresseux ou matérialisant, capacités
+requises, respect du fuel, des échéances et des limites mémoire,
+compatibilité avec `expand`, `check` et les diagnostics JSON. Les
+erreurs sont des diagnostics structurés avec positions ; les erreurs
+opérationnelles sont récupérables par `??`, pas les erreurs de
+programmation ni les refus de capacité.
+
+## B1 — JSON natif
+
+`from_json(str)`, `to_json(value)`, `to_json_pretty(value)`.
+Rust stable, sans dépendance externe. Conformité RFC 8259.
+
+- Correspondance : `null` JSON ↔ `none` ZYQ ; `true/false` ↔ bool ;
+  chaînes ↔ str ; tableaux ↔ list ; objets ↔ dict, ordre d'insertion
+  conservé.
+- Nombres : les entiers représentables en i64 sont conservés
+  exactement, même au-delà de 2^53 (limites d'interopérabilité
+  JavaScript documentées) ; les entiers hors i64 sont une erreur
+  explicite, jamais un arrondi silencieux ; les non-entiers deviennent
+  float ; les résultats non finis sont refusés.
+- `to_json` : clés de dictionnaire non textuelles refusées sans
+  conversion ; cycles en erreur structurée ; NaN et infinis refusés,
+  jamais remplacés par `null` ; limites de profondeur, mémoire, fuel
+  et échéance respectées ; sortie compacte, clés en ordre d'insertion.
+- `to_json_pretty` : indentation de deux espaces par défaut, mêmes refus.
+- `from_json` : clés dupliquées refusées ; JSON invalide = erreur
+  opérationnelle récupérable par `??`, avec position ; Unicode et
+  échappements RFC 8259, paires de substitution incluses ; contenu
+  après la valeur de premier niveau = erreur.
+- Aller-retour : `from_json(to_json(v))` égale `v` pour toute valeur
+  acceptée ; `to_json(from_json(s))` est la forme compacte canonique.
+- Complexité O(n) temps et mémoire ; aucune capacité requise.
+
+## B2 — Chaînes
+
+Fonctions existantes conservées : `split join trim contains
+starts_with ends_with replace upper lower len`.
+
+- `trim_start(str)`, `trim_end(str)` : suppression des espaces
+  initiaux/finaux, même définition que `trim`. O(n).
+- `find(str, substring)` : première position, index base 0 en points
+  de code Unicode, cohérent avec `len(str)` et l'indexation ; `none`
+  si absent ; sous-chaîne vide rend 0. Pire cas O(n·m) documenté.
+- `repeat(str, n)` : `n` entier ; `repeat(str,0)` rend `""` ; `n`
+  négatif donne `E_RANGE` ; dimensions et budget mémoire vérifiés
+  avant allocation ; dépassement en `E_OVERFLOW` ou `E_MEMORY`.
+
+## B3 — Collections
+
+Primitives existantes conservées, notamment `sort unique reverse
+group_by take drop first last len count map filter fold keys values
+items get copy`.
+
+- `sort_by(coll, fn)` : tri stable ; fonction de clé évaluée
+  exactement une fois par élément ; clés mutuellement comparables
+  selon les règles de `sort`, sinon erreur de type structurée ;
+  entrée non mutée ; matérialisant, O(n log n), O(n) mémoire.
+- `flatten(coll)` : un seul niveau ; éléments non-collections en
+  erreur de type structurée ; paresseux sur `seq`/flux quand la
+  représentation le permet, sinon matérialisant — comportement exact
+  par type d'entrée dans la matrice de tests.
+- `zip(a, b)` : couples `[x, y]` ; `E_LENGTH` dès qu'une différence
+  de longueur est constatée — immédiate pour longueurs connues,
+  différée pour les flux ; consommation éventuelle d'un élément
+  supplémentaire documentée. Paresseux sur flux/séquences.
+- `enumerate(coll)` : couples `[index, valeur]`, base 0 ; paresseux
+  sur flux et séquences.
+- `find_first(coll, predicate)` : première correspondance, arrêt
+  immédiat ; `none` si aucune ; prédicat strictement booléen, sinon
+  erreur de type structurée. **Ambiguïté documentée** : une valeur
+  trouvée égale à `none` est indistinguable d'une absence ; exclure
+  `none` dans le prédicat si la distinction compte.
+
+## B4 — Fichiers et chemins
+
+- `append_file(path, text)` : ajout en fin de fichier, création si
+  absent ; exige `fs.write` ; non atomique comme `write`, documenté.
+- `exists(path)`, `is_file(path)`, `is_dir(path)` : exigent `fs.read` ;
+  chemin absent rend `false` ; erreurs opérationnelles distinguées de
+  l'absence et du refus de capacité (`E_CAPABILITY`, jamais
+  récupérable).
+- `basename(path)`, `dirname(path)`, `join_path(parts)` : purement
+  lexicales, aucun accès au système de fichiers, aucune capacité.
+  `join_path` accepte une liste de chaînes. Composants absolus,
+  chemins vides, séparateurs et chemins relatifs spécifiés au corpus ;
+  règles de la plateforme documentées par plateforme.
+- Pas de suppression, renommage, permissions ni écriture récursive.
+
+## B5 — Mathématiques
+
+Fonctions existantes conservées : `abs floor ceil round sqrt sum
+product is_nan is_inf`. Aucun changement silencieux de types de retour
+ni de règles numériques. `min([a,b])` / `max([a,b])` conservés, pas de
+surcharge binaire redondante.
+
+- `clamp(value, min, max)` : `E_RANGE` si `min > max`, aucune
+  inversion automatique ; promotion numérique existante.
+- `sign(n)` : -1, 0 ou 1 ; `sign(-0.0)` et `sign(0.0)` rendent 0 ;
+  les infinis rendent -1 et 1 ; `sign(NaN)` est `E_DOMAIN`.
+- `mean(coll)` : résultat float ; `E_EMPTY` sur collection vide ;
+  un seul parcours, mémoire auxiliaire O(1) ; consomme les flux sans
+  matérialiser ; dépassement selon promotion float, documenté.
+- `gcd(a, b)` : entiers uniquement ; résultat positif ou nul ;
+  `gcd(0,0)=0` ; intermédiaires élargis ; `E_OVERFLOW` au-delà de i64.
+- `lcm(a, b)` : entiers uniquement ; résultat positif ou nul ; zéro
+  si un argument est nul ; intermédiaires élargis ; `E_OVERFLOW`.
+
+## Règles transversales
+
+- Fuel, échéance et limites mémoire s'appliquent dans chaque nouvelle
+  primitive, parcours internes et matérialisations inclus, comme
+  durci au lot 4-ter. Les natives de l'hôte restent du code de
+  confiance hors préemption, documenté.
+- `expand` annonce la complexité réelle et le caractère
+  paresseux/matérialisant de chaque primitive ; `check` connaît les
+  nouveaux noms, arités et capacités déclarées ; les diagnostics JSON
+  portent les mêmes codes et positions que le texte.
+- Portabilité : Linux ARM64 sous Termux/PRoot et Android ARM64 natif
+  (Bionic) sont des qualifications distinctes. ARMv7 reste
+  explicitement non qualifié jusqu'à mesure.
