@@ -1,0 +1,108 @@
+# ZYQ phase 2B, sous-lot B3 — collections
+
+Statut : B3 implémenté et qualifié sur `feat/phase2b-b3-collections`.
+B4–B5 ne sont pas engagés.
+
+- Base vérifiée : `main` = `1894c7951e5b35a830b2a787e63ae6e77bf0405b`
+  (fusion B2, PR #7).
+- SHA du commit d'implémentation :
+  `b1f77a6b6105901eac56da2fe7985fb16eeee940`.
+- Head final : le commit qui contient ce rapport.
+- Aucune fusion, tag, release ni publication.
+
+## Fonctionnalités réelles
+
+`sort_by(coll, fn)`, `flatten(coll)`, `zip(a, b)`, `enumerate(coll)`,
+`find_first(coll, predicate)`.
+
+- **sort_by** : tri stable, clé évaluée exactement une fois par élément,
+  entrée non mutée, matérialisant, comparaisons et mémoire facturées au
+  budget coopératif.
+- **flatten** : un seul niveau, sous-listes immédiates seulement. `list` →
+  liste matérialisée ; `range`/`seq` → `seq` paresseuse ; `stream` → flux
+  paresseux à tampon partagé. Les handles de flux imbriqués ne sont ni
+  tirés, ni dupliqués, ni matérialisés. Scalaires, chaînes, plages, seq,
+  dictionnaires conservés tels quels.
+- **zip** : paires `[x, y]` ; `E_LENGTH` immédiat si longueurs connues,
+  différé sur flux avec un élément supplémentaire consommé (documenté) ;
+  paresseux sur seq/flux. En v1, un zip impliquant un flux exige deux
+  flux.
+- **enumerate** : paires `[index, valeur]` base 0, paresseux sur seq/flux.
+- **find_first** : arrêt immédiat, prédicat booléen strict, `none` si
+  absence ; ambiguïté d'une correspondance valant `none` documentée.
+
+Chaque primitive consomme le budget à chaque étape (tirages, appels de
+fonction, comparaisons, copies) et les allocations matérialisées sont
+comptabilisées.
+
+## Scénarios C01–C07 (sorties réelles)
+
+```
+>sort_by(["bbb","a","cc"],len)                 => ["a", "cc", "bbb"]
+>sort_by([3,1,2,4],(_%2))                      => [2, 4, 3, 1]  (stable)
+x=0; f(n)={x=x+1; n}; >sort_by([3,1,2],f), x    => [1, 2, 3] 3 (clé une fois)
+a=[3,1,2]; sort_by(a,(_)); >a                  => [3, 1, 2]  (non muté)
+>flatten([1,[2,3],4])                          => [1, 2, 3, 4]
+>flatten([[1,[2]],3])                          => [1, [2], 3]
+a=[]; append(a,a); b=flatten(a); >b[0]==a       => true
+>list(flatten(1..3)), type(flatten(1..3))       => [1, 2, 3] seq
+>list(take(3, flatten(1..1000000000)))          => [1, 2, 3]
+>zip([1,2],["a","b"])                          => [[1, "a"], [2, "b"]]
+zip([1,2,3],["a"])                             => E_LENGTH (1)
+>list(take(3, zip(1..1000000000, 1..1000000000))) => [[1, 1], [2, 2], [3, 3]]
+>enumerate(["a","b"])                          => [[0, "a"], [1, "b"]]
+>list(take(3, enumerate(1..1000000000)))        => [[0, 1], [1, 2], [2, 3]]
+>find_first(1..100,(_%7==0))                   => 7
+x=0; f(n)={x=x+1; n==3}; >find_first(1..10,f), x => 3 3
+>find_first([none,1],(_==none))                => none (ambiguïté documentée)
+```
+
+Flux : `flatten([s])` ne tire rien (`first(s)` rend la première ligne),
+les alias partagent le handle, un flux épuisé reste épuisé, une erreur
+différée (`E_IO`) est préservée. `zip` sur flux : `E_LENGTH` différé,
+arrêt anticipé avec `take`, erreurs différées propagées. `enumerate` sur
+flux paresseux.
+
+## expand et check
+
+- `expand` annonce les complexités réelles des cinq primitives (tri
+  stable O(n log n), un niveau pour flatten, `E_LENGTH` pour zip, arrêt
+  anticipé pour find_first).
+- `check` connaît noms et arités via les métadonnées natives, masquage
+  respecté.
+- `sort_by` et `find_first` sont des positions formatrices de placeholders
+  (spécifications EN/FR §5 synchronisées).
+
+## Tests
+
+- `cargo test --workspace` : **252/252**.
+- `cargo test --workspace --release` : **252/252**.
+- Détail ARM64 : 73 CLI, 84 core, 18 capacités, 8 collections, 16 JSON,
+  42 sémantique, 11 chaînes.
+- Les 238 tests précédents sont conservés ; 14 nouveaux, aucun supprimé,
+  ignoré ni affaibli.
+
+## Qualification x86-64
+
+Sous `qemu-x86_64` (cible musl) : 84 core, 18 capacités, 8 collections,
+16 JSON, 42 sémantique, 11 chaînes, soit **179 tests x86-64** sans échec.
+ARMv7 explicitement non qualifié.
+
+## Binaire ARM64
+
+- Taille : `1 466 168` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `321261abb6bbf3fdb9ebf13784aec9d6025ca0591c0071d873b36596e8c91ab2`.
+
+## Limites restantes
+
+- `zip` impliquant un flux : deux opérandes flux exigés en v1 (documenté).
+- `flatten`/`enumerate` hors des types spécifiés (str, dict) : `E_TYPE`.
+- `zip` sur flux : un élément supplémentaire du côté long peut être consommé
+  avant `E_LENGTH` (documenté).
+- Recherche de clé de dictionnaire linéaire, mémoire approximative,
+  garde de profondeur, arène O(n) : limites antérieures inchangées.
+- Bionic natif et ARMv7 non qualifiés ; B4–B5 non engagés.
+- Audits indépendants Muse et ChatGPT requis sur ce commit ; porte
+  Go/No-Go de Rom avant B4 et fusion.
