@@ -861,36 +861,59 @@ fn contains(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     }
 }
 
-fn trim_start(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    let text = string_arg(&args[0], span)?;
-    let mut result = "";
-    for (index, c) in text.char_indices() {
-        if !c.is_whitespace() {
-            result = &text[index..];
-            break;
-        }
-        if index.is_multiple_of(256) {
+/// Cooperative work quantum: one checkpoint per this many units of real
+/// work (characters scanned/copied, positions compared, bytes repeated).
+const WORK_QUANTUM: usize = 256;
+
+/// Copies a string result in chunks that participate in the budget.
+fn copy_result(engine: &mut Engine, text: &str, span: Span) -> Result<Value, Diagnostic> {
+    engine.check_memory_hint(text.len(), span)?;
+    let mut out = String::new();
+    out.try_reserve_exact(text.len())
+        .map_err(|_| err(codes::MEMORY, "cannot allocate the string result", span))?;
+    let mut copied = 0usize;
+    for c in text.chars() {
+        out.push(c);
+        copied += 1;
+        if copied.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
     }
-    engine.check_memory_hint(result.len(), span)?;
-    Ok(Value::str(result))
+    Ok(Value::str(out))
+}
+
+fn trim_start(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let mut start = text.len();
+    let mut scanned = 0usize;
+    for (index, c) in text.char_indices() {
+        scanned += 1;
+        if scanned.is_multiple_of(WORK_QUANTUM) {
+            engine.checkpoint(span)?;
+        }
+        if !c.is_whitespace() {
+            start = index;
+            break;
+        }
+    }
+    copy_result(engine, &text[start..], span)
 }
 
 fn trim_end(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let text = string_arg(&args[0], span)?;
-    let mut result = "";
+    let mut end = 0usize;
+    let mut scanned = 0usize;
     for (index, c) in text.char_indices().rev() {
-        if !c.is_whitespace() {
-            result = &text[..index + c.len_utf8()];
-            break;
-        }
-        if index.is_multiple_of(256) {
+        scanned += 1;
+        if scanned.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
+        if !c.is_whitespace() {
+            end = index + c.len_utf8();
+            break;
+        }
     }
-    engine.check_memory_hint(result.len(), span)?;
-    Ok(Value::str(result))
+    copy_result(engine, &text[..end], span)
 }
 
 fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -899,19 +922,19 @@ fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     if needle.is_empty() {
         return Ok(Value::Int(0));
     }
-    let mut code_points = 0i64;
+    let mut code_points = 0usize;
     for (byte_index, _) in text.char_indices() {
         if text[byte_index..].starts_with(needle) {
-            return Ok(Value::Int(code_points));
+            return i64::try_from(code_points).map(Value::Int).map_err(|_| {
+                err(
+                    codes::OVERFLOW,
+                    "code point index does not fit in an int",
+                    span,
+                )
+            });
         }
-        code_points = code_points.checked_add(1).ok_or_else(|| {
-            err(
-                codes::OVERFLOW,
-                "code point index does not fit in an int",
-                span,
-            )
-        })?;
-        if byte_index.is_multiple_of(256) {
+        code_points += 1;
+        if code_points.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
     }
@@ -946,11 +969,14 @@ fn repeat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
     let mut out = String::new();
     out.try_reserve_exact(total)
         .map_err(|_| err(codes::MEMORY, "cannot allocate the repeated string", span))?;
-    for index in 0..count {
-        if index.is_multiple_of(256) {
+    let mut since_check = 0usize;
+    for _ in 0..count {
+        out.push_str(text);
+        since_check += text.len();
+        if since_check >= WORK_QUANTUM {
+            since_check = 0;
             engine.checkpoint(span)?;
         }
-        out.push_str(text);
     }
     Ok(Value::str(out))
 }

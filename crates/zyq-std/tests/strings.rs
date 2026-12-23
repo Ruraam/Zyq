@@ -168,3 +168,87 @@ fn string_results_are_accounted_before_allocation() {
     let program = format!(r#"trim_end("{input}")"#);
     assert_eq!(engine.run(&program).unwrap_err().code, codes::MEMORY);
 }
+
+fn steps_for(program: &str) -> u64 {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.run(program).unwrap();
+    engine.steps()
+}
+
+#[test]
+fn checkpoint_cadence_is_independent_of_utf8_width() {
+    // Same number of characters scanned/copied, different byte widths.
+    let ascii = format!(r#"trim_start(" {}")"#, "a".repeat(10_000));
+    let unicode = format!(r#"trim_start(" {}")"#, "😀".repeat(10_000));
+    assert_eq!(steps_for(&ascii), steps_for(&unicode));
+
+    let ascii = format!(r#"trim_end("{} ")"#, "a".repeat(10_000));
+    let unicode = format!(r#"trim_end("{} ")"#, "😀".repeat(10_000));
+    assert_eq!(steps_for(&ascii), steps_for(&unicode));
+
+    let ascii = format!(r#"find("{}z","z")"#, "a".repeat(10_000));
+    let unicode = format!(r#"find("{}z","z")"#, "😀".repeat(10_000));
+    assert_eq!(steps_for(&ascii), steps_for(&unicode));
+}
+
+#[test]
+fn fuel_covers_unicode_multibyte_traversals() {
+    let programs = [
+        format!(r#"trim_start("{}x")"#, "\u{2003}".repeat(10_000)),
+        format!(r#"trim_end("x{}")"#, "\u{2003}".repeat(10_000)),
+        format!(r#"find("{}z","z")"#, "😀".repeat(10_000)),
+        r#"repeat("😀",10000)"#.to_string(),
+    ];
+    for program in programs {
+        let mut engine = Engine::new();
+        install(&mut engine);
+        engine.set_fuel(4);
+        assert_eq!(engine.run(&program).unwrap_err().code, codes::FUEL);
+        let mut engine = Engine::new();
+        install(&mut engine);
+        engine.set_fuel(4);
+        assert_eq!(
+            engine.run(&format!("{program} ?? 0")).unwrap_err().code,
+            codes::FUEL
+        );
+    }
+}
+
+#[test]
+fn deadline_is_checked_during_processing() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine
+        .run(&format!(r#"x="{}""#, "\u{2003}".repeat(3_000_000)))
+        .unwrap();
+    engine.set_deadline_after(std::time::Duration::from_millis(1));
+    assert_eq!(
+        engine.run("trim_start(x)").unwrap_err().code,
+        codes::DEADLINE
+    );
+
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine
+        .run(&format!(r#"x="x{}""#, "\u{2003}".repeat(3_000_000)))
+        .unwrap();
+    engine.set_deadline_after(std::time::Duration::from_millis(1));
+    assert_eq!(engine.run("trim_end(x)").unwrap_err().code, codes::DEADLINE);
+
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine
+        .run(&format!(r#"x="{}z"; y="z""#, "😀".repeat(3_000_000)))
+        .unwrap();
+    engine.set_deadline_after(std::time::Duration::from_millis(1));
+    assert_eq!(engine.run("find(x,y)").unwrap_err().code, codes::DEADLINE);
+
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_deadline_after(std::time::Duration::from_millis(1));
+    assert_eq!(
+        engine.run(r#"repeat("😀",5000000)"#).unwrap_err().code,
+        codes::DEADLINE
+    );
+}
