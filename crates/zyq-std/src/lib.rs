@@ -922,9 +922,28 @@ fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     if needle.is_empty() {
         return Ok(Value::Int(0));
     }
+    let text_bytes = text.as_bytes();
+    let needle_bytes = needle.as_bytes();
     let mut code_points = 0usize;
-    for (byte_index, _) in text.char_indices() {
-        if text[byte_index..].starts_with(needle) {
+    let mut byte_index = 0usize;
+    // Every byte comparison is charged to the cooperative budget, so the
+    // O(n·m) worst case is really bounded, not just the outer positions.
+    let mut work = 0usize;
+    while byte_index < text_bytes.len() {
+        let available = text_bytes.len() - byte_index;
+        let limit = needle_bytes.len().min(available);
+        let mut matches = true;
+        for offset in 0..limit {
+            work += 1;
+            if work.is_multiple_of(WORK_QUANTUM) {
+                engine.checkpoint(span)?;
+            }
+            if text_bytes[byte_index + offset] != needle_bytes[offset] {
+                matches = false;
+                break;
+            }
+        }
+        if matches && needle_bytes.len() <= available {
             return i64::try_from(code_points).map(Value::Int).map_err(|_| {
                 err(
                     codes::OVERFLOW,
@@ -933,10 +952,9 @@ fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
                 )
             });
         }
+        let c = text[byte_index..].chars().next().expect("char boundary");
+        byte_index += c.len_utf8();
         code_points += 1;
-        if code_points.is_multiple_of(WORK_QUANTUM) {
-            engine.checkpoint(span)?;
-        }
     }
     Ok(Value::None)
 }
@@ -969,13 +987,17 @@ fn repeat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
     let mut out = String::new();
     out.try_reserve_exact(total)
         .map_err(|_| err(codes::MEMORY, "cannot allocate the repeated string", span))?;
-    let mut since_check = 0usize;
+    // Bound the work between two checks, even for one huge copy: the
+    // copy itself is chunked by bytes, on character boundaries.
+    let mut chunk = 0usize;
     for _ in 0..count {
-        out.push_str(text);
-        since_check += text.len();
-        if since_check >= WORK_QUANTUM {
-            since_check = 0;
-            engine.checkpoint(span)?;
+        for c in text.chars() {
+            out.push(c);
+            chunk += c.len_utf8();
+            if chunk >= WORK_QUANTUM {
+                chunk = 0;
+                engine.checkpoint(span)?;
+            }
         }
     }
     Ok(Value::str(out))

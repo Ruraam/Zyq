@@ -252,3 +252,40 @@ fn deadline_is_checked_during_processing() {
         codes::DEADLINE
     );
 }
+
+#[test]
+fn find_charges_internal_comparisons() {
+    let haystack = "a".repeat(1000) + "b";
+    let needle = "a".repeat(1000) + "c";
+    let program = format!(r#"find("{haystack}","{needle}")"#);
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_fuel(4);
+    assert_eq!(engine.run(&program).unwrap_err().code, codes::FUEL);
+
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_fuel(4);
+    assert_eq!(
+        engine.run(&format!("{program} ?? 0")).unwrap_err().code,
+        codes::FUEL
+    );
+}
+
+#[test]
+fn repeat_charges_each_copy_in_bounded_chunks() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.run(r#"x=repeat("😀",250000)"#).unwrap();
+    engine.set_fuel(4);
+    assert_eq!(engine.run("repeat(x,1)").unwrap_err().code, codes::FUEL);
+
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.run(r#"x=repeat("😀",250000)"#).unwrap();
+    engine.set_fuel(4);
+    assert_eq!(
+        engine.run("repeat(x,1) ?? 0").unwrap_err().code,
+        codes::FUEL
+    );
+}
