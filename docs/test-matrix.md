@@ -91,6 +91,11 @@ V12 a été supprimé en consolidation et ne doit pas réapparaître.
 | L4-05 | dépassement des limites mémoire, récursion, fuel | `fuel_stops_an_infinite_program`, `deadline_stops_an_infinite_program`, `memory_limit_is_accounted_and_structured`, garde de profondeur |
 | L4-06 | `exit()` embarqué sans terminer l'hôte | `exit_in_embedded_mode_does_not_kill_the_host` |
 
+Compléments 4-bis : fuel sur parcours de collection (`E_FUEL`), échéance
+déjà expirée (`E_DEADLINE`), limite mémoire aux frontières (`E_MEMORY`),
+traversées de valeurs profondes (`E_DEPTH`), `ExitSignal` différé rendu à
+l'hôte et honoré par la CLI, intersection requises ∩ accordées.
+
 Convention des diagnostics : ligne et colonne base 1, colonne en points de
 code Unicode, offsets UTF-8 début/fin (fin exclue), erreur en fin de fichier
 après le dernier caractère, erreur imbriquée sur la sous-expression fautive

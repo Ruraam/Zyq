@@ -459,3 +459,38 @@ fn bool_and_int_keys_coexist_as_distinct_keys() {
     assert_eq!(error(">true==1").code, codes::TYPE);
     assert_eq!(ok(r#"d={1:"a"}; >d[1.0]"#), "a");
 }
+
+#[test]
+fn fuel_covers_long_native_operations() {
+    for program in [
+        ">count(1..100000)",
+        ">+/(1..100000)",
+        ">len(list(1..100000))",
+    ] {
+        let mut engine = Engine::new();
+        install(&mut engine);
+        engine.set_fuel(4);
+        assert_eq!(
+            engine.run(program).unwrap_err().code,
+            codes::FUEL,
+            "{program}"
+        );
+    }
+}
+
+#[test]
+fn memory_limit_covers_one_instruction_materialization() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_memory_limit(Some(1024));
+    assert_eq!(
+        engine.run("a=list(1..100000)").unwrap_err().code,
+        codes::MEMORY
+    );
+
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.set_memory_limit(Some(1024));
+    engine.run("a=[1]; >len(a)").unwrap();
+    assert_eq!(engine.emitted_lines(), vec!["1"]);
+}

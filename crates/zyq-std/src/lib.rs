@@ -284,11 +284,19 @@ fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
 fn sort(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let mut values = collect(engine, &args[0])?;
     let mut failure = None;
-    values.sort_by(|a, b| match engine.compare_order(a, b, span) {
-        Ok(ordering) => ordering,
-        Err(diagnostic) => {
-            failure = Some(diagnostic);
-            Ordering::Equal
+    values.sort_by(|a, b| {
+        if failure.is_none() {
+            if let Err(diagnostic) = engine.checkpoint(span) {
+                failure = Some(diagnostic);
+                return Ordering::Equal;
+            }
+        }
+        match engine.compare_order(a, b, span) {
+            Ok(ordering) => ordering,
+            Err(diagnostic) => {
+                failure = Some(diagnostic);
+                Ordering::Equal
+            }
         }
     });
     if let Some(diagnostic) = failure {
@@ -351,6 +359,7 @@ fn unique(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for item in items {
+        engine.checkpoint(span)?;
         let key = unique_key(&item, span)?;
         if seen.insert(key) {
             out.push(item);
@@ -500,6 +509,7 @@ fn group_by(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     let func = &args[1];
     let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
     while let Some(item) = engine.next_item(&mut iter)? {
+        engine.checkpoint(span)?;
         let key = engine.call_value(func, vec![item.clone()], span)?;
         let mut found = false;
         for (existing, bucket) in groups.iter_mut() {

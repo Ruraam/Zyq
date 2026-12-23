@@ -1525,3 +1525,13 @@ fn repl_nested_closure_keeps_the_defining_source() {
     assert!(err.contains("\"start\":8"), "{err}");
     assert!(err.contains("\"line\":1"), "{err}");
 }
+
+#[test]
+fn bug16_deferred_exit_sets_the_cli_code() {
+    let output = zyq(&["-e", "1..3|(_+exit(7))"]);
+    assert_eq!(output.status.code(), Some(7));
+    let output = zyq(&["-e", ">1..3|(_+exit(7))"]);
+    assert_eq!(output.status.code(), Some(7));
+    let output = run_with_stdin(&["--repl"], "1..3|(_+exit(7))\n");
+    assert_eq!(output.status.code(), Some(7));
+}

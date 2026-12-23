@@ -343,3 +343,19 @@ fn exit_in_embedded_mode_does_not_kill_the_host() {
     let outcome = engine.run("exit(0) ?? 1").unwrap();
     assert_eq!(outcome.exit.map(|signal| signal.0), Some(0));
 }
+
+#[test]
+fn deferred_exit_is_returned_to_the_host() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let mut engine = make_engine(&state, &Capability::ALL);
+    let outcome = engine.run("1..3|(_+exit(7))").unwrap();
+    let value = outcome.last_value.unwrap();
+    let error = engine.format_value(&value).unwrap_err();
+    assert_eq!(error.exit_signal(), Some(7));
+    // The host is still alive after the deferred signal.
+    engine.run(">1").unwrap();
+    assert_eq!(engine.emitted_lines(), vec!["1"]);
+
+    let outcome = engine.run("list(1..3|(_+exit(7)))").unwrap();
+    assert_eq!(outcome.exit.map(|signal| signal.0), Some(7));
+}

@@ -395,7 +395,9 @@ by the host only. Host native functions are trusted code outside the
 confinement boundary; re-entering `run` is `E_REENTRANT`, never a panic.
 Optional cooperative fuel, deadline and approximate memory limit stop
 runaway programs with `E_FUEL`/`E_DEADLINE`/`E_MEMORY`; blocking native
-calls are not preempted. The call-depth budget is configurable. Without a terminal and without `--repl`, `zyq` prints usage and
+calls are not preempted. The call-depth budget is configurable. Value
+traversal for formatting, structural equality and host conversion is
+depth-bounded; exceeding it is `E_DEPTH`. Without a terminal and without `--repl`, `zyq` prints usage and
 exits 2.
 
 ## 12. Future extensions

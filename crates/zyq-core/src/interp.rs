@@ -23,6 +23,10 @@ use crate::value::{
 /// Conservative default for callers with an ordinary thread stack. Hosts
 /// with a bigger stack can raise it with [`Engine::set_max_call_depth`].
 pub const DEFAULT_MAX_CALL_DEPTH: usize = 64;
+/// Maximum nesting traversed by value formatting, equality and host
+/// conversion, so adversarial structures yield E_DEPTH instead of a stack
+/// overflow.
+const MAX_VALUE_DEPTH: usize = 128;
 
 // ---------------------------------------------------------------------------
 // Output
@@ -211,6 +215,8 @@ pub struct Engine {
     host: Option<Box<dyn Host>>,
     capabilities: HashSet<Capability>,
     required_capabilities: HashSet<Capability>,
+    requirements_declared: bool,
+    effective_capabilities: HashSet<Capability>,
     used_capabilities: RefCell<HashSet<Capability>>,
     stdin_unavailable: Option<String>,
     current_source: Option<Rc<str>>,
@@ -250,6 +256,8 @@ impl Engine {
             host: None,
             capabilities: HashSet::new(),
             required_capabilities: HashSet::new(),
+            requirements_declared: false,
+            effective_capabilities: HashSet::new(),
             used_capabilities: RefCell::new(HashSet::new()),
             stdin_unavailable: None,
             current_source: None,
@@ -298,26 +306,60 @@ impl Engine {
 
     pub fn grant_capability(&mut self, capability: Capability) {
         self.capabilities.insert(capability);
+        self.recompute_capabilities();
     }
 
     pub fn grant_capabilities(&mut self, capabilities: impl IntoIterator<Item = Capability>) {
         self.capabilities.extend(capabilities);
+        self.recompute_capabilities();
     }
 
     pub fn grant_all_capabilities(&mut self) {
         self.capabilities.extend(Capability::ALL);
+        self.recompute_capabilities();
     }
 
-    pub fn has_capability(&self, capability: Capability) -> bool {
-        self.capabilities.contains(&capability)
-    }
-
-    /// What the program (or its manifest) declares it needs.
+    /// Declares the program's required scope. When a scope is declared,
+    /// the effective set is `required ∩ granted`; otherwise it is all
+    /// granted capabilities.
     pub fn set_required_capabilities(
         &mut self,
         capabilities: impl IntoIterator<Item = Capability>,
     ) {
         self.required_capabilities = capabilities.into_iter().collect();
+        self.requirements_declared = true;
+        self.recompute_capabilities();
+    }
+
+    pub fn clear_required_capabilities(&mut self) {
+        self.required_capabilities.clear();
+        self.requirements_declared = false;
+        self.recompute_capabilities();
+    }
+
+    pub fn has_requirements_declared(&self) -> bool {
+        self.requirements_declared
+    }
+
+    pub fn effective_capabilities(&self) -> Vec<Capability> {
+        let mut caps: Vec<_> = self.effective_capabilities.iter().copied().collect();
+        caps.sort_by_key(|cap| cap.name());
+        caps
+    }
+
+    pub fn has_capability(&self, capability: Capability) -> bool {
+        self.effective_capabilities.contains(&capability)
+    }
+
+    fn recompute_capabilities(&mut self) {
+        self.effective_capabilities = if self.requirements_declared {
+            self.capabilities
+                .intersection(&self.required_capabilities)
+                .copied()
+                .collect()
+        } else {
+            self.capabilities.clone()
+        };
     }
 
     pub fn required_capabilities(&self) -> Vec<Capability> {
@@ -505,7 +547,11 @@ impl Engine {
         self.current_source = Some(Rc::from(source));
         let program = Parser::parse_program(source)?;
         let env = self.globals.clone();
-        self.exec_program(&program, &env)
+        let outcome = self.exec_program(&program, &env)?;
+        if outcome.exit.is_none() {
+            self.check_memory(Span::default())?;
+        }
+        Ok(outcome)
     }
 
     /// Embeds one evaluation: the final value or the requested exit.
@@ -540,6 +586,11 @@ impl Engine {
         self.steps
     }
 
+    /// Cooperative budget checkpoint for native library loops.
+    pub fn checkpoint(&mut self, span: Span) -> Result<(), Diagnostic> {
+        self.tick(span)
+    }
+
     /// Cooperative budget check. Blocking native calls are not preempted.
     fn tick(&mut self, span: Span) -> Result<(), Diagnostic> {
         self.steps += 1;
@@ -550,7 +601,7 @@ impl Engine {
             *fuel -= 1;
         }
         if let Some(deadline) = self.deadline {
-            if self.steps.is_multiple_of(1024) && Instant::now() >= deadline {
+            if (self.steps == 1 || self.steps.is_multiple_of(1024)) && Instant::now() >= deadline {
                 return Err(runtime_error(codes::DEADLINE, "deadline exceeded", span));
             }
         }
@@ -1392,7 +1443,7 @@ impl Engine {
 
     fn equal(&mut self, left: &Value, right: &Value, span: Span) -> Result<bool, Diagnostic> {
         let mut seen = Vec::new();
-        self.equal_inner(left, right, span, &mut seen)
+        self.equal_inner(left, right, span, &mut seen, 0)
     }
 
     fn equal_inner(
@@ -1401,7 +1452,15 @@ impl Engine {
         right: &Value,
         span: Span,
         seen: &mut Vec<(usize, usize)>,
+        depth: usize,
     ) -> Result<bool, Diagnostic> {
+        if depth > MAX_VALUE_DEPTH {
+            return Err(runtime_error(
+                codes::DEPTH,
+                "value nesting is too deep",
+                span,
+            ));
+        }
         match (left, right) {
             (Value::None, Value::None) => Ok(true),
             (Value::Bool(a), Value::Bool(b)) => Ok(a == b),
@@ -1434,7 +1493,8 @@ impl Engine {
                 }
                 seen.push(pair);
                 for (x, y) in left_items.iter().zip(right_items.iter()) {
-                    if !self.equal_inner(x, y, span, seen)? {
+                    self.tick(span)?;
+                    if !self.equal_inner(x, y, span, seen, depth + 1)? {
                         return Ok(false);
                     }
                 }
@@ -1455,10 +1515,11 @@ impl Engine {
                 }
                 seen.push(pair);
                 for (key, value) in &left_entries {
+                    self.tick(span)?;
                     let mut found = false;
                     for (other_key, other_value) in &right_entries {
                         if key_identical(key, other_key) {
-                            if !self.equal_inner(value, other_value, span, seen)? {
+                            if !self.equal_inner(value, other_value, span, seen, depth + 1)? {
                                 return Ok(false);
                             }
                             found = true;
@@ -1479,12 +1540,13 @@ impl Engine {
                 let mut left_iter = self.make_iter(left)?;
                 let mut right_iter = self.make_iter(right)?;
                 loop {
+                    self.tick(span)?;
                     let x = self.next_item(&mut left_iter)?;
                     let y = self.next_item(&mut right_iter)?;
                     match (x, y) {
                         (None, None) => return Ok(true),
                         (Some(x), Some(y)) => {
-                            if !self.equal_inner(&x, &y, span, seen)? {
+                            if !self.equal_inner(&x, &y, span, seen, depth + 1)? {
                                 return Ok(false);
                             }
                         }
@@ -1543,6 +1605,7 @@ impl Engine {
         match collection {
             Value::List(obj) => {
                 for item in list_snapshot(obj) {
+                    self.tick(span)?;
                     if self.equal(needle, &item, span)? {
                         return Ok(Value::Bool(true));
                     }
@@ -1958,6 +2021,7 @@ impl Engine {
     }
 
     pub fn next_item(&mut self, iter: &mut Iter) -> Result<Option<Value>, Diagnostic> {
+        self.tick(Span::default())?;
         match &mut iter.inner {
             IterInner::Range {
                 current,
@@ -2301,21 +2365,29 @@ impl Engine {
 
     pub fn format_value(&mut self, value: &Value) -> Result<String, Diagnostic> {
         let mut seen = Vec::new();
-        self.format_inner(value, &mut seen, false)
+        self.format_inner(value, &mut seen, false, 0)
     }
 
     /// Converts a runtime value into an owned host-facing copy. Lazy and
     /// callable values are opaque; cyclic collections become `Cycle`.
     pub fn to_host_value(&mut self, value: &Value) -> Result<HostValue, Diagnostic> {
         let mut seen = Vec::new();
-        self.host_value_inner(value, &mut seen)
+        self.host_value_inner(value, &mut seen, 0)
     }
 
     fn host_value_inner(
         &mut self,
         value: &Value,
         seen: &mut Vec<usize>,
+        depth: usize,
     ) -> Result<HostValue, Diagnostic> {
+        if depth > MAX_VALUE_DEPTH {
+            return Err(runtime_error(
+                codes::DEPTH,
+                "value nesting is too deep",
+                Span::default(),
+            ));
+        }
         Ok(match value {
             Value::None => HostValue::None,
             Value::Bool(b) => HostValue::Bool(*b),
@@ -2331,7 +2403,7 @@ impl Engine {
                     let items = list_snapshot(obj);
                     let mut out = Vec::with_capacity(items.len());
                     for item in &items {
-                        out.push(self.host_value_inner(item, seen)?);
+                        out.push(self.host_value_inner(item, seen, depth + 1)?);
                     }
                     seen.pop();
                     HostValue::List(out)
@@ -2347,8 +2419,8 @@ impl Engine {
                     let mut out = Vec::with_capacity(entries.len());
                     for (key, item) in &entries {
                         out.push((
-                            self.host_value_inner(key, seen)?,
-                            self.host_value_inner(item, seen)?,
+                            self.host_value_inner(key, seen, depth + 1)?,
+                            self.host_value_inner(item, seen, depth + 1)?,
                         ));
                     }
                     seen.pop();
@@ -2372,7 +2444,15 @@ impl Engine {
         value: &Value,
         seen: &mut Vec<usize>,
         nested: bool,
+        depth: usize,
     ) -> Result<String, Diagnostic> {
+        if depth > MAX_VALUE_DEPTH {
+            return Err(runtime_error(
+                codes::DEPTH,
+                "value nesting is too deep",
+                Span::default(),
+            ));
+        }
         Ok(match value {
             Value::None => "none".to_string(),
             Value::Bool(b) => b.to_string(),
@@ -2394,7 +2474,7 @@ impl Engine {
                 let items = list_snapshot(obj);
                 let mut parts = Vec::with_capacity(items.len());
                 for item in &items {
-                    parts.push(self.format_inner(item, seen, true)?);
+                    parts.push(self.format_inner(item, seen, true, depth + 1)?);
                 }
                 seen.pop();
                 format!("[{}]", parts.join(", "))
@@ -2410,8 +2490,8 @@ impl Engine {
                 for (key, item) in &entries {
                     parts.push(format!(
                         "{}: {}",
-                        self.format_inner(key, seen, true)?,
-                        self.format_inner(item, seen, true)?
+                        self.format_inner(key, seen, true, depth + 1)?,
+                        self.format_inner(item, seen, true, depth + 1)?
                     ));
                 }
                 seen.pop();
@@ -2428,7 +2508,7 @@ impl Engine {
                 let mut iter = self.make_iter(value)?;
                 let mut parts = Vec::new();
                 while let Some(item) = self.next_item(&mut iter)? {
-                    parts.push(self.format_inner(&item, seen, true)?);
+                    parts.push(self.format_inner(&item, seen, true, depth + 1)?);
                 }
                 seen.pop();
                 format!("[{}]", parts.join(", "))
@@ -3697,5 +3777,75 @@ mod lot4_tests {
         drop(kept);
         engine.teardown();
         assert_eq!(engine.arena_live_objects(), 0);
+    }
+    #[test]
+    fn capability_scope_is_intersected_with_the_granted_set() {
+        let mut engine = Engine::new();
+        engine.grant_all_capabilities();
+        engine.set_required_capabilities([Capability::FsRead]);
+        assert!(engine.has_capability(Capability::FsRead));
+        assert!(!engine.has_capability(Capability::Env));
+
+        let mut engine = Engine::new();
+        engine.grant_capability(Capability::FsRead);
+        engine.set_required_capabilities([Capability::FsRead, Capability::Env]);
+        assert!(engine.has_capability(Capability::FsRead));
+        assert!(!engine.has_capability(Capability::Env));
+
+        let mut engine = Engine::new();
+        engine.grant_capability(Capability::FsRead);
+        assert!(engine.has_capability(Capability::FsRead));
+        assert!(!engine.has_capability(Capability::Env));
+
+        let mut engine = Engine::new();
+        engine.grant_all_capabilities();
+        engine.clear_required_capabilities();
+        assert!(engine.has_capability(Capability::Env));
+    }
+
+    #[test]
+    fn fuel_covers_collection_traversal() {
+        let mut engine = Engine::new();
+        engine.set_fuel(4);
+        assert_eq!(engine.run("+/(1..100000)").unwrap_err().code, codes::FUEL);
+    }
+
+    #[test]
+    fn an_already_expired_deadline_fails_immediately() {
+        let mut engine = Engine::new();
+        engine.set_deadline(std::time::Instant::now());
+        assert_eq!(engine.run("1+1").unwrap_err().code, codes::DEADLINE);
+    }
+
+    #[test]
+    fn memory_limit_is_checked_at_the_host_boundary() {
+        let mut engine = Engine::new();
+        engine.set_memory_limit(Some(1024));
+        let literal = format!(
+            "a=[{}]",
+            (1..=50)
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(engine.run(&literal).unwrap_err().code, codes::MEMORY);
+    }
+
+    #[test]
+    fn deep_value_traversals_are_bounded() {
+        let mut engine = Engine::new();
+        let error = engine.run("a=1; i:1..2000 { a=[a] }; >a").unwrap_err();
+        assert_eq!(error.code, codes::DEPTH);
+
+        let mut engine = Engine::new();
+        engine.run("a=1; i:1..2000 { a=[a] }").unwrap();
+        let value = engine.run("a").unwrap().last_value.unwrap();
+        assert_eq!(engine.to_host_value(&value).unwrap_err().code, codes::DEPTH);
+
+        let mut engine = Engine::new();
+        let error = engine
+            .run("a=1; b=1; i:1..2000 { a=[a]; b=[b] }; >a==b")
+            .unwrap_err();
+        assert_eq!(error.code, codes::DEPTH);
     }
 }
