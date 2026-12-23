@@ -204,3 +204,112 @@ reste à qualifier.
 
 Audits indépendants de Muse et ChatGPT, puis validation de Rom, requis
 avant toute fusion. Aucun lot 4 engagé.
+
+## Lot 3-bis — corrections des audits Muse et ChatGPT
+
+Corrections ciblées du 2026-12-23.
+
+- Base vérifiée : head `7dbb275a54b5a29013a982b0a927760fb0ebf99c`.
+- SHA du commit de correction : `d10bf84169e91cd35044c33d0ec8561ed31cb255`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### BUG-08 — capacités contournées dans le REPL
+
+Le REPL reçoit désormais les capacités réellement accordées (manifeste
+compris) au lieu d'accorder tout. Refus non récupérables par `??` pour
+`read`, `run`, `env`, `args` ; avec un manifeste `fs.read`, `read` fonctionne.
+
+### BUG-09 — check et exécution cohérents
+
+`break`/`continue` dans une fonction ne voient plus la boucle englobante.
+Les captures avant déclaration sont acceptées par `check` si le nom est
+déclaré quelque part dans le programme ; un nom déclaré nulle part reste
+`E_UNDEFINED`. Sémantique documentée EN/FR.
+
+```
+$ zyq check -e 'f()=x
+x=1
+>f()'          → exit 0   (exécution : 1)
+$ zyq check -e 'i:1..1 { f()={break}; f() }' → E_BREAK, exit 2
+$ zyq -e 'i:1..1 { f()={break}; f() }'       → E_BREAK, exit 1
+```
+
+### BUG-10 — plans expand
+
+Une primitive redéfinie par le programme n'est plus supposée native :
+`sort(x)=x; >sort(42)` et `lines(x)=[1,2]; >lines("u")|(_*2)` sont
+`value-dependent`/`unknown`. `get` affiche sa complexité réelle linéaire.
+
+```
+$ zyq expand -e '>get({"a":1},"a",0)'
+  - [static] call get: eager, O(n) linear key search in the current implementation
+```
+
+### BUG-11 — stdout fermé
+
+`--repl` et `expand` traitent `E_BROKEN_PIPE` : sortie propre, silencieuse,
+code 0. Testé par `bash`/`PIPESTATUS` sur des sorties volumineuses.
+
+### BUG-12 — clés bool et int
+
+L'identité de clé est d'abord typée : `true` et `1` coexistent, tandis que
+`1`=`1.0` et `-0.0`=`0.0` restent la même clé. `get(d,1,99)`, `1 in d`,
+`group_by([true,1],(_))`, `unique([true,1])` et l'égalité de dictionnaires
+sont cohérents ; `true==1` reste `E_TYPE`.
+
+```
+$ zyq -e 'd={}; d[true]=1; d[1]=2; >d[true], d[1], get(d,true,0), get(d,1,0)'
+1 2 1 2
+$ zyq -e '>group_by([true,1],(_)), unique([true,1])'
+{true: [true], 1: [1]} [true, 1]
+```
+
+### Compléments REPL
+
+- Entrée incomplète à EOF : diagnostic et code 2, plus d'abandon silencieux.
+- Un diagnostic garde la source de l'entrée ayant défini la fonction
+  fautive : plus de mélange d'offsets entre entrées.
+
+```
+$ printf 'f()={\n >missing\n}\nf()\n' | zyq --repl
+E_UNDEFINED: undefined name `missing`
+ --> 2:3
+  |
+2 |  >missing
+```
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 181/181
+cargo test --workspace --release → 181/181
+cargo build --release            → OK
+```
+
+Détail ARM64 : 66 CLI, 63 core, 12 capacités, 40 sémantique. Les 168 tests
+précédents sont conservés ; 13 nouveaux, aucun supprimé ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 63 tests core, 12 capacités, 40 sémantique, soit
+**115 tests x86-64** sans échec ; binaire CLI x86-64 reconstruit et
+smoke-testé (clés bool/int, `expand` honnête, `check` sur capture avant).
+Les tests CLI complets restent ARM64 (relance du binaire sans binfmt).
+ARMv7 reste à qualifier.
+
+### Binaire ARM64
+
+- Taille : `1 314 400` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `c2fe077cffe07fa182d0c21bd5a4d39e59741957d017e0e77486e7208e9c2823`.
+
+### Limites restantes
+
+Inchangées : recherche de clé linéaire, `run` sans sandbox ni contrôle des
+descendants, `expand` syntaxique, `check` statique (captures avant
+résolues de façon conservatrice), garde de profondeur, arène O(n), ARMv7
+non exécuté. Le REPL signale désormais une entrée incomplète à EOF avec le
+code 2.
