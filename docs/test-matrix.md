@@ -103,3 +103,17 @@ la plus interne. Positions attendues complétées progressivement par lot.
 État actuel : 40 cas numérotés (lot 1 : 35, lot 2 : 3, lot 3 : 2, lot 4 : 0)
 plus S01–S11 au lot 1 et T3-01..T3-10 complémentaires au lot 3 ; ce n'est
 pas un plafond.
+
+## Tests D1 capacités CLI (consolidation)
+
+| ID | Sujet | Programme / invocation | Attendu |
+|---|---|---|---|
+| D1-01 | refus par défaut | `zyq -e '>read(f)'` | `E_CAPABILITY`, code 1 |
+| D1-02 | `--allow` explicite | `zyq --allow fs.read -e '>read(f)'` | contenu, code 0 |
+| D1-03 | `--deny` prioritaire | `zyq --allow-all --deny env -e 'env("HOME")'` | `E_CAPABILITY`, code 1 |
+| D1-04 | manifeste restriction | `zyq --allow-all --manifest caps -e ...` | intersection manifeste |
+| D1-05 | manifeste explicite prioritaire, sans repli | `zyq --allow-all --manifest absent script.zyq` | `E_IO`, code 1 |
+| D1-06 | manifeste adjacent auto | script + `script.zyq.manifest` | restriction appliquée |
+| D1-07 | séparateur `--` | `zyq --allow-all -e '>args()' -- --allow env` | `["--allow", "env"]` |
+| D1-08 | capacité inconnue | `zyq --allow nope -e 1` | `E_USAGE`, code 2 |
+| D1-09 | REPL, refus par défaut | `zyq --repl` puis `>read(f)` | `E_CAPABILITY` |

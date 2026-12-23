@@ -5,8 +5,11 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 fn zyq(args: &[&str]) -> Output {
+    // Existing tests keep their original capability context explicitly.
+    let mut full = vec!["--allow-all"];
+    full.extend_from_slice(args);
     Command::new(env!("CARGO_BIN_EXE_zyq"))
-        .args(args)
+        .args(&full)
         .output()
         .expect("run zyq")
 }
@@ -432,8 +435,10 @@ fn bug04_negative_exponent_parity() {
 // ---------------------------------------------------------------------------
 
 fn run_with_stdin(args: &[&str], input: &str) -> Output {
+    let mut full = vec!["--allow-all"];
+    full.extend_from_slice(args);
     let mut child = Command::new(env!("CARGO_BIN_EXE_zyq"))
-        .args(args)
+        .args(&full)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -481,7 +486,11 @@ fn lot2_matrix_v14_and_v15() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
 
     let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
-        .args(["-e", r#"port=num(env("PORT")) ?? 8080; >port"#])
+        .args([
+            "--allow-all",
+            "-e",
+            r#"port=num(env("PORT")) ?? 8080; >port"#,
+        ])
         .env_remove("PORT")
         .output()
         .expect("run zyq");
@@ -515,7 +524,7 @@ fn infinite_stream_with_early_exit_terminates() {
     let output = Command::new("sh")
         .args([
             "-c",
-            "yes ERROR | timeout 10 \"$1\" -e '>count(take(100,stdin))'",
+            "yes ERROR | timeout 10 \"$1\" --allow-all -e '>count(take(100,stdin))'",
             "sh",
             env!("CARGO_BIN_EXE_zyq"),
         ])
@@ -584,7 +593,7 @@ fn line_stream_edge_cases() {
 #[test]
 fn partial_stdin_reads_are_joined_into_one_line() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_zyq"))
-        .args(["-e", ">first(stdin)"])
+        .args(["--allow-all", "-e", ">first(stdin)"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -624,7 +633,7 @@ fn multi_million_line_stream_under_a_memory_limit() {
     let output = Command::new("sh")
         .args([
             "-c",
-            r#"yes ERROR | head -n 3000000 | (ulimit -v 196608; exec "$1" -e '>count(stdin|?contains(_,"ERROR"))')"#,
+            r#"yes ERROR | head -n 3000000 | (ulimit -v 196608; exec "$1" --allow-all -e '>count(stdin|?contains(_,"ERROR"))')"#,
             "sh",
             env!("CARGO_BIN_EXE_zyq"),
         ])
@@ -704,7 +713,13 @@ fn manifest_restricts_capabilities() {
 
     let program = format!(r#">read("{}")"#, data.display());
     let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
-        .args(["--manifest", manifest.to_str().unwrap(), "-e", &program])
+        .args([
+            "--allow-all",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "-e",
+            &program,
+        ])
         .output()
         .unwrap();
     assert_eq!(
@@ -717,6 +732,7 @@ fn manifest_restricts_capabilities() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
         .args([
+            "--allow-all",
             "--manifest",
             manifest.to_str().unwrap(),
             "-e",
@@ -738,7 +754,11 @@ fn paths_symlinks_and_traversal() {
     std::os::unix::fs::symlink(&file, dir.join("link.txt")).unwrap();
 
     let relative = Command::new(env!("CARGO_BIN_EXE_zyq"))
-        .args(["-e", r#">read("sub/file.txt"), read("link.txt")"#])
+        .args([
+            "--allow-all",
+            "-e",
+            r#">read("sub/file.txt"), read("link.txt")"#,
+        ])
         .current_dir(&dir.path)
         .output()
         .unwrap();
@@ -980,6 +1000,7 @@ fn script_manifest_is_discovered_automatically() {
     .unwrap();
     std::fs::write(format!("{}.manifest", script.display()), "fs.read\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--allow-all"])
         .arg(&script)
         .output()
         .unwrap();
@@ -997,8 +1018,10 @@ fn json_diagnostic_columns_count_unicode_code_points() {
 }
 
 fn run_with_stdin_bytes(args: &[&str], input: &[u8]) -> Output {
+    let mut full = vec!["--allow-all"];
+    full.extend_from_slice(args);
     let mut child = Command::new(env!("CARGO_BIN_EXE_zyq"))
-        .args(args)
+        .args(&full)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1200,7 +1223,13 @@ fn run_reports_codes_signals_and_truncation() {
 fn run_drains_both_channels_without_deadlock() {
     let program = r#"r=run(["sh","-c","for i in 1 2 3 4 5 6 7 8 9 10; do head -c 300000 /dev/zero | tr \"\\0\" o; head -c 300000 /dev/zero | tr \"\\0\" e >&2; done"]); >r["code"], len(r["out"]), len(r["err"]), r["truncated"]"#;
     let output = Command::new("timeout")
-        .args(["20", env!("CARGO_BIN_EXE_zyq"), "-e", program])
+        .args([
+            "20",
+            env!("CARGO_BIN_EXE_zyq"),
+            "--allow-all",
+            "-e",
+            program,
+        ])
         .output()
         .expect("run timeout");
     assert_eq!(
@@ -1222,6 +1251,7 @@ fn run_capability_is_never_recovered() {
     std::fs::write(&manifest, "fs.read\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
         .args([
+            "--allow-all",
             "--manifest",
             manifest.to_str().unwrap(),
             "-e",
@@ -1320,6 +1350,7 @@ fn check_uses_declared_capabilities_and_json() {
     std::fs::write(&manifest, "fs.read\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
         .args([
+            "--allow-all",
             "--manifest",
             manifest.to_str().unwrap(),
             "check",
@@ -1761,7 +1792,13 @@ fn b4_file_capabilities_are_never_recovered() {
 
     let program = format!(r#">append_file("{file_s}","y") ?? false"#);
     let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
-        .args(["--manifest", read_only.to_str().unwrap(), "-e", &program])
+        .args([
+            "--allow-all",
+            "--manifest",
+            read_only.to_str().unwrap(),
+            "-e",
+            &program,
+        ])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -1770,7 +1807,13 @@ fn b4_file_capabilities_are_never_recovered() {
 
     let program = format!(r#">exists("{file_s}") ?? false"#);
     let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
-        .args(["--manifest", write_only.to_str().unwrap(), "-e", &program])
+        .args([
+            "--allow-all",
+            "--manifest",
+            write_only.to_str().unwrap(),
+            "-e",
+            &program,
+        ])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -1837,4 +1880,200 @@ fn b5_math_cli() {
     assert_case("M04a", ">gcd(12,18), lcm(4,6)", Some("6 12"), None, 0);
     assert_case("M01c", "clamp(5,10,0)", None, Some("E_RANGE"), 1);
     assert_case("M03b", "mean([])", None, Some("E_EMPTY"), 1);
+}
+
+// ---------------------------------------------------------------------------
+// D1: capability policy (--allow/--deny/--allow-all/manifest/--)
+// ---------------------------------------------------------------------------
+
+fn zyq_raw(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(args)
+        .output()
+        .expect("run zyq")
+}
+
+fn zyq_raw_with_stdin(args: &[&str], input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zyq");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("wait zyq")
+}
+
+#[test]
+fn d1_default_deny_and_explicit_allow() {
+    let dir = TempDir::new("d1-deny");
+    let file = dir.join("data.txt");
+    std::fs::write(&file, "x").unwrap();
+    let program = format!(r#">read("{}")"#, file.display());
+
+    let output = zyq_raw(&["-e", &program]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+
+    let output = zyq_raw(&["--allow", "fs.read", "-e", &program]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "x\n");
+
+    let output = zyq_raw(&["--allow-all", "-e", &program]);
+    assert_eq!(output.status.code(), Some(0));
+
+    let output = zyq_raw(&[
+        "--allow",
+        "fs.read,env",
+        "-e",
+        &format!(r#">read("{}"), env("HOME")"#, file.display()),
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn d1_deny_has_absolute_priority() {
+    for args in [
+        vec!["--allow-all", "--deny", "env", "-e", r#"env("HOME")"#],
+        vec!["--allow", "env", "--deny", "env", "-e", r#"env("HOME")"#],
+    ] {
+        let output = zyq_raw(&args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"),
+            "{args:?}"
+        );
+    }
+    let output = zyq_raw(&["--allow-all", "--deny", "env", "-e", ">1+1"]);
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn d1_manifest_only_restricts() {
+    let dir = TempDir::new("d1-manifest");
+    let file = dir.join("data.txt");
+    std::fs::write(&file, "x").unwrap();
+    let manifest = dir.join("caps.txt");
+    std::fs::write(&manifest, "fs.read\n").unwrap();
+    let program = format!(r#">read("{}"); >env("HOME")"#, file.display());
+
+    // A manifest alone grants nothing (default deny).
+    let output = zyq_raw(&["--manifest", manifest.to_str().unwrap(), "-e", &program]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+
+    // With --allow-all the manifest is the scope: read yes, env no.
+    let output = zyq_raw(&[
+        "--allow-all",
+        "--manifest",
+        manifest.to_str().unwrap(),
+        "-e",
+        &program,
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "x\n");
+}
+
+#[test]
+fn d1_explicit_manifest_wins_and_never_falls_back() {
+    let dir = TempDir::new("d1-priority");
+    let data = dir.join("data.txt");
+    std::fs::write(&data, "x").unwrap();
+    let script = dir.join("script.zyq");
+    std::fs::write(
+        &script,
+        format!(
+            r#">read("{}"); >write("{}","y")"#,
+            data.display(),
+            dir.join("out.txt").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(format!("{}.manifest", script.display()), "fs.write\n").unwrap();
+    let explicit = dir.join("explicit.manifest");
+    std::fs::write(&explicit, "fs.read\n").unwrap();
+
+    let output = zyq_raw(&[
+        "--allow-all",
+        "--manifest",
+        explicit.to_str().unwrap(),
+        script.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "x\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+
+    // A missing explicit manifest is an error, not a silent fallback to the
+    // adjacent one.
+    let output = zyq_raw(&[
+        "--allow-all",
+        "--manifest",
+        dir.join("missing.manifest").to_str().unwrap(),
+        script.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_IO"));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn d1_adjacent_manifest_is_auto_loaded_as_a_restriction() {
+    let dir = TempDir::new("d1-adjacent");
+    let script = dir.join("script.zyq");
+    std::fs::write(&script, r#">env("HOME")"#).unwrap();
+    std::fs::write(format!("{}.manifest", script.display()), "fs.read\n").unwrap();
+    let output = zyq_raw(&["--allow-all", script.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+}
+
+#[test]
+fn d1_program_loading_is_not_the_fs_read_capability() {
+    let dir = TempDir::new("d1-loading");
+    let script = dir.join("plain.zyq");
+    std::fs::write(&script, ">1+1\n").unwrap();
+    let output = zyq_raw(&["--allow-all", "--deny", "fs.read", script.to_str().unwrap()]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+}
+
+#[test]
+fn d1_double_dash_separates_options_from_program_arguments() {
+    let output = zyq_raw(&["--allow-all", "-e", ">args()", "--", "--allow", "env"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[\"--allow\", \"env\"]\n"
+    );
+
+    let output = zyq_raw(&["--allow-all", "--", "-e", ">1+1"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+}
+
+#[test]
+fn d1_unknown_capability_is_a_usage_error() {
+    let output = zyq_raw(&["--allow", "nope", "-e", "1"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown capability"));
+}
+
+#[test]
+fn d1_repl_obeys_default_deny() {
+    let output = zyq_raw_with_stdin(&["--repl"], ">read(\"/etc/hostname\")\n");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+    assert!(output.stdout.is_empty());
 }

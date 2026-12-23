@@ -60,6 +60,9 @@ enum Mode {
 struct Cli {
     json: bool,
     manifest: Option<String>,
+    allow: HashSet<Capability>,
+    deny: HashSet<Capability>,
+    allow_all: bool,
     source: String,
     args: Vec<String>,
     implicit_print: bool,
@@ -75,33 +78,22 @@ fn run() -> i32 {
         Err(code) => return code,
     };
 
-    let (manifest_capabilities, manifest_declared) = match granted_capabilities(&cli) {
-        Ok(granted) => granted,
+    let policy = match capability_policy(&cli) {
+        Ok(policy) => policy,
         Err(diagnostic) => return diagnose(diagnostic, "", cli.json),
-    };
-    // The CLI host grants everything; a manifest only narrows the scope.
-    let granted: HashSet<Capability> = Capability::ALL.into_iter().collect();
-    let required = if manifest_declared {
-        Some(manifest_capabilities.clone())
-    } else {
-        None
-    };
-    let effective: HashSet<Capability> = match &required {
-        Some(required) => granted.intersection(required).copied().collect(),
-        None => granted.clone(),
     };
 
     if cli.mode == Mode::Repl {
-        return spawn_repl(cli.json, cli.args, granted, required);
+        return spawn_repl(cli.json, cli.args, policy.granted);
     }
     if cli.mode == Mode::Expand || cli.mode == Mode::Check {
-        return run_tool(&cli, manifest_capabilities, manifest_declared);
+        return run_tool(&cli, &policy.granted, policy.restricted);
     }
 
     let stdin_available = if cli.program_from_stdin {
         false
     } else {
-        effective.contains(&Capability::Stdin)
+        policy.granted.contains(&Capability::Stdin)
     };
     let stdin_reason = if cli.program_from_stdin {
         Some("stdin is unavailable when the program is read from stdin".to_string())
@@ -115,8 +107,7 @@ fn run() -> i32 {
         source: cli.source.clone(),
         args: cli.args,
         implicit_print: cli.implicit_print,
-        capabilities: granted,
-        required,
+        capabilities: policy.granted,
         stdin_available,
         stdin_reason,
     };
@@ -125,7 +116,6 @@ fn run() -> i32 {
         args: options.args.clone(),
         implicit_print: options.implicit_print,
         capabilities: options.capabilities.clone(),
-        required: options.required.clone(),
         stdin_available: options.stdin_available,
         stdin_reason: options.stdin_reason.clone(),
     };
@@ -154,6 +144,9 @@ const DEFAULT_INLINE_DEPTH: usize = 64;
 fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
     let mut json = false;
     let mut manifest = None;
+    let mut allow = HashSet::new();
+    let mut deny = HashSet::new();
+    let mut allow_all = false;
     let mut repl = false;
     let mut index = 0;
     while index < argv.len() {
@@ -168,6 +161,28 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
                 };
                 manifest = Some(path.clone());
                 index += 2;
+            }
+            "--allow" => {
+                let Some(list) = argv.get(index + 1) else {
+                    return Err(usage_error(json, "zyq: --allow requires a list"));
+                };
+                allow.extend(parse_capability_list(list, json, "--allow")?);
+                index += 2;
+            }
+            "--deny" => {
+                let Some(list) = argv.get(index + 1) else {
+                    return Err(usage_error(json, "zyq: --deny requires a list"));
+                };
+                deny.extend(parse_capability_list(list, json, "--deny")?);
+                index += 2;
+            }
+            "--allow-all" => {
+                allow_all = true;
+                index += 1;
+            }
+            "--" => {
+                index += 1;
+                break;
             }
             "--repl" => {
                 repl = true;
@@ -186,6 +201,9 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
         return Ok(Cli {
             json,
             manifest,
+            allow,
+            deny,
+            allow_all,
             source: String::new(),
             args: rest.to_vec(),
             implicit_print: false,
@@ -205,6 +223,9 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
             return Ok(Cli {
                 json,
                 manifest,
+                allow,
+                deny,
+                allow_all,
                 source: String::new(),
                 args: Vec::new(),
                 implicit_print: false,
@@ -221,7 +242,7 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
         let Some(program) = rest.get(1) else {
             return Err(usage_error(json, "zyq: -e requires a program"));
         };
-        (program.clone(), rest[2..].to_vec(), true, false, None)
+        (program.clone(), program_args(&rest[2..]), true, false, None)
     } else if first == "-" {
         let mut source = String::new();
         if let Err(error) = std::io::stdin().read_to_string(&mut source) {
@@ -233,13 +254,13 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
             .recoverable();
             return Err(diagnose(diagnostic, "", json));
         }
-        (source, rest[1..].to_vec(), false, true, None)
+        (source, program_args(&rest[1..]), false, true, None)
     } else if first.starts_with('-') {
         return Err(usage_error(json, &format!("zyq: unknown option `{first}`")));
     } else {
         let path = first.clone();
         match std::fs::read_to_string(&path) {
-            Ok(source) => (source, rest[1..].to_vec(), false, false, Some(path)),
+            Ok(source) => (source, program_args(&rest[1..]), false, false, Some(path)),
             Err(error) => {
                 let diagnostic = Diagnostic::runtime(
                     codes::IO,
@@ -254,6 +275,9 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
     Ok(Cli {
         json,
         manifest,
+        allow,
+        deny,
+        allow_all,
         source,
         args,
         implicit_print,
@@ -276,7 +300,7 @@ fn usage_error(json: bool, message: &str) -> i32 {
     2
 }
 
-fn run_tool(cli: &Cli, capabilities: HashSet<Capability>, manifest_declared: bool) -> i32 {
+fn run_tool(cli: &Cli, capabilities: &HashSet<Capability>, restricted: bool) -> i32 {
     let program = match zyq_core::parser::Parser::parse_program(&cli.source) {
         Ok(program) => program,
         Err(diagnostic) => return diagnose(diagnostic, &cli.source, cli.json),
@@ -297,8 +321,8 @@ fn run_tool(cli: &Cli, capabilities: HashSet<Capability>, manifest_declared: boo
                     arities.insert(name, arity);
                 }
             }
-            let declared = if manifest_declared {
-                Some(capabilities)
+            let declared = if restricted {
+                Some(capabilities.clone())
             } else {
                 None
             };
@@ -326,30 +350,16 @@ fn run_tool(cli: &Cli, capabilities: HashSet<Capability>, manifest_declared: boo
     }
 }
 
-fn spawn_repl(
-    json: bool,
-    args: Vec<String>,
-    granted: HashSet<Capability>,
-    required: Option<HashSet<Capability>>,
-) -> i32 {
+fn spawn_repl(json: bool, args: Vec<String>, granted: HashSet<Capability>) -> i32 {
     let thread_args = args.clone();
     let thread_granted = granted.clone();
-    let thread_required = required.clone();
     let spawned = std::thread::Builder::new()
         .name("zyq-repl".to_string())
         .stack_size(INTERPRETER_STACK)
-        .spawn(move || {
-            run_repl(
-                json,
-                thread_args,
-                INTERPRETER_DEPTH,
-                thread_granted,
-                thread_required,
-            )
-        });
+        .spawn(move || run_repl(json, thread_args, INTERPRETER_DEPTH, thread_granted));
     match spawned {
         Ok(handle) => handle.join().unwrap_or(1),
-        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH, granted, required),
+        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH, granted),
     }
 }
 
@@ -358,7 +368,6 @@ fn run_repl(
     args: Vec<String>,
     max_depth: usize,
     capabilities: HashSet<Capability>,
-    required: Option<HashSet<Capability>>,
 ) -> i32 {
     let mut engine = Engine::new();
     install(&mut engine);
@@ -367,9 +376,6 @@ fn run_repl(
     engine.set_max_call_depth(max_depth);
     engine.set_host(Box::new(CliHost));
     engine.grant_capabilities(capabilities);
-    if let Some(required) = required {
-        engine.set_required_capabilities(required);
-    }
     engine.set_stdin_unavailable("stdin is reserved for the REPL input");
 
     let interactive = std::io::stdin().is_terminal();
@@ -484,7 +490,44 @@ fn repl_incomplete(source: &str, diagnostic: &Diagnostic) -> bool {
     diagnostic.span.start >= source.trim_end_matches('\n').len()
 }
 
-fn granted_capabilities(cli: &Cli) -> Result<(HashSet<Capability>, bool), Diagnostic> {
+fn parse_capability_list(text: &str, json: bool, option: &str) -> Result<HashSet<Capability>, i32> {
+    let mut capabilities = HashSet::new();
+    for name in text
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        match Capability::parse(name) {
+            Some(capability) => {
+                capabilities.insert(capability);
+            }
+            None => {
+                return Err(usage_error(
+                    json,
+                    &format!("zyq: unknown capability `{name}` in {option}"),
+                ));
+            }
+        }
+    }
+    Ok(capabilities)
+}
+
+fn program_args(tokens: &[String]) -> Vec<String> {
+    let mut args = tokens.to_vec();
+    if args.first().map(String::as_str) == Some("--") {
+        args.remove(0);
+    }
+    args
+}
+
+struct CapabilityPolicy {
+    granted: HashSet<Capability>,
+    restricted: bool,
+}
+
+/// Effective CLI capabilities: host-granted minus manifest scope minus
+/// explicit denials. A manifest never grants, and `--deny` always wins.
+fn capability_policy(cli: &Cli) -> Result<CapabilityPolicy, Diagnostic> {
     let manifest_path = match &cli.manifest {
         Some(path) => Some(path.clone()),
         None => cli
@@ -493,20 +536,31 @@ fn granted_capabilities(cli: &Cli) -> Result<(HashSet<Capability>, bool), Diagno
             .map(|script| format!("{script}.manifest"))
             .filter(|path| std::path::Path::new(path).exists()),
     };
-    match manifest_path {
-        None => Ok((Capability::ALL.into_iter().collect(), false)),
-        Some(path) => {
-            let text = std::fs::read_to_string(&path).map_err(|error| {
-                Diagnostic::runtime(
-                    codes::IO,
-                    format!("cannot read manifest `{path}`: {error}"),
-                    Span::default(),
-                )
-                .recoverable()
-            })?;
-            parse_manifest(&text, &path).map(|capabilities| (capabilities, true))
-        }
+    let mut granted: HashSet<Capability> = if cli.allow_all {
+        Capability::ALL.into_iter().collect()
+    } else {
+        cli.allow.clone()
+    };
+    if let Some(path) = &manifest_path {
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            Diagnostic::runtime(
+                codes::IO,
+                format!("cannot read manifest `{path}`: {error}"),
+                Span::default(),
+            )
+            .recoverable()
+        })?;
+        let manifest = parse_manifest(&text, path)?;
+        granted = granted.intersection(&manifest).copied().collect();
     }
+    for denied in &cli.deny {
+        granted.remove(denied);
+    }
+    let restricted = !(cli.allow_all && cli.deny.is_empty() && manifest_path.is_none());
+    Ok(CapabilityPolicy {
+        granted,
+        restricted,
+    })
 }
 
 fn parse_manifest(text: &str, path: &str) -> Result<HashSet<Capability>, Diagnostic> {
@@ -545,7 +599,6 @@ struct RunOptions {
     args: Vec<String>,
     implicit_print: bool,
     capabilities: HashSet<Capability>,
-    required: Option<HashSet<Capability>>,
     stdin_available: bool,
     stdin_reason: Option<String>,
 }
@@ -558,9 +611,6 @@ fn run_program(options: RunOptions, max_depth: usize) -> Result<Option<String>, 
     engine.set_max_call_depth(max_depth);
     engine.set_host(Box::new(CliHost));
     engine.grant_capabilities(options.capabilities);
-    if let Some(required) = options.required {
-        engine.set_required_capabilities(required);
-    }
     if options.stdin_available {
         let source = engine.host_stdin_lines(Span::default())?;
         let stream = engine.make_line_stream(source, Span::default());
