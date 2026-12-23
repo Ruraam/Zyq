@@ -1669,3 +1669,156 @@ fn b3_collections_cli() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("E_ARITY"));
 }
+
+// ---------------------------------------------------------------------------
+// Phase 2B, sub-lot B4: files and paths
+// ---------------------------------------------------------------------------
+
+#[test]
+fn b4_append_exists_and_metadata() {
+    let dir = TempDir::new("b4-files");
+    let file = dir.join("f.txt");
+    let file_s = file.display().to_string();
+    let missing = dir.join("missing.txt");
+    let missing_s = missing.display().to_string();
+    let absent = dir.join("absent.txt");
+    let absent_s = absent.display().to_string();
+
+    let program =
+        format!(r#"write("{file_s}","a"); append_file("{file_s}","b"); >read("{file_s}")"#);
+    let output = zyq(&["-e", &program]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ab\n");
+
+    let program = format!(r#"append_file("{missing_s}","x"); >read("{missing_s}")"#);
+    let output = zyq(&["-e", &program]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "x\n");
+
+    let program = format!(r#">exists("{file_s}"), is_file("{file_s}"), is_dir("{file_s}")"#);
+    let output = zyq(&["-e", &program]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true true false\n");
+
+    let dir_s = dir.path.display().to_string();
+    let program = format!(r#">exists("{dir_s}"), is_file("{dir_s}"), is_dir("{dir_s}")"#);
+    let output = zyq(&["-e", &program]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true false true\n");
+
+    let program = format!(r#">exists("{absent_s}"), is_file("{absent_s}"), is_dir("{absent_s}")"#);
+    let output = zyq(&["-e", &program]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "false false false\n"
+    );
+
+    // A path below a regular file is an operational error, never `false`.
+    let nested = format!("{file_s}/child");
+    let program = format!(r#"exists("{nested}")"#);
+    let output = zyq(&["-e", &program]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_IO"));
+
+    // Appending to a directory is an operational error.
+    let program = format!(r#"append_file("{dir_s}","x")"#);
+    let output = zyq(&["-e", &program]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_IO"));
+}
+
+#[test]
+fn b4_symlinks_are_followed() {
+    let dir = TempDir::new("b4-links");
+    let file = dir.join("target.txt");
+    std::fs::write(&file, "x").unwrap();
+    let valid = dir.join("valid");
+    std::os::unix::fs::symlink(&file, &valid).unwrap();
+    let broken = dir.join("broken");
+    std::os::unix::fs::symlink(dir.join("absent"), &broken).unwrap();
+
+    let valid_s = valid.display().to_string();
+    let program = format!(r#">exists("{valid_s}"), is_file("{valid_s}"), is_dir("{valid_s}")"#);
+    assert_eq!(
+        String::from_utf8_lossy(&zyq(&["-e", &program]).stdout),
+        "true true false\n"
+    );
+
+    let broken_s = broken.display().to_string();
+    let program = format!(r#">exists("{broken_s}"), is_file("{broken_s}"), is_dir("{broken_s}")"#);
+    assert_eq!(
+        String::from_utf8_lossy(&zyq(&["-e", &program]).stdout),
+        "false false false\n"
+    );
+}
+
+#[test]
+fn b4_file_capabilities_are_never_recovered() {
+    let dir = TempDir::new("b4-caps");
+    let file = dir.join("f.txt");
+    std::fs::write(&file, "x").unwrap();
+    let file_s = file.display().to_string();
+    let read_only = dir.join("read.manifest");
+    std::fs::write(&read_only, "fs.read\n").unwrap();
+    let write_only = dir.join("write.manifest");
+    std::fs::write(&write_only, "fs.write\n").unwrap();
+
+    let program = format!(r#">append_file("{file_s}","y") ?? false"#);
+    let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--manifest", read_only.to_str().unwrap(), "-e", &program])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
+
+    let program = format!(r#">exists("{file_s}") ?? false"#);
+    let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--manifest", write_only.to_str().unwrap(), "-e", &program])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+}
+
+#[test]
+fn b4_lexical_paths() {
+    assert_case(
+        "F04a",
+        r#">basename("/a/b/c.txt"), dirname("/a/b/c.txt"), join_path(["a","b","c"])"#,
+        Some("c.txt /a/b a/b/c"),
+        None,
+        0,
+    );
+    assert_case(
+        "F04b",
+        r#">len(basename("")), dirname("")"#,
+        Some("0 ."),
+        None,
+        0,
+    );
+    assert_case(
+        "F04c",
+        r#">basename("/"), dirname("/"), basename("a/.."), dirname("a"), dirname("a/b")"#,
+        Some("/ / .. . a"),
+        None,
+        0,
+    );
+    assert_case(
+        "F04d",
+        r#">basename("a//b//"), dirname("a//b//")"#,
+        Some("b a"),
+        None,
+        0,
+    );
+    assert_case(
+        "F04e",
+        ">join_path([\"a\",\"/b\",\"c\"])",
+        Some("/b/c"),
+        None,
+        0,
+    );
+    assert_case(
+        "F04f",
+        r#">len(join_path([])), join_path(["a",""]), join_path(["","a"])"#,
+        Some("0 a/ a"),
+        None,
+        0,
+    );
+}

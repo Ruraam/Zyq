@@ -15,8 +15,8 @@ use zyq_core::{Capability, Diagnostic, Span};
 pub fn capability_for(name: &str) -> Option<Capability> {
     match name {
         "stdin" => Some(Capability::Stdin),
-        "read" | "lines" | "list_dir" => Some(Capability::FsRead),
-        "write" => Some(Capability::FsWrite),
+        "read" | "lines" | "list_dir" | "exists" | "is_file" | "is_dir" => Some(Capability::FsRead),
+        "write" | "append_file" => Some(Capability::FsWrite),
         "env" => Some(Capability::Env),
         "args" => Some(Capability::Args),
         "run" => Some(Capability::Process),
@@ -78,6 +78,13 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("zip", 2, Some(2), zip);
     engine.register_native("enumerate", 1, Some(1), enumerate);
     engine.register_native("find_first", 2, Some(2), find_first);
+    engine.register_native("append_file", 2, Some(2), append_file);
+    engine.register_native("exists", 1, Some(1), exists);
+    engine.register_native("is_file", 1, Some(1), is_file);
+    engine.register_native("is_dir", 1, Some(1), is_dir);
+    engine.register_native("basename", 1, Some(1), basename);
+    engine.register_native("dirname", 1, Some(1), dirname);
+    engine.register_native("join_path", 1, Some(1), join_path);
     engine.register_native("abs", 1, Some(1), abs);
     engine.register_native("floor", 1, Some(1), floor);
     engine.register_native("ceil", 1, Some(1), ceil);
@@ -919,6 +926,137 @@ fn trim_end(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
         }
     }
     copy_result(engine, &text[..end], span)
+}
+
+fn append_file(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let path = string_arg(&args[0], span)?;
+    let text = string_arg(&args[1], span)?;
+    engine.host_append_file(path, text, span)?;
+    Ok(Value::None)
+}
+
+fn exists(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let path = string_arg(&args[0], span)?;
+    Ok(Value::Bool(engine.host_path_exists(path, span)?))
+}
+
+fn is_file(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let path = string_arg(&args[0], span)?;
+    Ok(Value::Bool(engine.host_path_is_file(path, span)?))
+}
+
+fn is_dir(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let path = string_arg(&args[0], span)?;
+    Ok(Value::Bool(engine.host_path_is_dir(path, span)?))
+}
+
+fn charge(engine: &mut Engine, work: &mut usize, span: Span) -> Result<(), Diagnostic> {
+    *work += 1;
+    if work.is_multiple_of(WORK_QUANTUM) {
+        engine.checkpoint(span)?;
+    }
+    Ok(())
+}
+
+/// Lexical basename on Unix rules; no filesystem access, no normalization.
+fn basename(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    let bytes = text.as_bytes();
+    let mut work = 0usize;
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == b'/' {
+        end -= 1;
+        charge(engine, &mut work, span)?;
+    }
+    let result = if end == 0 {
+        if text.is_empty() {
+            ""
+        } else {
+            "/"
+        }
+    } else {
+        let mut start = end;
+        while start > 0 && bytes[start - 1] != b'/' {
+            start -= 1;
+            charge(engine, &mut work, span)?;
+        }
+        &text[start..end]
+    };
+    engine.check_memory_hint(result.len(), span)?;
+    Ok(Value::str(result))
+}
+
+/// Lexical dirname on Unix rules; no filesystem access, no normalization.
+fn dirname(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    if text.is_empty() {
+        return Ok(Value::str("."));
+    }
+    let bytes = text.as_bytes();
+    let mut work = 0usize;
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == b'/' {
+        end -= 1;
+        charge(engine, &mut work, span)?;
+    }
+    let result = if end == 0 {
+        "/"
+    } else {
+        let mut start = end;
+        while start > 0 && bytes[start - 1] != b'/' {
+            start -= 1;
+            charge(engine, &mut work, span)?;
+        }
+        let mut parent_end = start;
+        while parent_end > 0 && bytes[parent_end - 1] == b'/' {
+            parent_end -= 1;
+            charge(engine, &mut work, span)?;
+        }
+        if parent_end == 0 {
+            if text.starts_with('/') {
+                "/"
+            } else {
+                "."
+            }
+        } else {
+            &text[..parent_end]
+        }
+    };
+    engine.check_memory_hint(result.len(), span)?;
+    Ok(Value::str(result))
+}
+
+fn join_path(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let parts = collect(engine, &args[0], span)?;
+    let mut strings: Vec<&str> = Vec::with_capacity(parts.len());
+    let mut total = 0usize;
+    for part in &parts {
+        match part {
+            Value::Str(text) => {
+                total = total.saturating_add(text.text.len() + 1);
+                strings.push(&text.text);
+            }
+            other => return Err(type_error(span, "a list of strings", other.type_name())),
+        }
+    }
+    engine.check_memory_hint(total, span)?;
+    let mut out = String::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| err(codes::MEMORY, "cannot allocate the joined path", span))?;
+    let mut work = 0usize;
+    for (index, part) in strings.iter().enumerate() {
+        if part.starts_with('/') {
+            out.clear();
+        } else if index > 0 && !out.is_empty() && !out.ends_with('/') {
+            out.push('/');
+            charge(engine, &mut work, span)?;
+        }
+        for c in part.chars() {
+            out.push(c);
+            charge(engine, &mut work, span)?;
+        }
+    }
+    Ok(Value::str(out))
 }
 
 fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

@@ -671,6 +671,41 @@ impl Host for CliHost {
         }
     }
 
+    fn append_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic> {
+        // Deliberately non-atomic: open in append mode then write.
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|error| io_error("cannot append to", path, &error))?;
+        file.write_all(data.as_bytes())
+            .map_err(|error| io_error("cannot append to", path, &error))
+    }
+
+    fn path_exists(&mut self, path: &str) -> Result<bool, Diagnostic> {
+        match std::fs::metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(io_error("cannot inspect", path, &error)),
+        }
+    }
+
+    fn path_is_file(&mut self, path: &str) -> Result<bool, Diagnostic> {
+        match std::fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.is_file()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(io_error("cannot inspect", path, &error)),
+        }
+    }
+
+    fn path_is_dir(&mut self, path: &str) -> Result<bool, Diagnostic> {
+        match std::fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.is_dir()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(io_error("cannot inspect", path, &error)),
+        }
+    }
+
     fn run_process(&mut self, argv: &[String]) -> Result<ProcessOutput, Diagnostic> {
         let Some(program) = argv.first() else {
             return Err(io_error(

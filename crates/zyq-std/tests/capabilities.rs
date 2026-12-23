@@ -105,6 +105,37 @@ impl Host for MemoryHost {
         Ok(self.state.borrow().env.get(name).cloned())
     }
 
+    fn append_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic> {
+        let mut state = self.state.borrow_mut();
+        if state.dirs.contains_key(path) {
+            return Err(Diagnostic::runtime(
+                codes::IO,
+                format!("cannot append to `{path}`: is a directory"),
+                Span::default(),
+            )
+            .recoverable());
+        }
+        state
+            .files
+            .entry(path.to_string())
+            .or_default()
+            .push_str(data);
+        Ok(())
+    }
+
+    fn path_exists(&mut self, path: &str) -> Result<bool, Diagnostic> {
+        let state = self.state.borrow();
+        Ok(state.files.contains_key(path) || state.dirs.contains_key(path))
+    }
+
+    fn path_is_file(&mut self, path: &str) -> Result<bool, Diagnostic> {
+        Ok(self.state.borrow().files.contains_key(path))
+    }
+
+    fn path_is_dir(&mut self, path: &str) -> Result<bool, Diagnostic> {
+        Ok(self.state.borrow().dirs.contains_key(path))
+    }
+
     fn run_process(&mut self, argv: &[String]) -> Result<ProcessOutput, Diagnostic> {
         if argv.first().map(String::as_str) == Some("missing") {
             return Err(
@@ -572,5 +603,38 @@ fn b3_bis_zip_pulls_are_charged() {
     assert_eq!(
         engine.run("count(zip(1..100000,stdin))").unwrap_err().code,
         codes::FUEL
+    );
+}
+
+#[test]
+fn b4_lexical_paths_need_no_host_or_capability() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine
+        .run(r#">basename("x/y"), dirname("x/y"), join_path(["a","b"])"#)
+        .unwrap();
+    assert_eq!(engine.emitted_lines(), vec!["y x a/b"]);
+    let error = engine.run(r#"exists("/")"#).unwrap_err();
+    assert_eq!(error.code, codes::CAPABILITY);
+}
+
+#[test]
+fn b4_host_file_primitives() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    state.borrow_mut().dirs.insert("/d".to_string(), Vec::new());
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(
+        eval(
+            engine,
+            r#"append_file("/f","a"); append_file("/f","b"); >read("/f"), exists("/f"), is_file("/f"), is_dir("/f"), exists("/d"), is_dir("/d"), exists("/x")"#
+        )
+        .unwrap(),
+        "ab true true false true true false"
+    );
+
+    let engine = make_engine(&state, &[]);
+    assert_eq!(
+        eval(engine, r#">exists("/f") ?? false"#).unwrap_err().code,
+        codes::CAPABILITY
     );
 }

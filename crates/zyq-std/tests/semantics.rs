@@ -494,3 +494,37 @@ fn memory_limit_covers_one_instruction_materialization() {
     engine.run("a=[1]; >len(a)").unwrap();
     assert_eq!(engine.emitted_lines(), vec!["1"]);
 }
+
+#[test]
+fn join_path_respects_budgets() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine
+        .run(r#"parts=["a"]; i:1..10000 { append(parts,"b") }"#)
+        .unwrap();
+    engine.set_fuel(4);
+    assert_eq!(
+        engine.run("join_path(parts)").unwrap_err().code,
+        codes::FUEL
+    );
+    engine.set_fuel(4);
+    assert_eq!(
+        engine.run(r#"join_path(parts) ?? "x""#).unwrap_err().code,
+        codes::FUEL
+    );
+    engine.set_fuel(1_000_000);
+    engine.set_memory_limit(Some(1024));
+    assert_eq!(
+        engine.run("join_path(parts)").unwrap_err().code,
+        codes::MEMORY
+    );
+}
+
+#[test]
+fn dirname_result_is_accounted() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.run(r#"p=repeat("a/",100000)"#).unwrap();
+    engine.set_memory_limit(Some(1024));
+    assert_eq!(engine.run("dirname(p)").unwrap_err().code, codes::MEMORY);
+}
