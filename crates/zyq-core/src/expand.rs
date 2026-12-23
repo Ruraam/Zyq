@@ -498,7 +498,7 @@ fn plan_expr(expr: &Expr, facts: &mut Vec<Fact>, declared: &HashSet<String>) {
                     "index on list with a bool mask: O(n) scan, O(k) result allocation",
                 )),
                 (Shape::List, IndexKind::Slice) => facts.push(static_fact(
-                    "index on list with a range: O(k) slice, O(k) result allocation",
+                    "index on list with a range: O(n+k) time and O(n+k) extra memory (whole-source snapshot plus result)",
                 )),
                 (Shape::Range, IndexKind::Int) => {
                     facts.push(static_fact("index on range: O(1)"))
@@ -833,7 +833,9 @@ mod tests {
         assert!(!mask.contains("index on list: O(1)"), "{mask}");
 
         let slice = expanded(">[1,2,3][1..2]");
-        assert!(slice.contains("O(k) slice"), "{slice}");
+        assert!(slice.contains("O(n+k) time"), "{slice}");
+        assert!(slice.contains("O(n+k) extra memory"), "{slice}");
+        assert!(!slice.contains("O(k) slice"), "{slice}");
         assert!(!slice.contains("index on list: O(1)"), "{slice}");
     }
 
