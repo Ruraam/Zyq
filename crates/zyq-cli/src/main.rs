@@ -851,11 +851,11 @@ impl LineSource for StdinLines {
         let mut buffer = Vec::new();
         let read = {
             let mut lock = self.stdin.lock();
-            lock.read_until(b'\n', &mut buffer)
+            read_line_limited(&mut lock, &mut buffer)
         };
         match read {
-            Ok(0) => Ok(None),
-            Ok(_) => {
+            Ok(false) => Ok(None),
+            Ok(true) => {
                 self.line += 1;
                 decode_line(buffer, "<stdin>", self.line).map(Some)
             }
@@ -881,15 +881,15 @@ impl LineSource for FileLines {
         }
         let mut buffer = Vec::new();
         let read = match self.reader.as_mut() {
-            Some(reader) => reader.read_until(b'\n', &mut buffer),
-            None => Ok(0),
+            Some(reader) => read_line_limited(reader, &mut buffer),
+            None => Ok(false),
         };
         match read {
-            Ok(0) => {
+            Ok(false) => {
                 self.reader = None;
                 Ok(None)
             }
-            Ok(_) => {
+            Ok(true) => {
                 self.line += 1;
                 match decode_line(buffer, &self.path, self.line) {
                     Ok(text) => Ok(Some(text)),
@@ -905,6 +905,43 @@ impl LineSource for FileLines {
             }
         }
     }
+}
+
+/// Maximum bytes in one stream line (bounded memory for line streams).
+const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Reads one line without letting it exceed [`MAX_LINE_BYTES`]. The buffer is
+/// grown incrementally so the bound holds before the allocation.
+fn read_line_limited(reader: &mut impl BufRead, buffer: &mut Vec<u8>) -> std::io::Result<bool> {
+    buffer.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(!buffer.is_empty());
+        }
+        if let Some(position) = available.iter().position(|byte| *byte == b'\n') {
+            let take = position + 1;
+            if buffer.len() + take > MAX_LINE_BYTES {
+                return Err(line_too_long());
+            }
+            buffer.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(true);
+        }
+        let take = available.len();
+        if buffer.len() + take > MAX_LINE_BYTES {
+            return Err(line_too_long());
+        }
+        buffer.extend_from_slice(available);
+        reader.consume(take);
+    }
+}
+
+fn line_too_long() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("line exceeds the maximum length ({MAX_LINE_BYTES} bytes)"),
+    )
 }
 
 /// Removes `\n` or `\r\n`; invalid UTF-8 is an operational error.

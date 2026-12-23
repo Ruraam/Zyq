@@ -1,6 +1,6 @@
 //! Reference interpreter: values, environments, evaluation and memory.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -58,6 +58,30 @@ impl Output for BufferOutput {
 /// what to do and the interpreter never terminates it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitSignal(pub i32);
+
+/// RAII reservation for temporary native buffers. Nested reservations add up,
+/// and the bytes are released when the guard is dropped.
+pub struct TemporaryGuard {
+    used: Rc<Cell<usize>>,
+    bytes: usize,
+}
+
+impl TemporaryGuard {
+    pub fn grow(&mut self, extra: usize) {
+        self.used.set(self.used.get().saturating_add(extra));
+        self.bytes = self.bytes.saturating_add(extra);
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl Drop for TemporaryGuard {
+    fn drop(&mut self) {
+        self.used.set(self.used.get().saturating_sub(self.bytes));
+    }
+}
 
 /// Result of one embedded evaluation.
 #[derive(Debug)]
@@ -238,6 +262,7 @@ pub struct Engine {
     deadline: Option<Instant>,
     steps: u64,
     memory_limit: Option<usize>,
+    temporary: Rc<Cell<usize>>,
 }
 
 impl Default for Engine {
@@ -279,6 +304,7 @@ impl Engine {
             deadline: None,
             steps: 0,
             memory_limit: None,
+            temporary: Rc::new(Cell::new(0)),
         }
     }
 
@@ -683,11 +709,44 @@ impl Engine {
         Ok(())
     }
 
+    /// Reserves temporary native buffer space; the returned guard releases it
+    /// on drop and lets nested materializations add up.
+    pub fn temporary_guard(&self) -> TemporaryGuard {
+        TemporaryGuard {
+            used: self.temporary.clone(),
+            bytes: 0,
+        }
+    }
+
+    pub fn temporary_bytes(&self) -> usize {
+        self.temporary.get()
+    }
+
+    /// Checks the budget against arena objects plus all live temporary
+    /// reservations (no extra hint).
+    pub fn check_temporary_memory(&self, span: Span) -> Result<(), Diagnostic> {
+        if let Some(limit) = self.memory_limit {
+            let used = self.arena.live_bytes().saturating_add(self.temporary.get());
+            if used > limit {
+                return Err(runtime_error(
+                    codes::MEMORY,
+                    format!("instance memory limit exceeded (approximate): {used} > {limit} bytes"),
+                    span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Checks the approximate memory budget including bytes that a native
     /// is still materializing (not yet registered in the arena).
     pub fn check_memory_hint(&self, hint: usize, span: Span) -> Result<(), Diagnostic> {
         if let Some(limit) = self.memory_limit {
-            let used = self.arena.live_bytes().saturating_add(hint);
+            let used = self
+                .arena
+                .live_bytes()
+                .saturating_add(self.temporary.get())
+                .saturating_add(hint);
             if used > limit {
                 return Err(runtime_error(
                     codes::MEMORY,
@@ -4596,5 +4655,27 @@ mod lot4_tests {
         assert_eq!(snapshot.len(), 1000);
         drop(snapshot);
         assert_eq!(engine.arena_live_bytes(), before);
+    }
+    #[test]
+    fn temporary_allocations_are_cumulative_and_released() {
+        let mut engine = Engine::new();
+        engine.set_memory_limit(Some(1024));
+        let mut first = engine.temporary_guard();
+        first.grow(600);
+        assert!(engine.check_temporary_memory(Span::default()).is_ok());
+        let mut second = engine.temporary_guard();
+        second.grow(600);
+        assert_eq!(
+            engine
+                .check_temporary_memory(Span::default())
+                .unwrap_err()
+                .code,
+            codes::MEMORY
+        );
+        assert_eq!(engine.temporary_bytes(), 1200);
+        drop(second);
+        assert!(engine.check_temporary_memory(Span::default()).is_ok());
+        drop(first);
+        assert_eq!(engine.temporary_bytes(), 0);
     }
 }

@@ -81,8 +81,9 @@ déterministe des cycles restants, aucun emprunt tenu pendant un appel,
 réentrance `E_REENTRANT`. Collections cycliques sans récursion infinie. Enregistrement
 d'arène amorti O(1) (scan périodique et liste libre). Limite mémoire
 d'instance optionnelle, comptabilisée approximativement sur les objets
-enregistrés : dépassement en `E_MEMORY` structuré, sans garantie anti-OOM
-absolue.
+enregistrés et les tampons temporaires natifs cumulés (matérialisations
+imbriquées additionnées, libérés à l'abandon) : dépassement en `E_MEMORY`
+structuré, sans garantie anti-OOM absolue.
 
 ## 7. Numérique
 
@@ -123,7 +124,8 @@ est spécifiée avant extension.
 Flux de lignes : `stdin` et `lines(path)` rendent les lignes sans leur
 terminateur `\n` ou `\r\n` ; les lignes vides sont rendues et une dernière
 ligne sans terminateur l'est aussi. L'UTF-8 invalide est un `E_IO`
-opérationnel. `lines` ouvre paresseusement au premier tirage : `s=lines("absent") ?? []`
+opérationnel, et une ligne de plus de 8 Mio aussi (mémoire de ligne
+bornée). `lines` ouvre paresseusement au premier tirage : `s=lines("absent") ?? []`
 garde un flux dont la consommation ultérieure échoue, tandis que
 `n=count(lines("absent")) ?? 0` récupère le `E_IO` au moment du tirage. Un
 flux est un handle partagé à consommation unique : `take(0,s)` ne tire

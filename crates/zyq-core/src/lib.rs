@@ -20,6 +20,7 @@ pub use expand::expand_program;
 pub use host::{Capability, Host, LineSource, ProcessOutput};
 pub use interp::{
     BufferOutput, Engine, EvalOutcome, ExitSignal, HostValue, Iter, Output, RunOutcome,
+    TemporaryGuard,
 };
 pub use span::{SourceMap, Span};
 pub use value::{EnvRef, NativeFn, RangeVal, SeqKind, Value};
