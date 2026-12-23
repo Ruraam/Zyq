@@ -197,7 +197,10 @@ temporaries freed normally, slots reused, only objects alive at teardown
 (cycles, host handles) force-cleared deterministically. No `RefCell` borrow
 held across user/native calls; re-entrancy is `E_REENTRANT`, never a panic.
 Cyclic collections: equality by visited pairs, display `[...]`/`{...}`,
-copy as above, diagnostics bounded.
+copy as above, diagnostics bounded. Arena registration is amortized O(1)
+(periodic scan plus a free list). An optional per-instance memory limit is
+accounted approximately over registered heap objects; exceeding it is a
+structured `E_MEMORY`, with no absolute anti-OOM guarantee.
 
 ## 7. Numerics
 
@@ -381,7 +384,18 @@ result is `ans`, errors keep the session and its state, and incomplete
 multi-line input is continued. In the REPL `stdin` is reserved for the
 REPL input. Incomplete input at end of input is an error (exit 2), and a
 diagnostic keeps the source of the entry that defined the failing
-function, so spans and excerpts never mix entries. Without a terminal and without `--repl`, `zyq` prints usage and
+function, so spans and excerpts never mix entries.
+
+Embeddable API: `Engine` is an instance with no global state.
+`eval_source` returns a value or an `ExitSignal`; `exit(code)` is always
+handed back to the host and never terminates it (the CLI chooses to exit).
+`to_host_value` gives an owned copy (collections copied, lazy values
+opaque, cycles marked), so no handle can dangle. Capabilities are granted
+by the host only. Host native functions are trusted code outside the
+confinement boundary; re-entering `run` is `E_REENTRANT`, never a panic.
+Optional cooperative fuel, deadline and approximate memory limit stop
+runaway programs with `E_FUEL`/`E_DEADLINE`/`E_MEMORY`; blocking native
+calls are not preempted. The call-depth budget is configurable. Without a terminal and without `--repl`, `zyq` prints usage and
 exits 2.
 
 ## 12. Future extensions

@@ -17,7 +17,9 @@ pub mod value;
 pub use check::{check_program, CheckOptions};
 pub use diagnostic::{codes, Diagnostic, Phase};
 pub use expand::expand_program;
-pub use host::{Capability, Host, LineSource};
-pub use interp::{BufferOutput, Engine, Iter, Output, RunOutcome};
+pub use host::{Capability, Host, LineSource, ProcessOutput};
+pub use interp::{
+    BufferOutput, Engine, EvalOutcome, ExitSignal, HostValue, Iter, Output, RunOutcome,
+};
 pub use span::{SourceMap, Span};
 pub use value::{EnvRef, NativeFn, RangeVal, SeqKind, Value};

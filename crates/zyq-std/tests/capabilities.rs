@@ -333,7 +333,13 @@ fn run_uses_the_host_and_capability() {
 #[test]
 fn exit_in_embedded_mode_does_not_kill_the_host() {
     let state = Rc::new(RefCell::new(MemoryState::default()));
-    let engine = make_engine(&state, &Capability::ALL);
-    let error = eval(engine, ">exit(0)").unwrap_err();
-    assert_eq!(error.code, codes::EXIT);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    let outcome = engine.run("exit(0)").unwrap();
+    assert_eq!(outcome.exit.map(|signal| signal.0), Some(0));
+    // The host survives and the same instance keeps working.
+    engine.run(">1+1").unwrap();
+    assert_eq!(engine.emitted_lines(), vec!["2"]);
+    // `??` never recovers an exit.
+    let outcome = engine.run("exit(0) ?? 1").unwrap();
+    assert_eq!(outcome.exit.map(|signal| signal.0), Some(0));
 }

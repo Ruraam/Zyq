@@ -80,16 +80,16 @@ V12 a été supprimé en consolidation et ne doit pas réapparaître.
 | T3-09 | check invalide | 3 | `zyq check -e '>inconnu'` | — | — | `E_UNDEFINED` | 2 |
 | T3-10 | REPL scripté | 3 | `1+1` puis `ans` sur `--repl` | — | `2` puis `2` | — | 0 |
 
-## Tests lot 4 prévus (hors périmètre jusque-là, jamais comptés réussis)
+## Tests lot 4 (branche `feat/phase1-lot4-embed`)
 
 | ID | Sujet | Statut |
 |---|---|---|
-| L4-01 | embarquement API Rust, évaluation et conversion de valeurs | prévu lot 4 |
-| L4-02 | isolation de deux instances, aucun état partagé | prévu lot 4 |
-| L4-03 | consommation mémoire bornée sur flux et séquences | prévu lot 4 |
-| L4-04 | destruction de cycles à la fermeture d'instance | prévu lot 4 |
-| L4-05 | dépassement des limites mémoire, récursion, fuel | prévu lot 4 |
-| L4-06 | `exit()` embarqué sans terminer l'hôte | prévu lot 4 |
+| L4-01 | embarquement API Rust, évaluation et conversion de valeurs | `lot4_tests::host_values_are_owned_copies`, `examples/embedding.rs` |
+| L4-02 | isolation de deux instances, aucun état partagé | `lot4_tests::instances_are_isolated` |
+| L4-03 | consommation mémoire bornée sur flux et séquences | `huge_ranges_are_not_materialized`, 3 M lignes sous 192 Mio |
+| L4-04 | destruction de cycles à la fermeture d'instance | `teardown_breaks_collection_cycles` |
+| L4-05 | dépassement des limites mémoire, récursion, fuel | `fuel_stops_an_infinite_program`, `deadline_stops_an_infinite_program`, `memory_limit_is_accounted_and_structured`, garde de profondeur |
+| L4-06 | `exit()` embarqué sans terminer l'hôte | `exit_in_embedded_mode_does_not_kill_the_host` |
 
 Convention des diagnostics : ligne et colonne base 1, colonne en points de
 code Unicode, offsets UTF-8 début/fin (fin exclue), erreur en fin de fichier

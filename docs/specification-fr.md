@@ -69,7 +69,11 @@ captures avant si le nom est déclaré quelque part dans le programme, et
 signale les noms déclarés nulle part. Arène d'instance
 à registre faible : temporaires libérés normalement, destruction
 déterministe des cycles restants, aucun emprunt tenu pendant un appel,
-réentrance `E_REENTRANT`. Collections cycliques sans récursion infinie.
+réentrance `E_REENTRANT`. Collections cycliques sans récursion infinie. Enregistrement
+d'arène amorti O(1) (scan périodique et liste libre). Limite mémoire
+d'instance optionnelle, comptabilisée approximativement sur les objets
+enregistrés : dépassement en `E_MEMORY` structuré, sans garantie anti-OOM
+absolue.
 
 ## 7. Numérique
 
@@ -181,7 +185,19 @@ une erreur conserve la session et son état, une entrée multiligne incomplète
 est poursuivie. Dans le REPL, `stdin` est réservé à l'entrée du REPL. Une entrée
 incomplète à la fin de l'entrée est une erreur (sortie 2), et un diagnostic
 garde la source de l'entrée ayant défini la fonction fautive, sans jamais
-mélanger les entrées. Sans
+mélanger les entrées.
+
+API embarquable : `Engine` est une instance sans état global.
+`eval_source` rend une valeur ou un `ExitSignal` ; `exit(code)` est
+toujours rendu à l'hôte et ne le termine jamais (la CLI choisit de sortir).
+`to_host_value` rend une copie possédée (collections copiées, valeurs
+paresseuses opaques, cycles marqués), donc aucune poignée pendante. Les
+capacités sont accordées par l'hôte uniquement. Les fonctions natives de
+l'hôte sont du code de confiance hors confinement ; une réentrée de `run`
+est `E_REENTRANT`, jamais une panique. Fuel, échéance et limite mémoire
+approximative optionnels arrêtent un programme emballé par
+`E_FUEL`/`E_DEADLINE`/`E_MEMORY` ; un appel natif bloquant n'est pas
+préempté. Le budget de profondeur d'appel est configurable. Sans
 terminal ni `--repl`, `zyq` affiche l'usage et sort 2.
 
 ## 12. Extensions futures

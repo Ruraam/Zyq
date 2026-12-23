@@ -28,6 +28,9 @@ pub mod codes {
     pub const ENV: &str = "E_ENV";
     pub const STREAM_CLOSED: &str = "E_STREAM_CLOSED";
     pub const EXIT: &str = "E_EXIT";
+    pub const FUEL: &str = "E_FUEL";
+    pub const DEADLINE: &str = "E_DEADLINE";
+    pub const MEMORY: &str = "E_MEMORY";
     pub const REENTRANT: &str = "E_REENTRANT";
     pub const DEPTH: &str = "E_DEPTH";
     pub const RETURN: &str = "E_RETURN";
@@ -56,6 +59,8 @@ pub struct Diagnostic {
     /// Source of the function body that produced a deferred diagnostic
     /// (REPL rendering); never serialized.
     origin: Option<String>,
+    /// Requested process exit code carried by `exit(code)`.
+    exit_signal: Option<i32>,
 }
 
 impl Diagnostic {
@@ -68,6 +73,7 @@ impl Diagnostic {
             phase,
             recoverable: false,
             origin: None,
+            exit_signal: None,
         }
     }
 
@@ -91,6 +97,15 @@ impl Diagnostic {
 
     /// Points an otherwise unlocated error (host I/O, deferred stream
     /// errors) at the innermost relevant span.
+    pub fn with_exit_signal(mut self, code: i32) -> Self {
+        self.exit_signal = Some(code);
+        self
+    }
+
+    pub fn exit_signal(&self) -> Option<i32> {
+        self.exit_signal
+    }
+
     pub fn origin(&self) -> Option<&str> {
         self.origin.as_deref()
     }

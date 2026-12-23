@@ -335,7 +335,6 @@ fn run_repl(
     engine.set_host(Box::new(CliHost));
     engine.set_required_capabilities(capabilities.iter().copied());
     engine.grant_capabilities(capabilities);
-    engine.set_process_exit_allowed(true);
     engine.set_stdin_unavailable("stdin is reserved for the REPL input");
 
     let interactive = std::io::stdin().is_terminal();
@@ -367,6 +366,9 @@ fn run_repl(
                 let source = std::mem::take(&mut buffer);
                 match engine.run(&source) {
                     Ok(outcome) => {
+                        if let Some(exit) = outcome.exit {
+                            return exit.0;
+                        }
                         if let Some(value) = outcome.last_value {
                             if !matches!(value, Value::None) {
                                 match engine.format_value(&value) {
@@ -508,7 +510,6 @@ fn run_program(options: RunOptions, max_depth: usize) -> Result<Option<String>, 
     engine.set_args(options.args);
     engine.set_max_call_depth(max_depth);
     engine.set_host(Box::new(CliHost));
-    engine.set_process_exit_allowed(true);
     engine.grant_capabilities(options.capabilities);
     engine.set_required_capabilities(options.required);
     if options.stdin_available {
@@ -523,6 +524,9 @@ fn run_program(options: RunOptions, max_depth: usize) -> Result<Option<String>, 
         );
     }
     let outcome = engine.run(&options.source)?;
+    if let Some(exit) = outcome.exit {
+        std::process::exit(exit.0);
+    }
     if options.implicit_print {
         if let Some(value) = outcome.last_value {
             if !matches!(value, Value::None) {

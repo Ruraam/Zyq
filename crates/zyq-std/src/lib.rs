@@ -999,7 +999,7 @@ fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
     engine.make_dict(entries)
 }
 
-fn exit(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn exit(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let code = int_arg(&args[0], span)?;
     if !(0..=255).contains(&code) {
         return Err(err(
@@ -1008,12 +1008,8 @@ fn exit(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
             span,
         ));
     }
-    if engine.process_exit_allowed() {
-        std::process::exit(code as i32);
-    }
-    Err(Diagnostic::runtime(
-        codes::EXIT,
-        format!("exit({code}) in embedded mode"),
-        span,
-    ))
+    Err(
+        Diagnostic::runtime(codes::EXIT, format!("exit({code})"), span)
+            .with_exit_signal(code as i32),
+    )
 }

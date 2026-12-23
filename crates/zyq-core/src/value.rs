@@ -370,6 +370,13 @@ impl Clearable for ListObj {
             items.clear();
         }
     }
+
+    fn heap_size(&self) -> usize {
+        self.items
+            .try_borrow()
+            .map(|items| 64 + items.capacity() * std::mem::size_of::<Value>())
+            .unwrap_or(64)
+    }
 }
 
 impl Clearable for DictObj {
@@ -377,6 +384,13 @@ impl Clearable for DictObj {
         if let Ok(mut entries) = self.entries.try_borrow_mut() {
             entries.clear();
         }
+    }
+
+    fn heap_size(&self) -> usize {
+        self.entries
+            .try_borrow()
+            .map(|entries| 64 + entries.capacity() * std::mem::size_of::<(Value, Value)>())
+            .unwrap_or(64)
     }
 }
 
@@ -386,6 +400,10 @@ impl Clearable for SeqVal {
             *kind = SeqKind::Empty;
         }
     }
+
+    fn heap_size(&self) -> usize {
+        64
+    }
 }
 
 impl Clearable for Closure {
@@ -394,6 +412,10 @@ impl Clearable for Closure {
             env.take();
         }
     }
+
+    fn heap_size(&self) -> usize {
+        64 + self.params.capacity() * std::mem::size_of::<String>() + 128
+    }
 }
 
 impl Clearable for StreamCore {
@@ -401,5 +423,9 @@ impl Clearable for StreamCore {
         if let Ok(mut kind) = self.kind.try_borrow_mut() {
             *kind = StreamKind::Closed;
         }
+    }
+
+    fn heap_size(&self) -> usize {
+        64
     }
 }

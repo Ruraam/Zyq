@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Instant;
 
 use crate::arena::Arena;
 use crate::ast::{
@@ -49,10 +50,47 @@ impl Output for BufferOutput {
 // Public results
 // ---------------------------------------------------------------------------
 
+/// Raised by `exit(code)` and handed to the embedding host; the host decides
+/// what to do and the interpreter never terminates it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExitSignal(pub i32);
+
+/// Result of one embedded evaluation.
+#[derive(Debug)]
+pub enum EvalOutcome {
+    Value(Value),
+    Exit(ExitSignal),
+}
+
+/// Owned, host-friendly copy of a runtime value: no reference to the
+/// instance survives, so nothing can dangle.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostValue {
+    None,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    List(Vec<HostValue>),
+    Dict(Vec<(HostValue, HostValue)>),
+    Range {
+        start: i64,
+        end: i64,
+        step: u64,
+        ascending: bool,
+    },
+    /// Lazy or callable value, not materialized by the conversion.
+    Opaque(&'static str),
+    /// A collection that refers to itself.
+    Cycle,
+}
+
 #[derive(Debug)]
 pub struct RunOutcome {
     /// Value of the final expression statement, if the program ends with one.
     pub last_value: Option<Value>,
+    /// Requested exit, when the program called `exit(code)`.
+    pub exit: Option<ExitSignal>,
 }
 
 // ---------------------------------------------------------------------------
@@ -175,8 +213,12 @@ pub struct Engine {
     required_capabilities: HashSet<Capability>,
     used_capabilities: RefCell<HashSet<Capability>>,
     stdin_unavailable: Option<String>,
-    process_exit_allowed: bool,
     current_source: Option<Rc<str>>,
+    running: bool,
+    fuel: Option<u64>,
+    deadline: Option<Instant>,
+    steps: u64,
+    memory_limit: Option<usize>,
 }
 
 impl Default for Engine {
@@ -210,8 +252,12 @@ impl Engine {
             required_capabilities: HashSet::new(),
             used_capabilities: RefCell::new(HashSet::new()),
             stdin_unavailable: None,
-            process_exit_allowed: false,
             current_source: None,
+            running: false,
+            fuel: None,
+            deadline: None,
+            steps: 0,
+            memory_limit: None,
         }
     }
 
@@ -388,16 +434,6 @@ impl Engine {
         host.run_process(argv).map_err(|d| d.localize(span))
     }
 
-    /// The CLI allows `exit(code)` to terminate the process; embedded
-    /// instances keep the host alive.
-    pub fn set_process_exit_allowed(&mut self, allowed: bool) {
-        self.process_exit_allowed = allowed;
-    }
-
-    pub fn process_exit_allowed(&self) -> bool {
-        self.process_exit_allowed
-    }
-
     pub fn register_native(
         &mut self,
         name: &str,
@@ -445,13 +481,97 @@ impl Engine {
         self.arena.slot_count()
     }
 
+    pub fn arena_scans(&self) -> u64 {
+        self.arena.scans()
+    }
+
     // -- running -----------------------------------------------------------
 
     pub fn run(&mut self, source: &str) -> Result<RunOutcome, Diagnostic> {
+        if self.running {
+            return Err(runtime_error(
+                codes::REENTRANT,
+                "instance is already running",
+                Span::default(),
+            ));
+        }
+        self.running = true;
+        let result = self.run_inner(source);
+        self.running = false;
+        result
+    }
+
+    fn run_inner(&mut self, source: &str) -> Result<RunOutcome, Diagnostic> {
         self.current_source = Some(Rc::from(source));
         let program = Parser::parse_program(source)?;
         let env = self.globals.clone();
         self.exec_program(&program, &env)
+    }
+
+    /// Embeds one evaluation: the final value or the requested exit.
+    pub fn eval_source(&mut self, source: &str) -> Result<EvalOutcome, Diagnostic> {
+        match self.run(source)? {
+            RunOutcome {
+                exit: Some(signal), ..
+            } => Ok(EvalOutcome::Exit(signal)),
+            RunOutcome { last_value, .. } => {
+                Ok(EvalOutcome::Value(last_value.unwrap_or(Value::None)))
+            }
+        }
+    }
+
+    pub fn set_fuel(&mut self, fuel: u64) {
+        self.fuel = Some(fuel);
+    }
+
+    pub fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = Some(deadline);
+    }
+
+    pub fn set_deadline_after(&mut self, duration: std::time::Duration) {
+        self.deadline = Some(Instant::now() + duration);
+    }
+
+    pub fn set_memory_limit(&mut self, bytes: Option<usize>) {
+        self.memory_limit = bytes;
+    }
+
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// Cooperative budget check. Blocking native calls are not preempted.
+    fn tick(&mut self, span: Span) -> Result<(), Diagnostic> {
+        self.steps += 1;
+        if let Some(fuel) = &mut self.fuel {
+            if *fuel == 0 {
+                return Err(runtime_error(codes::FUEL, "fuel exhausted", span));
+            }
+            *fuel -= 1;
+        }
+        if let Some(deadline) = self.deadline {
+            if self.steps.is_multiple_of(1024) && Instant::now() >= deadline {
+                return Err(runtime_error(codes::DEADLINE, "deadline exceeded", span));
+            }
+        }
+        if self.memory_limit.is_some() && self.steps.is_multiple_of(32) {
+            self.check_memory(span)?;
+        }
+        Ok(())
+    }
+
+    fn check_memory(&self, span: Span) -> Result<(), Diagnostic> {
+        if let Some(limit) = self.memory_limit {
+            let used = self.arena.live_bytes();
+            if used > limit {
+                return Err(runtime_error(
+                    codes::MEMORY,
+                    format!("instance memory limit exceeded (approximate): {used} > {limit} bytes"),
+                    span,
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn exec_program(&mut self, program: &Program, env: &EnvRef) -> Result<RunOutcome, Diagnostic> {
@@ -466,7 +586,15 @@ impl Engine {
                         None
                     };
                 }
-                Err(Signal::Error(diagnostic)) => return Err(diagnostic),
+                Err(Signal::Error(diagnostic)) => {
+                    if diagnostic.code == codes::EXIT {
+                        return Ok(RunOutcome {
+                            last_value: None,
+                            exit: Some(ExitSignal(diagnostic.exit_signal().unwrap_or(0))),
+                        });
+                    }
+                    return Err(diagnostic);
+                }
                 Err(Signal::Return(_)) => {
                     return Err(runtime_error(
                         codes::RETURN,
@@ -490,7 +618,10 @@ impl Engine {
                 }
             }
         }
-        Ok(RunOutcome { last_value })
+        Ok(RunOutcome {
+            last_value,
+            exit: None,
+        })
     }
 
     fn hoist(&mut self, stmts: &[Stmt], env: &EnvRef) {
@@ -537,6 +668,7 @@ impl Engine {
     }
 
     fn exec_stmt(&mut self, stmt: &Stmt, env: &EnvRef) -> Eval<Value> {
+        self.tick(stmt.span).map_err(Signal::Error)?;
         match &stmt.kind {
             StmtKind::Emit(exprs) => {
                 let mut rendered = Vec::with_capacity(exprs.len());
@@ -584,6 +716,7 @@ impl Engine {
             }
             StmtKind::While { cond, body } => {
                 loop {
+                    self.tick(cond.span).map_err(Signal::Error)?;
                     let cond_value = self.eval(cond, env)?;
                     let keep = self
                         .require_bool(cond_value, cond.span)
@@ -604,6 +737,7 @@ impl Engine {
                 let source_value = self.eval(source, env)?;
                 let mut iter = self.make_iter(&source_value).map_err(Signal::Error)?;
                 loop {
+                    self.tick(source.span).map_err(Signal::Error)?;
                     let item = self
                         .next_item(&mut iter)
                         .map_err(|diagnostic| Signal::Error(diagnostic.localize(source.span)))?;
@@ -854,6 +988,7 @@ impl Engine {
         args: Vec<Value>,
         span: Span,
     ) -> Result<Value, Diagnostic> {
+        self.tick(span)?;
         match func {
             Value::Func(closure) => {
                 if args.len() != closure.params.len() {
@@ -1426,6 +1561,7 @@ impl Engine {
             Value::Seq(_) | Value::Stream(_) => {
                 let mut iter = self.make_iter(collection)?;
                 loop {
+                    self.tick(span)?;
                     let item = self
                         .next_item(&mut iter)
                         .map_err(|diagnostic| diagnostic.localize(span))?;
@@ -2166,6 +2302,69 @@ impl Engine {
     pub fn format_value(&mut self, value: &Value) -> Result<String, Diagnostic> {
         let mut seen = Vec::new();
         self.format_inner(value, &mut seen, false)
+    }
+
+    /// Converts a runtime value into an owned host-facing copy. Lazy and
+    /// callable values are opaque; cyclic collections become `Cycle`.
+    pub fn to_host_value(&mut self, value: &Value) -> Result<HostValue, Diagnostic> {
+        let mut seen = Vec::new();
+        self.host_value_inner(value, &mut seen)
+    }
+
+    fn host_value_inner(
+        &mut self,
+        value: &Value,
+        seen: &mut Vec<usize>,
+    ) -> Result<HostValue, Diagnostic> {
+        Ok(match value {
+            Value::None => HostValue::None,
+            Value::Bool(b) => HostValue::Bool(*b),
+            Value::Int(i) => HostValue::Int(*i),
+            Value::Float(f) => HostValue::Float(*f),
+            Value::Str(text) => HostValue::Str(text.text.clone()),
+            Value::List(obj) => {
+                let id = Rc::as_ptr(obj) as usize;
+                if seen.contains(&id) {
+                    HostValue::Cycle
+                } else {
+                    seen.push(id);
+                    let items = list_snapshot(obj);
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in &items {
+                        out.push(self.host_value_inner(item, seen)?);
+                    }
+                    seen.pop();
+                    HostValue::List(out)
+                }
+            }
+            Value::Dict(obj) => {
+                let id = Rc::as_ptr(obj) as usize;
+                if seen.contains(&id) {
+                    HostValue::Cycle
+                } else {
+                    seen.push(id);
+                    let entries = obj.entries.borrow().clone();
+                    let mut out = Vec::with_capacity(entries.len());
+                    for (key, item) in &entries {
+                        out.push((
+                            self.host_value_inner(key, seen)?,
+                            self.host_value_inner(item, seen)?,
+                        ));
+                    }
+                    seen.pop();
+                    HostValue::Dict(out)
+                }
+            }
+            Value::Range(range) => HostValue::Range {
+                start: range.start,
+                end: range.end,
+                step: range.step,
+                ascending: range.ascending,
+            },
+            Value::Seq(_) | Value::Stream(_) | Value::Func(_) | Value::Native(_) => {
+                HostValue::Opaque(value.type_name())
+            }
+        })
     }
 
     fn format_inner(
@@ -3373,5 +3572,130 @@ mod lot2_core_tests {
         let error = engine.run(">+/s").unwrap_err();
         assert_eq!(error.code, codes::IO);
         assert_eq!(error.span.start, 1, "span of the reduction");
+    }
+}
+
+#[cfg(test)]
+mod lot4_tests {
+    use super::*;
+
+    fn reenter_native(
+        engine: &mut Engine,
+        _args: &[Value],
+        _span: Span,
+    ) -> Result<Value, Diagnostic> {
+        engine.run("1")?;
+        Ok(Value::None)
+    }
+
+    #[test]
+    fn instances_are_isolated() {
+        let mut first = Engine::new();
+        let mut second = Engine::new();
+        first.run("x=1").unwrap();
+        second.run("x=2").unwrap();
+        first.run(">x").unwrap();
+        second.run(">x").unwrap();
+        assert_eq!(first.emitted_lines(), vec!["1"]);
+        assert_eq!(second.emitted_lines(), vec!["2"]);
+        assert!(second.run(">y").is_err());
+    }
+
+    #[test]
+    fn fuel_stops_an_infinite_program() {
+        let mut engine = Engine::new();
+        engine.set_fuel(10_000);
+        let error = engine.run("while true {}").unwrap_err();
+        assert_eq!(error.code, codes::FUEL);
+    }
+
+    #[test]
+    fn deadline_stops_an_infinite_program() {
+        let mut engine = Engine::new();
+        engine.set_deadline_after(std::time::Duration::from_millis(20));
+        let error = engine.run("while true {}").unwrap_err();
+        assert_eq!(error.code, codes::DEADLINE);
+    }
+
+    #[test]
+    fn memory_limit_is_accounted_and_structured() {
+        let mut engine = Engine::new();
+        engine.set_memory_limit(Some(16 * 1024));
+        let error = engine.run("a=[1]; i:1..100000 { a=[a] }").unwrap_err();
+        assert_eq!(error.code, codes::MEMORY);
+
+        let mut engine = Engine::new();
+        engine.set_memory_limit(Some(1024 * 1024));
+        engine.run("a=[1]; i:1..1000 { a=[a] }").unwrap();
+    }
+
+    #[test]
+    fn reentrancy_is_an_error_not_a_panic() {
+        let mut engine = Engine::new();
+        engine.register_native("reenter", 0, Some(0), reenter_native);
+        let error = engine.run("reenter()").unwrap_err();
+        assert_eq!(error.code, codes::REENTRANT);
+        // The instance is still usable after the rejected re-entry.
+        engine.run(">1").unwrap();
+        assert_eq!(engine.emitted_lines(), vec!["1"]);
+    }
+
+    #[test]
+    fn host_values_are_owned_copies() {
+        let mut engine = Engine::new();
+        engine.run("x=[1,2.5,\"a\",true,none]").unwrap();
+        let value = engine.run("x").unwrap().last_value.unwrap();
+        let host = engine.to_host_value(&value).unwrap();
+        assert_eq!(
+            host,
+            HostValue::List(vec![
+                HostValue::Int(1),
+                HostValue::Float(2.5),
+                HostValue::Str("a".to_string()),
+                HostValue::Bool(true),
+                HostValue::None,
+            ])
+        );
+
+        engine.run("d={}; d[\"self\"]=d").unwrap();
+        let value = engine.run("d").unwrap().last_value.unwrap();
+        let host = engine.to_host_value(&value).unwrap();
+        let HostValue::Dict(entries) = host else {
+            panic!("expected a dict");
+        };
+        assert_eq!(entries[0].0, HostValue::Str("self".to_string()));
+        assert_eq!(entries[0].1, HostValue::Cycle);
+
+        assert!(matches!(
+            engine.eval_source("2+3").unwrap(),
+            EvalOutcome::Value(Value::Int(5))
+        ));
+    }
+
+    #[test]
+    fn arena_registration_is_amortized() {
+        let mut engine = Engine::new();
+        let mut kept = Vec::new();
+        for _ in 0..10_000 {
+            kept.push(engine.alloc_list(vec![]));
+        }
+        kept.truncate(5_000);
+        for _ in 0..10_000 {
+            let temporary = engine.alloc_list(vec![]);
+            drop(temporary);
+        }
+        assert!(
+            engine.arena_slots() < 25_000,
+            "slots grew to {}",
+            engine.arena_slots()
+        );
+        assert!(
+            engine.arena_scans() < 10_000,
+            "scans={}",
+            engine.arena_scans()
+        );
+        drop(kept);
+        engine.teardown();
+        assert_eq!(engine.arena_live_objects(), 0);
     }
 }
