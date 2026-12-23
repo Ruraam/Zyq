@@ -9,7 +9,7 @@ other Ruraam projects are preserved. Only real ZYQ syntax is used
 
 ## Decisions and exclusions
 
-Decisions: 22 new functions in five sub-lots (B1–B5); strict refusals
+Decisions: 24 new functions in five sub-lots (B1–B5); strict refusals
 instead of silent conversions; `find_first` returns the value or
 `none` (ambiguity documented); `sign(NaN)` is `E_DOMAIN`; `min`/`max`
 keep collection signatures only; `bool` and `range` postponed.
@@ -47,8 +47,18 @@ Rust stable, no external dependency. RFC 8259 conformance.
   after the top-level value is an error.
 - Round-trip: `from_json(to_json(v))` equals `v` for every accepted
   value; `to_json(from_json(s))` is canonical compact form.
-- Complexity: O(n) time, O(n) memory for the produced value; no
-  capability required (pure functions on strings/values).
+- Complexity: O(n) time and memory for the produced value, except
+  duplicate-key detection: with the current linear key search it can
+  become quadratic on large objects. The implementation must either
+  use a temporary index during parsing or document the real
+  complexity in `expand`; this lot does not rewrite dictionaries.
+  No capability required (pure functions on strings/values).
+- Error codes: invalid JSON, duplicate keys, and out-of-range numbers
+  are data errors, `E_JSON`, operational and recoverable by `??`,
+  positioned at the offending offset. Non-serializable values (cycles,
+  NaN, infinities, non-string keys) are `E_JSON` programming errors,
+  not recoverable. Resource limits keep their own codes (`E_DEPTH`,
+  `E_MEMORY`, `E_FUEL`, `E_DEADLINE`), never recoverable.
 
 ## B2 — Strings
 
@@ -75,10 +85,21 @@ copy`.
   exactly once per element; keys must be mutually comparable under the
   same rules as `sort`, otherwise a structured type error; input is
   not mutated; materializing, O(n log n) comparisons, O(n) memory.
-- `flatten(coll)`: one level only; elements that are not collections
-  are a structured type error; lazy on `seq`/stream inputs where the
-  representation allows it, otherwise materializing — the exact
-  behavior per input kind is stated in the test matrix.
+- `flatten(coll)`: flattens only immediate sub-lists, one level.
+  Non-list elements are kept unchanged: no recursion, no string
+  decomposition, no implicit consumption of nested streams. Input
+  kinds: list → materialized list; range/`seq` → lazy `seq`; stream →
+  lazy single-use stream; other types → `E_TYPE`.
+  `flatten([1,[2,3],4])` is `[1,2,3,4]`. Only the outer container is
+  traversed: a stream element is kept as a shared handle, without
+  pulling, duplication, reset, or materialization — `flatten(stream)`
+  lazily transforms the outer stream, `flatten([stream])` keeps the
+  inner stream intact; consuming it requires an explicit operation
+  such as `list(s)`. Nested ranges, `seq`, strings, and dictionaries
+  are likewise kept unchanged. Order, aliasing of kept values,
+  deferred errors, and resource budgets are preserved. No
+  `flatten_deep`, no implicit recursion, no automatic stream merging.
+  `expand` states this semantics.
 - `zip(a, b)`: pairs `[x, y]` element by element; `E_LENGTH` as soon
   as a length difference is observed — immediately for collections of
   known length, deferred for streams; consumption of one extra
@@ -116,13 +137,18 @@ is_nan is_inf`. No silent change of return types or numeric rules.
 `min([a,b])` / `max([a,b])` are kept; no redundant binary overload.
 
 - `clamp(value, min, max)`: `E_RANGE` if `min > max`, no automatic
-  inversion; numeric types follow existing promotion rules.
+  inversion; NaN in any argument is `E_DOMAIN`; int/float comparisons
+  are exact beyond 2^53, as elsewhere in the language.
 - `sign(n)`: -1, 0, or 1; `sign(-0.0)` and `sign(0.0)` return 0;
   infinities return -1 and 1; `sign(NaN)` is `E_DOMAIN` (the numeric
   type is valid, the value is outside the domain).
 - `mean(coll)`: float result; `E_EMPTY` on empty collection; single
-  pass, O(1) auxiliary memory; consumes streams without
-  materializing; overflow behavior follows float promotion, documented.
+  pass in iteration order, O(1) auxiliary memory; consumes streams
+  without materializing; accumulation is left-to-right float addition
+  then one division; a non-finite intermediate or final result is
+  returned as-is only if it comes from finite inputs overflowing —
+  documented in the corpus — and NaN input yields NaN, never a silent
+  finite value.
 - `gcd(a, b)`: integers only; result non-negative; `gcd(0,0)=0`;
   widened intermediate computation; `E_OVERFLOW` if the result
   exceeds i64.
