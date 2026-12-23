@@ -383,7 +383,10 @@ strictly validated unsigned integers; a missing or invalid value is a usage
 error (exit 2), never a silent fallback. `--run-timeout` kills and reaps the
 direct child on expiry and returns an operational, recoverable `E_TIMEOUT`;
 descendants are not signalled and may keep pipes open (documented limit).
-SIGINT and broken-pipe behavior are unchanged.
+SIGINT and broken-pipe behavior are unchanged. In the REPL, `--fuel` and
+`--deadline` are re-applied before each entry: the budget is per entry,
+not per session. The `--run-timeout` deadline is computed before the
+direct child is spawned, so spawn time is inside the timeout budget.
 
 `--json` renders diagnostics as JSON on stderr: `code`, `message`,
 `phase`, `span` (UTF-8 offsets plus 1-based line and code-point columns)
@@ -420,7 +423,10 @@ opaque, cycles marked), so no handle can dangle. Capabilities are granted
 by the host only. Host native functions are trusted code outside the
 confinement boundary; re-entering `run` is `E_REENTRANT`, never a panic.
 Optional cooperative fuel, deadline and approximate memory limit stop
-runaway programs with `E_FUEL`/`E_DEADLINE`/`E_MEMORY`; the budget is
+runaway programs with `E_FUEL`/`E_DEADLINE`/`E_MEMORY`;
+`set_deadline_after` never extends or erases an existing deadline (only an
+earlier candidate tightens it, and an unrepresentable candidate leaves it
+untouched); `set_deadline` is the explicit replacement. The budget is
 re-checked at the start of every evaluation and on every
 stream/collection element, and memory checks include materializations in
 progress. Blocking native calls are not preempted. The call-depth budget is configurable. Value

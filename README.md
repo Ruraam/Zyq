@@ -145,7 +145,7 @@ Static musl links libc statically; it does not remove libc.
 
 ## Status
 
-Phase 1 is complete. Lots 1–4 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public embeddable API with hardened fuel, deadline, memory, and depth limits — covered by 299 automated tests, audited independently, with zero external dependencies and no `unsafe`.
+Phase 1 is complete. Lots 1–4 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public embeddable API with hardened fuel, deadline, memory, and depth limits — covered by 311 automated tests, audited independently, with zero external dependencies and no `unsafe`.
 
 Phase 2B is complete: all 24 standard-library functions (JSON, strings, collections, files/paths, mathematics) are implemented and merged, specified in [docs/specification-2b-en.md](docs/specification-2b-en.md), roadmap in [docs/phase-2-roadmap.md](docs/phase-2-roadmap.md). A consolidation lot (capabilities, parser robustness, resources, CLI/process, portability/MSRV, maintenance) is required before the first public v0.1 release. Benchmarks come after correctness: ZYQ makes no performance claim it has not measured.
 

@@ -142,3 +142,12 @@ pas un plafond.
 | D4-03 | timeout de run | `--run-timeout` sur enfant direct | `E_TIMEOUT` récupérable par `??`, enfant tué et récupéré |
 | D4-04 | descendants et pipes | timeout avec descendant retenant les pipes | retour immédiat sans joindre les lecteurs |
 | D4-05 | budget REPL par saisie | `--repl --fuel` et `--repl --deadline` | budget réinitialisé à chaque entrée |
+
+## Tests D6 maintenance
+
+| ID | Sujet | Invocation | Attendu |
+|---|---|---|---|
+| D6-01 | `set_deadline_after` ne desserre pas | échéance existante expirée puis `set_deadline_after` longue ou non représentable (test historique `deadline_stops_an_infinite_program` renforcé) | `E_DEADLINE` conservée ; candidat plus précoce : resserrement |
+| D6-02 | échéance `run` avant spawn | `--run-timeout` sur enfant direct (`d4_run_timeout_releases_resources`, `d4_bis_timeout_returns_without_joining_descendant_pipes`) | échéance calculée avant lancement, enfant tué/récupéré, `E_TIMEOUT` |
+| D6-03 | script `.zyq` mordant | `d4_bis_limits_apply_to_script_files` : script `count(1..1000000)` sous `--fuel 4` / `--deadline 1`, puis sans limite | `E_FUEL`/`E_DEADLINE` code 1 avec limites, `1000000` sans limite |
+| D6-04 | découpage `interp` | suite complète | 311 tests inchangés, aucun supprimé ni affaibli |

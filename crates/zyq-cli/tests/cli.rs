@@ -2299,10 +2299,23 @@ fn d4_bis_strict_option_values() {
 
 #[test]
 fn d4_bis_limits_apply_to_script_files() {
+    // D6 reliquat — biting form: the script must exceed the fuel budget,
+    // so this fails if limits stop being applied to script files (the
+    // previous `>1+1` under `--fuel 100` passed either way). The same
+    // script without a limit is the finite control case.
     let dir = TempDir::new("d4-script");
     let script = dir.join("s.zyq");
-    std::fs::write(&script, ">1+1\n").unwrap();
-    let output = zyq(&["--fuel", "100", script.to_str().unwrap()]);
+    std::fs::write(&script, ">count(1..1000000)\n").unwrap();
+
+    let output = zyq(&["--fuel", "4", script.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_FUEL"));
+
+    let output = zyq(&["--deadline", "1", script.to_str().unwrap()]);
+    assert!(output.status.code() == Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_DEADLINE"));
+
+    let output = zyq(&[script.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1000000\n");
 }
