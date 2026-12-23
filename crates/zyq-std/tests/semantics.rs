@@ -550,3 +550,40 @@ fn join_path_honors_a_deadline_during_processing() {
         codes::DEADLINE
     );
 }
+
+#[test]
+fn join_path_charges_every_pass_even_for_empty_components() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine
+        .run(r#"parts=[]; i:1..10000 { append(parts,"") }"#)
+        .unwrap();
+    engine.set_fuel(100);
+    assert_eq!(
+        engine.run("join_path(parts)").unwrap_err().code,
+        codes::FUEL
+    );
+    engine.set_fuel(100);
+    assert_eq!(
+        engine.run("join_path(parts) ?? []").unwrap_err().code,
+        codes::FUEL
+    );
+}
+
+#[test]
+fn join_path_deadline_covers_empty_components() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine
+        .run(r#"parts=[]; i:1..500000 { append(parts,"") }"#)
+        .unwrap();
+    engine.set_deadline_after(std::time::Duration::from_millis(1));
+    assert_eq!(
+        engine.run("join_path(parts)").unwrap_err().code,
+        codes::DEADLINE
+    );
+    assert_eq!(
+        engine.run("join_path(parts) ?? []").unwrap_err().code,
+        codes::DEADLINE
+    );
+}

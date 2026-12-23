@@ -1036,13 +1036,18 @@ fn join_path(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, D
         return Err(type_error(span, "a list of strings", args[0].type_name()));
     };
     let parts = engine.snapshot_budgeted(obj, span)?;
+    // Every pass is charged per component, independently of the produced
+    // characters; empty components count too.
+    let mut work = 0usize;
     for part in &parts {
+        charge(engine, &mut work, 1, span)?;
         if !matches!(part, Value::Str(_)) {
             return Err(type_error(span, "a list of strings", part.type_name()));
         }
     }
     let mut total = 0usize;
     for part in &parts {
+        charge(engine, &mut work, 1, span)?;
         if let Value::Str(text) = part {
             total = total.saturating_add(text.text.len() + 1);
         }
@@ -1051,8 +1056,8 @@ fn join_path(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, D
     let mut out = String::new();
     out.try_reserve_exact(total)
         .map_err(|_| err(codes::MEMORY, "cannot allocate the joined path", span))?;
-    let mut work = 0usize;
     for (index, part) in parts.iter().enumerate() {
+        charge(engine, &mut work, 1, span)?;
         let Value::Str(text) = part else {
             unreachable!("validated above")
         };
