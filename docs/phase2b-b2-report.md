@@ -231,3 +231,58 @@ Inchangées : `find` O(n·m) pire cas, `repeat` sans garantie anti-OOM
 absolue (échec structuré via `try_reserve`), mémoire approximative, Bionic
 natif et ARMv7 non qualifiés, B3–B5 non engagés. Audits indépendants Muse
 et ChatGPT requis sur ce commit ; fusion et B3 après validation de Rom.
+
+## B2-quater — granularité bornée des contrôles coopératifs
+
+Correction strictement corrective du 2026-12-23.
+
+- Base vérifiée : head `c7ff44590235c7959fcf3c876f2e69c1383d147f`.
+- SHA du commit de correction : `89e35357db5142d3e155e79dbf80dea95da98d4f`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+- `find` effectue elle-même la comparaison des sous-chaînes et **facture
+  chaque comparaison d'octet** au budget : le pire cas O(n·m) documenté est
+  réellement borné, pas seulement le nombre de positions examinées.
+- `repeat` copie sur frontières de caractères par blocs d'au plus 256
+  octets : une copie unique géante est bornée elle aussi, pas seulement le
+  nombre de copies.
+- `repeat("", n)` reste immédiat ; `E_FUEL`/`E_DEADLINE` jamais récupérés
+  par `??`.
+
+Tests dédiés : `find` à comparaisons coûteuses (1000 caractères communs
+puis désaccord) sous fuel borné, `repeat` d'une seule grande copie sous
+fuel borné, avec et sans `??`.
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 238/238
+cargo test --workspace --release → 238/238
+cargo build --release            → OK
+```
+
+Détail ARM64 : 72 CLI, 83 core, 14 capacités, 16 JSON, 42 sémantique,
+11 chaînes. Les 236 tests précédents sont conservés ; 2 nouveaux, aucun
+supprimé, ignoré ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 83 core, 14 capacités, 16 JSON, 42 sémantique,
+11 chaînes, soit **166 tests x86-64** sans échec. ARMv7 explicitement non
+qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 393 408` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `2d1f84d4a928da11121898670a6e9174ae80a51d4df60d2b069fa1c103f81454`.
+
+### Limites restantes
+
+Inchangées : `find` O(n·m) pire cas (désormais réellement facturé),
+`repeat` sans garantie anti-OOM absolue, mémoire approximative, Bionic
+natif et ARMv7 non qualifiés, B3–B5 non engagés. Audits indépendants Muse
+et ChatGPT requis sur ce commit ; fusion et B3 après validation de Rom.
