@@ -57,12 +57,21 @@ enum Mode {
     Repl,
 }
 
+#[derive(Clone, Default)]
+struct Limits {
+    fuel: Option<u64>,
+    memory: Option<usize>,
+    deadline: Option<std::time::Duration>,
+    run_timeout: Option<std::time::Duration>,
+}
+
 struct Cli {
     json: bool,
     manifest: Option<String>,
     allow: HashSet<Capability>,
     deny: HashSet<Capability>,
     allow_all: bool,
+    limits: Limits,
     source: String,
     args: Vec<String>,
     implicit_print: bool,
@@ -84,7 +93,7 @@ fn run() -> i32 {
     };
 
     if cli.mode == Mode::Repl {
-        return spawn_repl(cli.json, cli.args, policy.granted);
+        return spawn_repl(cli.json, cli.args, policy.granted, cli.limits);
     }
     if cli.mode == Mode::Expand || cli.mode == Mode::Check {
         return run_tool(&cli, &policy.granted, policy.restricted);
@@ -108,6 +117,7 @@ fn run() -> i32 {
         args: cli.args,
         implicit_print: cli.implicit_print,
         capabilities: policy.granted,
+        limits: cli.limits,
         stdin_available,
         stdin_reason,
     };
@@ -116,6 +126,7 @@ fn run() -> i32 {
         args: options.args.clone(),
         implicit_print: options.implicit_print,
         capabilities: options.capabilities.clone(),
+        limits: options.limits.clone(),
         stdin_available: options.stdin_available,
         stdin_reason: options.stdin_reason.clone(),
     };
@@ -147,6 +158,7 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
     let mut allow = HashSet::new();
     let mut deny = HashSet::new();
     let mut allow_all = false;
+    let mut limits = Limits::default();
     let mut repl = false;
     let mut index = 0;
     while index < argv.len() {
@@ -180,6 +192,45 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
                 allow_all = true;
                 index += 1;
             }
+            "--fuel" => {
+                let Some(value) = argv.get(index + 1) else {
+                    return Err(usage_error(json, "zyq: --fuel requires a value"));
+                };
+                limits.fuel = Some(parse_u64(value, "--fuel", json)?);
+                index += 2;
+            }
+            "--deadline" => {
+                let Some(value) = argv.get(index + 1) else {
+                    return Err(usage_error(json, "zyq: --deadline requires a value"));
+                };
+                limits.deadline = Some(std::time::Duration::from_millis(parse_u64(
+                    value,
+                    "--deadline",
+                    json,
+                )?));
+                index += 2;
+            }
+            "--memory" => {
+                let Some(value) = argv.get(index + 1) else {
+                    return Err(usage_error(json, "zyq: --memory requires a value"));
+                };
+                let bytes = parse_u64(value, "--memory", json)?;
+                limits.memory = Some(usize::try_from(bytes).map_err(|_| {
+                    usage_error(json, "zyq: --memory value is too large for this target")
+                })?);
+                index += 2;
+            }
+            "--run-timeout" => {
+                let Some(value) = argv.get(index + 1) else {
+                    return Err(usage_error(json, "zyq: --run-timeout requires a value"));
+                };
+                let millis = parse_u64(value, "--run-timeout", json)?;
+                if millis == 0 {
+                    return Err(usage_error(json, "zyq: --run-timeout must be positive"));
+                }
+                limits.run_timeout = Some(std::time::Duration::from_millis(millis));
+                index += 2;
+            }
             "--" => {
                 index += 1;
                 break;
@@ -204,6 +255,7 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
             allow,
             deny,
             allow_all,
+            limits,
             source: String::new(),
             args: rest.to_vec(),
             implicit_print: false,
@@ -226,6 +278,7 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
                 allow,
                 deny,
                 allow_all,
+                limits,
                 source: String::new(),
                 args: Vec::new(),
                 implicit_print: false,
@@ -278,12 +331,22 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
         allow,
         deny,
         allow_all,
+        limits,
         source,
         args,
         implicit_print,
         program_from_stdin,
         script_path,
         mode,
+    })
+}
+
+fn parse_u64(value: &str, option: &str, json: bool) -> Result<u64, i32> {
+    value.parse::<u64>().map_err(|_| {
+        usage_error(
+            json,
+            &format!("zyq: {option} expects a non-negative integer, got `{value}`"),
+        )
     })
 }
 
@@ -350,16 +413,25 @@ fn run_tool(cli: &Cli, capabilities: &HashSet<Capability>, restricted: bool) -> 
     }
 }
 
-fn spawn_repl(json: bool, args: Vec<String>, granted: HashSet<Capability>) -> i32 {
+fn spawn_repl(json: bool, args: Vec<String>, granted: HashSet<Capability>, limits: Limits) -> i32 {
     let thread_args = args.clone();
     let thread_granted = granted.clone();
+    let thread_limits = limits.clone();
     let spawned = std::thread::Builder::new()
         .name("zyq-repl".to_string())
         .stack_size(INTERPRETER_STACK)
-        .spawn(move || run_repl(json, thread_args, INTERPRETER_DEPTH, thread_granted));
+        .spawn(move || {
+            run_repl(
+                json,
+                thread_args,
+                INTERPRETER_DEPTH,
+                thread_granted,
+                thread_limits,
+            )
+        });
     match spawned {
         Ok(handle) => handle.join().unwrap_or(1),
-        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH, granted),
+        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH, granted, limits),
     }
 }
 
@@ -368,13 +440,24 @@ fn run_repl(
     args: Vec<String>,
     max_depth: usize,
     capabilities: HashSet<Capability>,
+    limits: Limits,
 ) -> i32 {
     let mut engine = Engine::new();
     install(&mut engine);
     engine.set_output(Box::new(StdoutOutput));
     engine.set_args(args);
     engine.set_max_call_depth(max_depth);
-    engine.set_host(Box::new(CliHost));
+    if let Some(fuel) = limits.fuel {
+        engine.set_fuel(fuel);
+    }
+    if let Some(memory) = limits.memory {
+        engine.set_memory_limit(Some(memory));
+    }
+    if let Some(deadline) = limits.deadline {
+        engine.set_deadline_after(deadline);
+    }
+    let run_timeout = limits.run_timeout;
+    engine.set_host(Box::new(CliHost { run_timeout }));
     engine.grant_capabilities(capabilities);
     engine.set_stdin_unavailable("stdin is reserved for the REPL input");
 
@@ -599,6 +682,7 @@ struct RunOptions {
     args: Vec<String>,
     implicit_print: bool,
     capabilities: HashSet<Capability>,
+    limits: Limits,
     stdin_available: bool,
     stdin_reason: Option<String>,
 }
@@ -609,7 +693,18 @@ fn run_program(options: RunOptions, max_depth: usize) -> Result<Option<String>, 
     engine.set_output(Box::new(StdoutOutput));
     engine.set_args(options.args);
     engine.set_max_call_depth(max_depth);
-    engine.set_host(Box::new(CliHost));
+    if let Some(fuel) = options.limits.fuel {
+        engine.set_fuel(fuel);
+    }
+    if let Some(memory) = options.limits.memory {
+        engine.set_memory_limit(Some(memory));
+    }
+    if let Some(deadline) = options.limits.deadline {
+        engine.set_deadline_after(deadline);
+    }
+    engine.set_host(Box::new(CliHost {
+        run_timeout: options.limits.run_timeout,
+    }));
     engine.grant_capabilities(options.capabilities);
     if options.stdin_available {
         let source = engine.host_stdin_lines(Span::default())?;
@@ -666,7 +761,9 @@ fn diagnose(diagnostic: Diagnostic, source: &str, json: bool) -> i32 {
 // Host implementation: the CLI is the trusted native host.
 // ---------------------------------------------------------------------------
 
-struct CliHost;
+struct CliHost {
+    run_timeout: Option<std::time::Duration>,
+}
 
 impl Host for CliHost {
     fn stdin_lines(&mut self) -> Result<Box<dyn LineSource>, Diagnostic> {
@@ -779,9 +876,9 @@ impl Host for CliHost {
         })?;
         let out_reader = std::thread::spawn(move || read_capped(stdout));
         let err_reader = std::thread::spawn(move || read_capped(stderr));
-        let status = child
-            .wait()
-            .map_err(|error| io_error("cannot wait for", program, &error))?;
+        let status = wait_with_timeout(&mut child, self.run_timeout, program);
+        // Always drain and join the readers before returning, so pipes and
+        // buffers are released even after a timeout.
         let (out, out_truncated, out_error) = out_reader.join().map_err(|_| {
             Diagnostic::runtime(codes::INTERNAL, "stdout reader panicked", Span::default())
         })?;
@@ -794,6 +891,7 @@ impl Host for CliHost {
         if let Some(error) = err_error {
             return Err(io_error("cannot read stderr of", program, &error));
         }
+        let status = status?;
         use std::os::unix::process::ExitStatusExt;
         Ok(ProcessOutput {
             code: status.code().map(i64::from),
@@ -802,6 +900,41 @@ impl Host for CliHost {
             err: String::from_utf8_lossy(&err).into_owned(),
             truncated: out_truncated || err_truncated,
         })
+    }
+}
+
+/// Waits for the direct child, killing and reaping it on timeout. Only the
+/// direct child is signalled: descendants that keep the pipes open are a
+/// documented limit.
+fn wait_with_timeout(
+    child: &mut std::process::Child,
+    timeout: Option<std::time::Duration>,
+    program: &str,
+) -> Result<std::process::ExitStatus, Diagnostic> {
+    let Some(limit) = timeout else {
+        return child
+            .wait()
+            .map_err(|error| io_error("cannot wait for", program, &error));
+    };
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Diagnostic::runtime(
+                        codes::TIMEOUT,
+                        format!("process timed out after {} ms", limit.as_millis()),
+                        Span::default(),
+                    )
+                    .recoverable());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(error) => return Err(io_error("cannot wait for", program, &error)),
+        }
     }
 }
 

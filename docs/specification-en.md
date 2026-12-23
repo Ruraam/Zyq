@@ -377,6 +377,14 @@ manifest is program loading, not the program's `fs.read` capability. Native
 host functions are trusted, outside confinement; deadlines are cooperative.
 Instances are strictly separated.
 
+CLI resource options: `--fuel <n>`, `--memory <bytes>`, `--deadline <ms>`
+and `--run-timeout <ms>` apply to execution modes (run and REPL). Values are
+strictly validated unsigned integers; a missing or invalid value is a usage
+error (exit 2), never a silent fallback. `--run-timeout` kills and reaps the
+direct child on expiry and returns an operational, recoverable `E_TIMEOUT`;
+descendants are not signalled and may keep pipes open (documented limit).
+SIGINT and broken-pipe behavior are unchanged.
+
 `--json` renders diagnostics as JSON on stderr: `code`, `message`,
 `phase`, `span` (UTF-8 offsets plus 1-based line and code-point columns)
 and `suggestion`. `--manifest <file>` loads an explicit manifest

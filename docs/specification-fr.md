@@ -178,6 +178,15 @@ adjacent, sans repli silencieux en cas d'erreur. `--` sépare les options CLI
 des arguments du programme. Lire le script et son manifeste est du
 chargement de programme, pas la capacité `fs.read` du programme. Instances
 séparées.
+Options CLI de ressources : `--fuel <n>`, `--memory <octets>`,
+`--deadline <ms>` et `--run-timeout <ms>` s'appliquent aux modes
+d'exécution (run et REPL). Entiers non signés strictement validés ; valeur
+absente ou invalide = erreur d'usage (sortie 2), jamais de repli
+silencieux. `--run-timeout` tue et récupère l'enfant direct à expiration et
+rend un `E_TIMEOUT` opérationnel récupérable ; les descendants ne sont pas
+signalés et peuvent garder des pipes ouverts (limite documentée). SIGINT et
+pipe fermé inchangés.
+
 `--json` rend les diagnostics en JSON sur stderr (`code`, `message`,
 `phase`, `span` en offsets UTF-8 avec ligne et colonne en points de code base
 1, `suggestion`). `--manifest <fichier>` charge un manifeste explicite

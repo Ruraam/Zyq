@@ -2154,3 +2154,83 @@ fn d3_overlong_stream_lines_are_rejected() {
     assert!(err.contains("E_IO"), "{err}");
     assert!(err.contains("maximum length"), "{err}");
 }
+
+// ---------------------------------------------------------------------------
+// D4: CLI limits and process timeout
+// ---------------------------------------------------------------------------
+
+#[test]
+fn d4_cli_limits_are_validated_and_applied() {
+    let output = zyq(&["--fuel", "4", "-e", "while true {}"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_FUEL"));
+
+    let output = zyq(&["--memory", "1024", "-e", "a=[1]; i:1..100000 { a=[a] }"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_MEMORY"));
+
+    let output = zyq(&["--deadline", "1", "-e", "mean(1..5000000)"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_DEADLINE"));
+
+    for args in [
+        vec!["--fuel", "x", "-e", "1"],
+        vec!["--memory", "x", "-e", "1"],
+        vec!["--deadline", "x", "-e", "1"],
+        vec!["--run-timeout", "0", "-e", "1"],
+        vec!["--run-timeout", "x", "-e", "1"],
+        vec!["--fuel"],
+    ] {
+        let output = zyq(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).is_empty(),
+            "{args:?}"
+        );
+    }
+
+    let output = zyq(&["--json", "--fuel", "x", "-e", "1"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(json_valid(err.trim()), "{err}");
+    assert!(err.contains("E_USAGE"), "{err}");
+}
+
+#[test]
+fn d4_run_timeout_releases_resources() {
+    let started = std::time::Instant::now();
+    let output = zyq(&[
+        "--run-timeout",
+        "50",
+        "-e",
+        r#">run(["sleep","0.3"]) ?? "timeout""#,
+    ]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "timeout\n");
+
+    let output = zyq(&["--run-timeout", "50", "-e", r#"run(["sleep","0.3"])"#]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_TIMEOUT"));
+
+    let output = zyq(&["--run-timeout", "50", "-e", r#">run(["true"])["code"]"#]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n");
+
+    // Repeated timeouts must not leak descriptors.
+    let output = zyq(&[
+        "--run-timeout",
+        "20",
+        "-e",
+        r#"i:1..20 { run(["sleep","0.2"]) ?? "timeout" }; >len(list_dir("/proc/self/fd"))"#,
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let count: i64 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .expect("fd count");
+    assert!(count < 20, "descriptors leaked: {count}");
+}
