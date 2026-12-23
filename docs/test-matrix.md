@@ -1,0 +1,84 @@
+# ZYQ — Matrice de tests par lot
+
+Chaque lot exige tous les tests de son périmètre et conserve ceux des lots
+précédents. Un test futur est hors périmètre, jamais comptabilisé comme
+réussi. Aucun contournement par simulation ou résultat codé en dur.
+Résultats calculés à la main, à confronter à la spécification en cas d'écart.
+V12 a été supprimé en consolidation et ne doit pas réapparaître.
+
+| ID | Fonctionnalité | Lot | Programme | Entrées/env | stdout | stderr | Code |
+|---|---|---|---|---|---|---|---|
+| V01 | arithmétique | 1 | `>2+3*4` | — | `14` | — | 0 |
+| V02 | plage, pipe, réduction, puissance | 1 | `>+/(2..100..2)^2` | — | `171700` | — | 0 |
+| V03 | filtre, map, somme | 1 | `a=[3,1,4,1,5]; >+/(a|?(_%2==0)|(_^2))` | — | `16` | — | 0 |
+| V04 | égalité structurelle | 1 | `>[1,2,3]==[1,2,4]` | — | `false` | — | 0 |
+| V05 | eq élément par élément | 1 | `>eq([1,2,3],[1,2,4])` | — | `[true, true, false]` | — | 0 |
+| V06 | masque | 1 | `a=[1,5,2,8]; >a[a>3]` | — | `[5, 8]` | — | 0 |
+| V07 | fermeture compteur | 1 | `counter()={ n=0; ()->{ n=n+1; n } }; c=counter(); >c(),c(),c()` | — | `1 2 3` | — | 0 |
+| V08 | plage O(1) | 1 | `>len(1..1000000000), (1..1000000000)[500]` | — | `1000000000 501` | — | 0 |
+| V09 | dictionnaire, get | 3 | `d={"a":1}; >get(d,"z",10)` | — | `10` | — | 0 |
+| V10 | fold placeholder _1/_2 | 1 | `>fold((_1-_2),[10,1,2])` | — | `7` | — | 0 |
+| V11 | puissances limites | 1 | `>-2^2, 2^-2, 2^3^2, 0^0` | — | `-4 0.25 512 1` | — | 0 |
+| V13 | i64::MIN | 1 | `x=-9223372036854775808; >x/-1, x%-1` | — | `9223372036854775808.0 0` | — | 0 |
+| V14 | stdin, flux | 2 | `>count(stdin|?contains(_,"ERROR"))` | stdin `ERROR a\nok\nERROR b\n` | `2` | — | 0 |
+| V15 | env, ?? | 2 | `port=num(env("PORT")) ?? 8080; >port` | PORT absent | `8080` | — | 0 |
+| V16 | récursion | 1 | `fib(n)=if n<2 {n} else {fib(n-1)+fib(n-2)}; >fib(15)` | — | `610` | — | 0 |
+| V17 | sort, unique | 1 | `>sort(unique([5,2,5,1]))` | — | `[1, 2, 5]` | — | 0 |
+| V18 | pipe puis addition | 1 | `a=[10,20]; b=1; >a|(_*10)+b` | — | `[101, 201]` | — | 0 |
+| V19 | map sur plage en seq | 1 | `>1..5|(_*_)` | — | `[1, 4, 9, 16, 25]` | — | 0 |
+| V20 | capture par itération, append | 1 | `fs=[]; i:1..3 append(fs,()->i); >fs[0](),fs[1](),fs[2]()` | — | `1 2 3` | — | 0 |
+| I01 | condition non booléenne | 1 | `if 1 { >"oui" }` | — | — | `E_TYPE` sur condition | 1 |
+| I02 | dépassement | 1 | `>9223372036854775807+1` | — | — | `E_OVERFLOW` sur `+` | 1 |
+| I03 | placeholder hors groupe | 1 | `a=[1]; >a|_*2` | — | — | `E_PLACEHOLDER`, suggestion | 2 |
+| I04 | mélange _/_1 | 1 | `>(_+_1)` | — | — | `E_PLACEHOLDER` | 2 |
+| I05 | pas nul | 1 | `>1..10..0` | — | — | `E_RANGE` | 1 |
+| I06 | longueurs incompatibles | 1 | `>[1,2]+[1,2,3]` | — | — | `E_LENGTH` | 1 |
+| I07 | clé absente | 3 | `d={"a":1}; >d["z"]` | — | — | `E_KEY` opérationnelle | 1 |
+| I08 | i64::MIN // -1 | 1 | `x=-9223372036854775808; >x//-1` | — | — | `E_OVERFLOW` | 1 |
+| I09 | littéral trop grand | 1 | `>9223372036854775808` | — | — | `E_LITERAL` | 2 |
+| I10 | division par zéro | 1 | `>1/0` | — | — | `E_DIVZERO` | 1 |
+| I11 | constante réaffectée | 1 | `const x=1; x=2` | — | — | `E_CONST` | 1 |
+| I12 | nom indéfini | 1 | `>inconnu` | — | — | `E_UNDEFINED` | 1 |
+| I13a | réaffectation pendant itération | 1 | `a=[1,2]; s=0; i:a { s=s+i; a=[9] }; >s` | — | `3` | — | 0 |
+| I13b | mutation pendant itération | 1 | `a=[1,2]; i:a { append(a,3) }` | — | — | `E_MUTATION` | 1 |
+| I14 | capacité refusée | 2 | `>read("absent.txt")` embarqué sans fs.read | — | — | `E_CAPABILITY` | 1 |
+| I15 | séparateur manquant | 1 | `x=1 y=2` | — | — | `E_SYNTAX` sur `y` | 2 |
+| I16 | séparateur manquant | 1 | `>1 2` | — | — | `E_SYNTAX` sur `2` | 2 |
+| P01 | preuve -e | 1 | `zyq -e '2+3*4'` | — | `14` | — | 0 |
+| P02 | preuve -e | 1 | `zyq -e '2^32'` | — | `4294967296` | — | 0 |
+| P03 | preuve -e | 1 | `zyq -e '+/(2..100..2)^2'` | — | `171700` | — | 0 |
+| P04 | preuve -e | 1 | `zyq -e '1..5|(_*_)'` | — | `[1, 4, 9, 16, 25]` | — | 0 |
+
+## Tests syntaxiques de priorité (lot 1, AST attendu)
+
+| ID | Expression | Parenthésage canonique |
+|---|---|---|
+| S01 | `a\|f*2+1` | `((a\|f)*2)+1` |
+| S02 | `a\|f/2-1` | `((a\|f)/2)-1` |
+| S03 | `a\|f-2-1` | `((a\|f)-2)-1` |
+| S04 | `a\|f+2*3` | `(a\|f)+(2*3)` |
+| S05 | `a\|f*2+3\|g` | `((a\|f)*2)+(3\|g)` |
+| S06 | `a+b\|f` | `(a+b)\|f` |
+| S07 | `a*b\|f` | `(a*b)\|f` |
+| S08 | `1..10\|f` | `(1..10)\|f` |
+| S09 | `1..10..2\|f` | `(1..10..2)\|f` |
+| S10 | `1+1..10+1\|f` | `(2..11)\|f` |
+| S11 | `a=[2,4,6]; >a\|(_*2)*2+1` | sortie `[9, 17, 25]` |
+
+## Tests lot 4 prévus (hors périmètre jusque-là, jamais comptés réussis)
+
+| ID | Sujet | Statut |
+|---|---|---|
+| L4-01 | embarquement API Rust, évaluation et conversion de valeurs | prévu lot 4 |
+| L4-02 | isolation de deux instances, aucun état partagé | prévu lot 4 |
+| L4-03 | consommation mémoire bornée sur flux et séquences | prévu lot 4 |
+| L4-04 | destruction de cycles à la fermeture d'instance | prévu lot 4 |
+| L4-05 | dépassement des limites mémoire, récursion, fuel | prévu lot 4 |
+| L4-06 | `exit()` embarqué sans terminer l'hôte | prévu lot 4 |
+
+Convention des diagnostics : ligne et colonne base 1, colonne en points de
+code Unicode, offsets UTF-8 début/fin (fin exclue), erreur en fin de fichier
+après le dernier caractère, erreur imbriquée sur la sous-expression fautive
+la plus interne. Positions attendues complétées progressivement par lot.
+État actuel : 40 cas numérotés (lot 1 : 35, lot 2 : 3, lot 3 : 2, lot 4 : 0)
+plus S01–S11 au lot 1 ; ce n'est pas un plafond.
