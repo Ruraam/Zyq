@@ -255,7 +255,8 @@ returns two successive elements. Resources close on exhaustion, on error
 `zyq -` reads the program from stdin, so the `stdin` stream is then
 unavailable (`E_CAPABILITY`). The host decides the path policy: the v1 CLI
 implements no path sandbox and OS permissions apply; a capability manifest
-restricts capability classes only.
+restricts capability classes only. Direct arithmetic on a stream is
+`E_TYPE` in v1 (not fused); use a pipe stage such as `s|(_+1)`.
 
 ## 9. Errors and `??`
 

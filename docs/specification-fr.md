@@ -111,7 +111,8 @@ l'abandon de la dernière référence. `zyq -` lit le programme sur stdin, le
 flux `stdin` est alors indisponible (`E_CAPABILITY`). L'hôte décide de la
 politique de chemins : la CLI v1 n'implémente aucun bac à sable de chemins et
 les permissions du système s'appliquent ; un manifeste de capacités ne
-restreint que des classes de capacités.
+restreint que des classes de capacités. L'arithmétique directe sur un flux
+(`stream + 1`) n'est pas fusionnée en v1 : `E_TYPE`, à écrire `s|(_+1)`.
 
 ## 9. Erreurs et `??`
 

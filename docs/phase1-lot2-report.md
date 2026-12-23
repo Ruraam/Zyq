@@ -1,0 +1,182 @@
+# ZYQ phase 1, lot 2 — flux, stdin, fichiers, capacités, ??, JSON
+
+Statut : lot 2 implémenté et qualifié sur `feat/phase1-lot2-streams`, sans
+fusion, tag, release, publication de crate ni lot 3.
+
+- SHA initial (base vérifiée) : `26c71a937e4765752b23608a2c92bfbb117ce50c`
+- SHA du commit d'implémentation (2A–2E) :
+  `93fe597b0a091648293542f42e43a3675f4ca4d1`
+- Head final : le commit qui contient ce rapport (voir `git log`).
+
+Les sous-étapes 2A à 2E sont livrées dans un même commit cohérent : les
+couches hôte, flux, capacités et diagnostics sont interdépendantes ; les
+découper en commits qui ne compilent pas aurait été moins traçable.
+
+## 2A — flux et stdin
+
+- `Value::Stream` : handle partagé à consommation unique. Toute copie de la
+  valeur avance la même source ; `first(s)` deux fois rend deux éléments
+  successifs.
+- Chaînage paresseux `map`/`filter`/`take`/`drop` sans matérialisation ;
+  `take(0,s)` ne tire rien ; `take/any/all` laissent le reste du flux.
+- Fermeture déterministe à épuisement, sur erreur (`E_STREAM_CLOSED`
+  ensuite) ou à l'abandon de la dernière référence. Un flux temporaire est
+  fermé après l'arrêt anticipé ; un flux conservé reste ouvert.
+- `stdin` et `lines(path)` rendent des lignes sans `\n`/`\r\n` ; lignes
+  vides rendues ; dernière ligne sans terminateur rendue ; UTF-8 invalide =
+  `E_IO` explicite.
+- `lines` ouvre paresseusement : `s=lines("absent") ?? []` garde un flux en
+  erreur différée, `count(lines("absent")) ?? 0` récupère le `E_IO` au
+  tirage.
+- `zyq -` lit le programme sur stdin : le flux `stdin` est alors
+  indisponible (`E_CAPABILITY`, message explicite).
+
+Preuves brutes (release) :
+
+```
+$ printf 'a\nERROR x\nb\nERROR y\n' | zyq -e '>count(stdin|?contains(_,"ERROR"))'
+2
+$ printf 'a\nb\n' | zyq -e '>first(stdin), first(stdin)'
+a b
+$ printf 'a\nb\n' | zyq -e '>count(take(0,stdin)), first(stdin)'
+0 a
+$ yes ERROR | timeout 5 zyq -e '>count(take(100,stdin))'
+100
+$ zyq -e 'p="/etc/hostname"; i:1..2000 { first(lines(p)) }; >len(list_dir("/proc/self/fd"))'
+4
+```
+
+Preuve mémoire : producteur externe progressif, limite appliquée au seul
+processus ZYQ.
+
+```
+$ yes ERROR | head -n 3000000 | (ulimit -v 196608; exec zyq -e '>count(stdin|?contains(_,"ERROR"))')
+3000000
+$ yes ERROR | head -n 3000000 | (ulimit -v 196608; exec zyq -e '>len(list(stdin))')
+memory allocation of 48 bytes failed
+Aborted (exit 134)
+```
+
+La même limite de 192 Mio laisse passer 3 millions de lignes en flux mais
+fait échouer leur matérialisation : le comportement prouve le traitement
+ligne par ligne, pas une affirmation.
+
+Cas de fiabilité couverts : lignes vides, dernière ligne sans saut, CRLF,
+UTF-8 invalide, ligne de 1 Mio, lectures partielles (stdin écrit en deux
+morceaux), fermeture effective des descripteurs sur 2000 ouvertures.
+
+## 2B — fichiers et environnement
+
+`read(path)`, `write(path,data)`, `list_dir(path)`, `env(name)`, `args()`.
+`write` est **non atomique** (création/troncature puis écriture), documenté.
+`list_dir` rend les noms triés. `env` absent = `E_ENV` opérationnel.
+Chemins relatifs/absolus, symlinks, traversée de répertoires et écritures
+dans un répertoire inexistant testés (E_IO structuré et localisé).
+
+`zyq -` et les scripts shebang (`#!/chemin/zyq`) sont exécutés de bout en
+bout.
+
+## 2C — ?? et erreurs récupérables
+
+- Récupérés : `none`, E/S (`E_IO`), conversion (`E_CONVERT`), clé/index
+  absent (`E_KEY`, `E_INDEX`), variable d'environnement absente (`E_ENV`).
+- Jamais récupérés : type, arité, nom indéfini, dépassement, division par
+  zéro, capacité refusée.
+- Diagnostic supprimé conservé dans `last_error()`.
+- Associativité à droite et paresse démontrées (le rhs n'est évalué que si
+  le lhs vaut `none` ou échoue en opérationnel).
+- Une erreur de capacité différée pendant la consommation d'un flux n'est
+  pas récupérée.
+
+## 2D — capacités
+
+- Requises / accordées / utilisées distinctes et observables.
+- Noms : `fs.read`, `fs.write`, `env`, `args`, `stdin`.
+- Sans manifeste : la CLI accorde tout. Embarqué : calcul pur, hôte absent.
+- Manifeste déclaratif : `--manifest <fichier>` ou `<script>.manifest`
+  découvert automatiquement. Il ne peut que restreindre.
+- Refus = `E_CAPABILITY` non récupérable.
+- `zyq-core` reste sans E/S implicite : l'hôte est une interface
+  (`Host`, `LineSource`), la CLI l'implémente.
+
+## 2E — diagnostics JSON
+
+`--json` rend sur stderr : `code`, `message`, `phase`, `span` (offsets
+UTF-8 début/fin, ligne/colonne base 1 en points de code, fin exclue) et
+`suggestion`. Rendu texte et JSON partagent le même Span. Échappement
+vérifié pour guillemets, antislashs, sauts de ligne, tabulations, caractères
+de contrôle et Unicode. Chaque JSON produit par les tests CLI est validé
+syntaxiquement par un parseur JSON minimal ; stdout reste vide.
+
+Exemple réel :
+
+```
+{"code":"E_SYNTAX","message":"expected a separator (newline or `;`) between statements","phase":"syntax","span":{"start":3,"end":4,"line":1,"column":4,"end_line":1,"end_column":5},"suggestion":null}
+```
+
+Positions complétées : I14 `E_CAPABILITY` sur `read` en 1:2 (matrice et
+corpus).
+
+## Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check
+(exit 0, aucune sortie)
+
+cargo clippy --workspace --all-targets -- -D warnings
+    Checking zyq-core v0.1.0
+    Checking zyq-std v0.1.0
+    Checking zyq-cli v0.1.0
+    Finished `dev` profile ...
+
+cargo test --workspace
+  zyq-cli  tests/cli.rs          38 passed
+  zyq-core unittests            51 passed
+  zyq-std  tests/capabilities.rs 10 passed
+  zyq-std  tests/semantics.rs    37 passed
+
+cargo test --workspace --release
+  zyq-cli  tests/cli.rs          38 passed
+  zyq-core unittests            51 passed
+  zyq-std  tests/capabilities.rs 10 passed
+  zyq-std  tests/semantics.rs    37 passed
+
+cargo build --release
+    Finished `release` profile [optimized] target(s)
+```
+
+**136 tests** debug et release (100 tests du lot 1 conservés, 36 nouveaux).
+Aucun test existant supprimé ni affaibli ; les 46 cas normatifs du lot 1 et
+les cas lot 2 V14, V15, I14 restent verts.
+
+## Binaire
+
+Cible : `aarch64-unknown-linux-gnu` (Debian 13 proot, ARM64).
+
+- Taille : `1 140 656` octets (environ 1,1 Mio), non strippé.
+- Dépendances dynamiques : `libc.so.6`, `libm.so.6`, `libgcc_s.so.1` et le
+  chargeur ELF. `libfastpath.so` vient de l'environnement omalauncher/proot,
+  pas de ZYQ.
+- Aucune dépendance de crate externe (`Cargo.lock` : `zyq-core`,
+  `zyq-std`, `zyq-cli` uniquement), aucun `unsafe`.
+- SHA-256 : `1d2e095e1a78c506edf5c71c7ac883e181b1b9da6f8be4553ecf1c4e3f760a4f`
+
+## Écarts, anomalies et limites restantes
+
+- Pas de bac à sable de chemins : la CLI n'applique aucune restriction de
+  chemin au-delà des permissions du système ; le manifeste ne restreint que
+  des classes de capacités. Aucune prétention de sandbox complète.
+- Les interruptions de lecture autres qu'un flux coupé ne sont pas
+  simulées ; les lectures partielles le sont.
+- L'arithmétique vectorielle directe sur un flux (`stream + 1`) n'est pas
+  fusionnée en v1 : `E_TYPE`, à écrire `s|(_+1)`. Documenté dans la
+  spécification EN/FR.
+- SIGINT repose sur la disposition par défaut du signal (code 130 observé) ;
+  aucun nettoyage applicatif n'est promis.
+- `write` non atomique, documenté.
+- Garde de profondeur fondée sur un budget d'appels (TEST-01), profondeur
+  syntaxique 128, arène O(n) documentée (ARCH-01).
+- Cible 32 bits ARMv7 non exécutée ici ; les conversions `usize` ont été
+  auditées et bornées.
+- Hors lot 2 : dictionnaires complets, `expand`/`check`/REPL/`run`
+  (lot 3), API embarquable publique et durcissement mémoire (lot 4).
