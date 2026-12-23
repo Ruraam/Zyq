@@ -180,3 +180,84 @@ Cible : `aarch64-unknown-linux-gnu` (Debian 13 proot, ARM64).
   auditées et bornées.
 - Hors lot 2 : dictionnaires complets, `expand`/`check`/REPL/`run`
   (lot 3), API embarquable publique et durcissement mémoire (lot 4).
+
+## Lot 2-bis — BUG-05, BUG-06, BUG-07
+
+Corrections ciblées du 2026-12-23, dans la continuité du lot 2.
+
+- Base vérifiée : head `757640c50fe6b87ab3ffad243b31461baabc6ba9`.
+- SHA du commit de correction : `d96153222f89baa3b0d2392f01052c4abe558f62`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### BUG-05 — fermeture des flux après erreur de transformation
+
+Toute erreur pendant le tirage d'un flux dérivé ferme désormais ce flux :
+les tirages suivants sont `E_STREAM_CLOSED` et la chaîne source est libérée.
+L'épuisement libère aussi la chaîne. Une source encore référencée ailleurs
+reste ouverte et garde sa position. Les chaînes `map`, `filter`, `take`,
+`drop`, les alias partagés et des milliers de flux dérivés en erreur sont
+testés, y compris la fermeture des descripteurs (`/proc/self/fd` reste à 4
+après 2000 itérations).
+
+```
+$ printf 'x\n42\n' | zyq -e 's=stdin|num; >first(s) ?? 0; >first(s)'
+0
+E_STREAM_CLOSED: stream is closed after an error
+ --> 1:3
+(exit 1)
+
+$ printf 'x\n42\n' | zyq -e 'base=stdin; s=base|num; >first(s) ?? 0; >first(base)'
+0
+42
+```
+
+### BUG-06 — localisation des erreurs différées
+
+Convention documentée EN/FR : erreur différée localisée sur l'expression
+qui a créé le flux si elle existe (`lines(path)`), sinon sur l'appel qui
+consomme (`count(stdin)`). `E_STREAM_CLOSED` suit la même règle.
+
+```
+$ printf 'ok\n\xff' | zyq --json -e 'x=1; >count(stdin)'
+{"code":"E_IO","message":"invalid UTF-8 in `<stdin>` at line 2","phase":"runtime","span":{"start":6,"end":18,"line":1,"column":7,"end_line":1,"end_column":19},"suggestion":null}
+
+$ printf 'x\n42\n' | zyq --json -e 's=stdin|num; >first(s) ?? 0; >first(s)'
+0
+{"code":"E_STREAM_CLOSED",...,"span":{"start":2,"end":11,"line":1,"column":3,...}}
+```
+
+### BUG-07 — diagnostics JSON des erreurs d'usage
+
+Avec `--json`, les erreurs d'usage produisent `E_USAGE` en JSON sur stderr,
+code de sortie 2, stdout vide.
+
+```
+$ zyq --json -e
+{"code":"E_USAGE","message":"zyq: -e requires a program","phase":"syntax","span":{"start":0,"end":0,"line":1,"column":1,"end_line":1,"end_column":1},"suggestion":null}
+(exit 2)
+```
+
+### Validation (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0, aucune sortie
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 146/146 (44 CLI, 55 core, 10 capacités, 37 sémantique)
+cargo test --workspace --release → 146/146
+cargo build --release            → OK
+```
+
+10 nouveaux tests, aucun des 136 existants supprimé ni affaibli ; les 46 cas
+normatifs du lot 1 et V14/V15/I14 restent verts.
+
+### Binaire
+
+- Taille : `1 141 056` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` (aucune crate externe, aucun
+  `unsafe`).
+- SHA-256 : `0477a99dad4946889d682b8b53c3b7364aab2767a36ece362ff87e4a36849555`.
+
+Limites restantes : inchangées (pas de bac à sable de chemins, arithmétique
+directe sur flux non fusionnée, interruptions de lecture non simulées,
+`write` non atomique, garde de profondeur et arène O(n) documentées,
+ARMv7 non exécuté).
