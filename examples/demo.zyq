@@ -1,0 +1,19 @@
+# ZYQ phase 1 demonstration: functions, closures, vectors, lazy ranges.
+
+even(n)=if n%2==0 {true} else {false}
+double(x)=x*2
+
+values=[1,2,3,4,5,6]
+
+>values|double
+>values|?even
+>values|?even|(_^2)
+>values|(_*2)*2+1
+>+/(1..10)^2
+
+counter()={ n=0; ()->{ n=n+1; n } }
+c=counter()
+>c(),c(),c()
+
+>values>3
+>values[values>3]

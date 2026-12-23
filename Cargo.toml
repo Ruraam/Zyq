@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/zyq-core", "crates/zyq-std", "crates/zyq-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Ruraam Technologies"]
+
+[workspace.dependencies]
+zyq-core = { path = "crates/zyq-core" }
+zyq-std = { path = "crates/zyq-std" }
+
+[profile.release]
+lto = "thin"

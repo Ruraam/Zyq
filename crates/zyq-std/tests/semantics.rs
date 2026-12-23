@@ -1,0 +1,298 @@
+//! Integration tests for the standard library and the engine semantics.
+
+use zyq_core::{codes, Diagnostic, Engine, Value};
+use zyq_std::install;
+
+fn eval(source: &str) -> Result<String, Diagnostic> {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    match engine.run(source) {
+        Ok(outcome) => {
+            let mut lines = engine.emitted_lines();
+            if let Some(value) = outcome.last_value {
+                if !matches!(value, Value::None) {
+                    lines.push(engine.format_value(&value)?);
+                }
+            }
+            Ok(lines.join("\n"))
+        }
+        Err(diagnostic) => Err(diagnostic),
+    }
+}
+
+fn ok(source: &str) -> String {
+    eval(source).unwrap_or_else(|diagnostic| {
+        panic!(
+            "`{source}` failed with {}: {}",
+            diagnostic.code, diagnostic.message
+        )
+    })
+}
+
+fn error(source: &str) -> Diagnostic {
+    eval(source).unwrap_err()
+}
+
+#[test]
+fn normative_corpus_valid_programs() {
+    let cases = [
+        (">2+3*4", "14"),
+        (">+/(2..100..2)^2", "171700"),
+        ("a=[3,1,4,1,5]; >+/(a|?(_%2==0)|(_^2))", "16"),
+        (">[1,2,3]==[1,2,4]", "false"),
+        (">eq([1,2,3],[1,2,4])", "[true, true, false]"),
+        ("a=[1,5,2,8]; >a[a>3]", "[5, 8]"),
+        (
+            "counter()={ n=0; ()->{ n=n+1; n } }; c=counter(); >c(),c(),c()",
+            "1 2 3",
+        ),
+        (
+            ">len(1..1000000000), (1..1000000000)[500]",
+            "1000000000 501",
+        ),
+        (">fold((_1-_2),[10,1,2])", "7"),
+        (">-2^2, 2^-2, 2^3^2, 0^0", "-4 0.25 512 1"),
+        (
+            "x=-9223372036854775808; >x/-1, x%-1",
+            "9223372036854775808.0 0",
+        ),
+        (
+            "fib(n)=if n<2 {n} else {fib(n-1)+fib(n-2)}; >fib(15)",
+            "610",
+        ),
+        (">sort(unique([5,2,5,1]))", "[1, 2, 5]"),
+        ("a=[10,20]; b=1; >a|(_*10)+b", "[101, 201]"),
+        (">1..5|(_*_)", "[1, 4, 9, 16, 25]"),
+        (
+            "fs=[]; i:1..3 append(fs,()->i); >fs[0](),fs[1](),fs[2]()",
+            "1 2 3",
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(ok(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn normative_corpus_invalid_programs() {
+    let cases = [
+        ("if 1 { >\"oui\" }", codes::TYPE),
+        (">9223372036854775807+1", codes::OVERFLOW),
+        ("a=[1]; >a|_*2", codes::PLACEHOLDER),
+        (">(_+_1)", codes::PLACEHOLDER),
+        (">1..10..0", codes::RANGE),
+        (">[1,2]+[1,2,3]", codes::LENGTH),
+        ("x=-9223372036854775808; >x//-1", codes::OVERFLOW),
+        (">9223372036854775808", codes::LITERAL),
+        (">1/0", codes::DIVZERO),
+        ("const x=1; x=2", codes::CONST),
+        (">inconnu", codes::UNDEFINED),
+        ("a=[1,2]; i:a { append(a,3) }", codes::MUTATION),
+        ("x=1 y=2", codes::SYNTAX),
+        (">1 2", codes::SYNTAX),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(error(source).code, expected, "{source}");
+    }
+    assert_eq!(ok("a=[1,2]; s=0; i:a { s=s+i; a=[9] }; >s"), "3");
+}
+
+#[test]
+fn huge_ranges_are_not_materialized() {
+    // These would take unbounded time/memory if a range were collected.
+    assert_eq!(ok("len(1..1000000000)"), "1000000000");
+    assert_eq!(ok("(1..1000000000)[999999999]"), "1000000000");
+    assert_eq!(ok("first(1..1000000000|(_*2))"), "2");
+    assert_eq!(ok("list(take(3,1..1000000000|(_*2)))"), "[2, 4, 6]");
+    assert_eq!(ok("+/(1..1000000)"), "500000500000");
+}
+
+#[test]
+fn sequences_reiterate_and_repeat_effects() {
+    assert_eq!(
+        ok("acc=[]; s=1..3|(append(acc,_)); count(s); count(s); >len(acc)"),
+        "6"
+    );
+}
+
+#[test]
+fn captures_are_read_at_iteration_time() {
+    assert_eq!(ok("x=1; s=1..3|(_+x); x=10; >list(s)"), "[11, 12, 13]");
+}
+
+#[test]
+fn functions_are_hoisted_for_mutual_recursion() {
+    assert_eq!(
+        ok("even(n)=if n==0 {true} else {odd(n-1)}; odd(n)=if n==0 {false} else {even(n-1)}; >even(10), odd(10)"),
+        "true false"
+    );
+}
+
+#[test]
+fn local_shadows_and_assignment_targets_the_nearest_binding() {
+    assert_eq!(ok("x=1; f()={ x=2; local x=3; x }; >f(), x"), "3 2");
+}
+
+#[test]
+fn const_binding_is_frozen_but_collection_contents_are_mutable() {
+    assert_eq!(ok("const a=[1]; append(a,2); >a"), "[1, 2]");
+    assert_eq!(error("const x=1; x=2").code, codes::CONST);
+}
+
+#[test]
+fn loops_handle_break_and_continue() {
+    assert_eq!(
+        ok("s=0; i:1..10 { if i==3 { continue }; if i==6 { break }; s=s+i }; >s"),
+        "12"
+    );
+    assert_eq!(ok("i=0; s=0; while i<5 { i=i+1; s=s+i }; >s"), "15");
+}
+
+#[test]
+fn reassigning_a_loop_source_does_not_affect_the_iteration() {
+    assert_eq!(ok("a=[1,2]; s=0; i:a { s=s+i; a=[9] }; >s"), "3");
+}
+
+#[test]
+fn dictionaries_basic_semantics() {
+    assert_eq!(
+        ok("d={\"a\":1,\"b\":2}; >d[\"a\"], get(d,\"z\",9), keys(d), values(d), items(d)"),
+        "1 9 [\"a\", \"b\"] [1, 2] [[\"a\", 1], [\"b\", 2]]"
+    );
+    assert_eq!(ok("d={1:\"a\"}; >get(d,1.0,\"z\")"), "a");
+    assert_eq!(error("d={\"a\":1}; >d[\"z\"]").code, codes::KEY);
+}
+
+#[test]
+fn coalesce_recovers_operational_errors_and_records_them() {
+    assert_eq!(
+        ok("x=([1][5]) ?? 42; >x, last_error()[\"code\"]"),
+        "42 E_INDEX"
+    );
+    assert_eq!(ok(">none ?? 7"), "7");
+}
+
+#[test]
+fn conditions_require_real_booleans() {
+    assert_eq!(error("if 1 { >1 }").code, codes::TYPE);
+}
+
+#[test]
+fn string_interpolation_is_evaluated() {
+    assert_eq!(ok("x=2; >\"a{x+1}b\""), "a3b");
+}
+
+#[test]
+fn range_direction_and_step() {
+    assert_eq!(
+        ok(">list(10..1..-2), list(1..10..-1)"),
+        "[10, 8, 6, 4, 2] []"
+    );
+}
+
+#[test]
+fn structural_equality_is_scalar_and_order_insensitive_for_dicts() {
+    assert_eq!(
+        ok(">1==1.0, [1,[2]]==[1.0,[2]], {\"a\":1,\"b\":2}=={\"b\":2,\"a\":1}"),
+        "true true true"
+    );
+    assert_eq!(error(">1==true").code, codes::TYPE);
+}
+
+#[test]
+fn eq_is_elementwise_and_requires_equal_lengths() {
+    assert_eq!(ok(">eq([1,2],[1,3])"), "[true, false]");
+    assert_eq!(error(">eq([1],[1,2])").code, codes::LENGTH);
+}
+
+#[test]
+fn division_modulo_and_power_semantics() {
+    assert_eq!(ok(">7//2, -7//2, 7%2, -7%2, 7%-2"), "3 -4 1 1 -1");
+    assert_eq!(ok(">2^-1"), "0.5");
+    assert_eq!(error(">0^-1").code, codes::DIVZERO);
+}
+
+#[test]
+fn higher_order_placeholders() {
+    assert_eq!(ok(">map((_*2),[1,2])"), "[2, 4]");
+    assert_eq!(ok(">filter((_>1),[1,2,3])"), "[2, 3]");
+    assert_eq!(ok(">fold((_1-_2),[10,1,2])"), "7");
+    assert_eq!(ok(">any([1,2,3],(_>2)), all([1,2,3],(_>0))"), "true true");
+}
+
+#[test]
+fn sorting_and_extrema() {
+    assert_eq!(ok(">min([3,1,2]), max([3,1,2])"), "1 3");
+    assert_eq!(error(">sort([1,\"a\"])").code, codes::TYPE);
+}
+
+#[test]
+fn copy_is_shallow_and_preserves_self_reference() {
+    assert_eq!(
+        ok("a=[1,[2]]; b=copy(a); append(b,3); >a, b"),
+        "[1, [2]] [1, [2], 3]"
+    );
+    assert_eq!(ok("a=[[1]]; b=copy(a); b[0][0]=9; >a[0][0]"), "9");
+    assert_eq!(ok("a=[]; append(a,a); b=copy(a); >b==b[0]"), "true");
+}
+
+#[test]
+fn take_and_drop() {
+    assert_eq!(
+        ok(">list(take(3,1..10)), list(drop(3,1..5))"),
+        "[1, 2, 3] [4, 5]"
+    );
+}
+
+#[test]
+fn group_by_preserves_key_order() {
+    assert_eq!(ok(">group_by([1,2,3,4],(_%2))"), "{1: [1, 3], 0: [2, 4]}");
+}
+
+#[test]
+fn range_bounds_are_evaluated_once() {
+    assert_eq!(
+        ok("n=0; f()={n=n+1; n}; r=f()..f(); >list(r), n"),
+        "[1, 2] 2"
+    );
+}
+
+#[test]
+fn membership_and_len_are_cheap_on_huge_ranges() {
+    assert_eq!(ok(">500 in 1..1000000000"), "true");
+    assert_eq!(ok(">len(\"ééx\")"), "3");
+}
+
+#[test]
+fn slices_and_mask_indices() {
+    assert_eq!(ok(">[1,2,3,4][1..2]"), "[2, 3]");
+    assert_eq!(ok(">\"abcd\"[1..2]"), "bc");
+}
+
+#[test]
+fn negative_zero_and_nan() {
+    assert_eq!(ok(">-0.0, 0.0"), "-0.0 0.0");
+    assert_eq!(ok("x=1e308*10; >x-x==x-x"), "false");
+}
+
+#[test]
+fn list_equality_length_mismatch_is_false_not_an_error() {
+    assert_eq!(ok(">[1]==[1,2]"), "false");
+}
+
+#[test]
+fn call_group_in_pipe_stage() {
+    assert_eq!(ok(">[\"ax\",\"b\"]|contains(_,\"a\")"), "[true, false]");
+}
+
+#[test]
+fn split_rejects_an_empty_separator() {
+    assert_eq!(error(">split(\"abc\",\"\")").code, codes::RANGE);
+}
+
+#[test]
+fn lazy_errors_are_observable_when_the_element_is_pulled() {
+    // The first element is fine; the second divides by zero.
+    assert_eq!(ok(">first(1..3|(10//(_-2)))"), "-10");
+    assert_eq!(error(">count(1..3|(10//(_-2)))").code, codes::DIVZERO);
+}

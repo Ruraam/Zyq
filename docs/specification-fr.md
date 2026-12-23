@@ -33,7 +33,7 @@ expressions arithmétiques sans pipe ni plage, gloutonnes ; les étapes
 s'appliquent ensuite à la source entière ; `+ - * /` combinent des
 expressions pipe complètes. Formes canoniques uniques : `1..10|f` =
 `(1..10)|f`, `1..10..2|f` = `(1..10..2)|f`, `1+1..10+1` = `2..11`,
-`a+b|f` = `(a+b)|f`, `a|f+1` = `(a|f)+1`, `a*b|f` = `(a*b)|f`,
+`a+b|f` = `a+(b|f)`, `a|f+1` = `(a|f)+1`, `a*b|f` = `a*(b|f)`,
 `a|f*b` = `(a|f)*b`, `a|f|g` = `(a|f)|g`, `+/(2..100..2)^2` = 171700,
 `-2^2` = -4, `2^3^2` = 512, `a??b??c` associatif à droite paresseux,
 `i:1..10 >i` sans ambiguïté. Pipe sur scalaire = `E_TYPE`.
@@ -94,11 +94,7 @@ try/catch en v1. Diagnostics à code stable, position, suggestion.
 
 ## 10. Bibliothèque standard v1
 
-Pures : `len count count_true first last take drop sort reverse unique min
-max sum product fold map filter any all group_by keys values items get copy
-list append concat eq type str int float num upper lower split join trim
-contains starts_with ends_with replace abs floor ceil round sqrt is_nan
-is_inf last_error`. `append` mute, `concat` pur, `+` jamais concaténation,
+`append` mute, `concat` pur, `+` jamais concaténation,
 `split` pas du CSV, `len(str)` O(1). Capacités : `stdin`, `lines`, `read`,
 `write`, `list_dir`, `env`, `args`, `run` sans shell à sorties plafonnées,
 `exit` en `ExitSignal` embarqué sans tuer l'hôte.
@@ -126,7 +122,7 @@ après un pipe garde donc ses priorités ordinaires : `a|(_*2)*2+1` sur
 `[2,4,6]` donne `[9,17,25]`, jamais `(a|(_*2))*(2+1)`. Formes canoniques :
 `a|f*2+1` = `((a|f)*2)+1`, `a|f/2-1` = `((a|f)/2)-1`, `a|f-2-1` =
 `((a|f)-2)-1`, `a|f+2*3` = `(a|f)+(2*3)`, `a|f*2+3|g` =
-`((a|f)*2)+(3|g)`, `a+b|f` = `(a+b)|f`, `a*b|f` = `(a*b)|f`,
+`((a|f)*2)+(3|g)`, `a+b|f` = `a+(b|f)`, `a*b|f` = `a*(b|f)`,
 `1..10|f` = `(1..10)|f`, `1+1..10+1|f` = `(2..11)|f`. Tests S01–S11 dans
 la matrice. Grammaire complétée : `break_stmt`, `continue_stmt`, production
 primaire `placeholder`, étapes de pipe avec indexation postfixée

@@ -1,0 +1,2302 @@
+//! Reference interpreter: values, environments, evaluation and memory.
+
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::arena::Arena;
+use crate::ast::{
+    format_float, AssignTarget, BinOp, Block, ElseBranch, Expr, ExprKind, FuncBody, IterBody,
+    Program, ReduceOp, Stmt, StmtKind, StringPiece, UnaryOp,
+};
+use crate::diagnostic::{codes, Diagnostic};
+use crate::parser::Parser;
+use crate::span::Span;
+use crate::value::{
+    Binding, Closure, DictObj, EnvData, EnvRef, ListObj, NativeDef, NativeFn, RangeVal, SeqKind,
+    SeqVal, StrVal, Value,
+};
+
+const MAX_CALL_DEPTH: usize = 64;
+
+// ---------------------------------------------------------------------------
+// Output
+// ---------------------------------------------------------------------------
+
+/// Destination for `>` emissions. The core never performs implicit I/O.
+pub trait Output {
+    fn line(&mut self, text: &str) -> Result<(), Diagnostic>;
+}
+
+/// In-memory output, useful for tests and embedding.
+#[derive(Default)]
+pub struct BufferOutput {
+    pub lines: Rc<RefCell<Vec<String>>>,
+}
+
+impl Output for BufferOutput {
+    fn line(&mut self, text: &str) -> Result<(), Diagnostic> {
+        self.lines.borrow_mut().push(text.to_string());
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public results
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub struct RunOutcome {
+    /// Value of the final expression statement, if the program ends with one.
+    pub last_value: Option<Value>,
+}
+
+// ---------------------------------------------------------------------------
+// Internal control flow
+// ---------------------------------------------------------------------------
+
+enum Signal {
+    Error(Diagnostic),
+    Return(Value),
+    Break,
+    Continue,
+}
+
+type Eval<T> = Result<T, Signal>;
+
+impl From<Diagnostic> for Signal {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Signal::Error(diagnostic)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Iterators
+// ---------------------------------------------------------------------------
+
+/// A lazy iterator over a ZYQ value. Opaque outside the engine.
+pub struct Iter {
+    inner: IterInner,
+}
+
+enum IterInner {
+    Range {
+        current: i64,
+        remaining: u128,
+        step: u64,
+        ascending: bool,
+    },
+    List {
+        obj: Rc<ListObj>,
+        index: usize,
+    },
+    Dict {
+        obj: Rc<DictObj>,
+        index: usize,
+    },
+    Str {
+        text: Rc<StrVal>,
+        offset: usize,
+    },
+    Seq {
+        seq: Rc<SeqVal>,
+        state: Option<Box<SeqState>>,
+    },
+}
+
+enum SeqState {
+    Map {
+        inner: Iter,
+        func: Value,
+    },
+    Filter {
+        inner: Iter,
+        func: Value,
+    },
+    Map1 {
+        inner: Iter,
+        op: UnaryOp,
+    },
+    Map2 {
+        left: Option<Iter>,
+        right: Option<Iter>,
+        left_scalar: Option<Value>,
+        right_scalar: Option<Value>,
+        op: BinOp,
+        done: bool,
+    },
+    Take {
+        inner: Iter,
+        remaining: i64,
+    },
+    Drop {
+        inner: Iter,
+        remaining: i64,
+        dropped: bool,
+    },
+}
+
+impl Drop for Iter {
+    fn drop(&mut self) {
+        match &self.inner {
+            IterInner::List { obj, .. } => {
+                obj.iterating.set(obj.iterating.get().saturating_sub(1));
+            }
+            IterInner::Dict { obj, .. } => {
+                obj.iterating.set(obj.iterating.get().saturating_sub(1));
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
+
+pub struct Engine {
+    globals: EnvRef,
+    arena: Arena,
+    output: Box<dyn Output>,
+    buffer: Rc<RefCell<Vec<String>>>,
+    call_depth: usize,
+    last_error: Option<Value>,
+    args: Vec<String>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.teardown();
+    }
+}
+
+impl Engine {
+    pub fn new() -> Self {
+        let buffer = Rc::new(RefCell::new(Vec::new()));
+        Self {
+            globals: new_env(None),
+            arena: Arena::new(),
+            output: Box::new(BufferOutput {
+                lines: buffer.clone(),
+            }),
+            buffer,
+            call_depth: 0,
+            last_error: None,
+            args: Vec::new(),
+        }
+    }
+
+    pub fn set_output(&mut self, output: Box<dyn Output>) {
+        self.output = output;
+    }
+
+    pub fn emitted_lines(&self) -> Vec<String> {
+        self.buffer.borrow().clone()
+    }
+
+    pub fn clear_emitted(&self) {
+        self.buffer.borrow_mut().clear();
+    }
+
+    pub fn set_args(&mut self, args: Vec<String>) {
+        self.args = args;
+    }
+
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
+    pub fn register_native(
+        &mut self,
+        name: &str,
+        min_arity: usize,
+        max_arity: Option<usize>,
+        func: NativeFn,
+    ) {
+        let def = Rc::new(NativeDef {
+            name: name.to_string(),
+            min_arity,
+            max_arity,
+            func,
+        });
+        self.globals.borrow_mut().vars.insert(
+            name.to_string(),
+            Binding {
+                value: Value::Native(def),
+                is_const: false,
+            },
+        );
+    }
+
+    pub fn last_error_value(&self) -> Value {
+        self.last_error.clone().unwrap_or(Value::None)
+    }
+
+    /// Deterministic instance teardown: breaks remaining cycles and drops
+    /// every global binding.
+    pub fn teardown(&mut self) {
+        self.arena.teardown();
+        self.globals = new_env(None);
+        self.last_error = None;
+    }
+
+    pub fn arena_allocations(&self) -> u64 {
+        self.arena.allocations()
+    }
+
+    pub fn arena_live_objects(&self) -> usize {
+        self.arena.live_objects()
+    }
+
+    pub fn arena_slots(&self) -> usize {
+        self.arena.slot_count()
+    }
+
+    // -- running -----------------------------------------------------------
+
+    pub fn run(&mut self, source: &str) -> Result<RunOutcome, Diagnostic> {
+        let program = Parser::parse_program(source)?;
+        let env = self.globals.clone();
+        self.exec_program(&program, &env)
+    }
+
+    fn exec_program(&mut self, program: &Program, env: &EnvRef) -> Result<RunOutcome, Diagnostic> {
+        self.hoist(&program.stmts, env);
+        let mut last_value = None;
+        for stmt in &program.stmts {
+            match self.exec_stmt(stmt, env) {
+                Ok(value) => {
+                    last_value = if matches!(&stmt.kind, StmtKind::Expr(_)) {
+                        Some(value)
+                    } else {
+                        None
+                    };
+                }
+                Err(Signal::Error(diagnostic)) => return Err(diagnostic),
+                Err(Signal::Return(_)) => {
+                    return Err(runtime_error(
+                        codes::RETURN,
+                        "`return` outside a function",
+                        stmt.span,
+                    ));
+                }
+                Err(Signal::Break) => {
+                    return Err(runtime_error(
+                        codes::BREAK,
+                        "`break` outside a loop",
+                        stmt.span,
+                    ));
+                }
+                Err(Signal::Continue) => {
+                    return Err(runtime_error(
+                        codes::BREAK,
+                        "`continue` outside a loop",
+                        stmt.span,
+                    ));
+                }
+            }
+        }
+        Ok(RunOutcome { last_value })
+    }
+
+    fn hoist(&mut self, stmts: &[Stmt], env: &EnvRef) {
+        for stmt in stmts {
+            if let StmtKind::FuncDecl { name, params, body } = &stmt.kind {
+                let closure = Closure {
+                    params: params.clone(),
+                    body: body.clone(),
+                    env: RefCell::new(Some(env.clone())),
+                    name: Some(name.clone()),
+                };
+                let value = self.alloc_closure(closure);
+                env.borrow_mut().vars.insert(
+                    name.clone(),
+                    Binding {
+                        value,
+                        is_const: false,
+                    },
+                );
+            }
+        }
+    }
+
+    // -- statements --------------------------------------------------------
+
+    fn exec_block(&mut self, block: &Block, parent: &EnvRef, child: bool) -> Eval<Value> {
+        let env = if child {
+            env_child(parent)
+        } else {
+            parent.clone()
+        };
+        self.hoist(&block.stmts, &env);
+        let mut last = Value::None;
+        for stmt in &block.stmts {
+            let value = self.exec_stmt(stmt, &env)?;
+            if matches!(&stmt.kind, StmtKind::Expr(_)) {
+                last = value;
+            } else {
+                last = Value::None;
+            }
+        }
+        Ok(last)
+    }
+
+    fn exec_stmt(&mut self, stmt: &Stmt, env: &EnvRef) -> Eval<Value> {
+        match &stmt.kind {
+            StmtKind::Emit(exprs) => {
+                let mut rendered = Vec::with_capacity(exprs.len());
+                for expr in exprs {
+                    let value = self.eval(expr, env)?;
+                    rendered.push(self.format_value(&value).map_err(Signal::Error)?);
+                }
+                self.output
+                    .line(&rendered.join(" "))
+                    .map_err(Signal::Error)?;
+                Ok(Value::None)
+            }
+            StmtKind::Const { name, value } => {
+                let value = self.eval(value, env)?;
+                declare(env, name, value, true);
+                Ok(Value::None)
+            }
+            StmtKind::Local { name, value } => {
+                let value = self.eval(value, env)?;
+                declare(env, name, value, false);
+                Ok(Value::None)
+            }
+            StmtKind::FuncDecl { .. } => Ok(Value::None),
+            StmtKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                let cond_value = self.eval(cond, env)?;
+                let cond_bool = self
+                    .require_bool(cond_value, cond.span)
+                    .map_err(Signal::Error)?;
+                if cond_bool {
+                    self.exec_block(then_block, env, true)
+                } else {
+                    match else_branch {
+                        Some(ElseBranch::Block(block)) => self.exec_block(block, env, true),
+                        Some(ElseBranch::If(stmt)) => self.exec_stmt(stmt, env),
+                        None => Ok(Value::None),
+                    }
+                }
+            }
+            StmtKind::While { cond, body } => {
+                loop {
+                    let cond_value = self.eval(cond, env)?;
+                    let keep = self
+                        .require_bool(cond_value, cond.span)
+                        .map_err(Signal::Error)?;
+                    if !keep {
+                        break;
+                    }
+                    match self.exec_block(body, env, true) {
+                        Ok(_) => {}
+                        Err(Signal::Break) => break,
+                        Err(Signal::Continue) => continue,
+                        Err(other) => return Err(other),
+                    }
+                }
+                Ok(Value::None)
+            }
+            StmtKind::Iter { var, source, body } => {
+                let source_value = self.eval(source, env)?;
+                let mut iter = self.make_iter(&source_value).map_err(Signal::Error)?;
+                loop {
+                    let item = self.next_item(&mut iter).map_err(Signal::Error)?;
+                    let Some(item) = item else {
+                        break;
+                    };
+                    let loop_env = env_child(env);
+                    declare(&loop_env, var, item, false);
+                    let result = match body {
+                        IterBody::Block(block) => self.exec_block(block, &loop_env, true),
+                        IterBody::Stmt(stmt) => self.exec_stmt(stmt, &loop_env),
+                    };
+                    match result {
+                        Ok(_) => {}
+                        Err(Signal::Break) => break,
+                        Err(Signal::Continue) => {}
+                        Err(other) => return Err(other),
+                    }
+                }
+                Ok(Value::None)
+            }
+            StmtKind::Return(value) => {
+                let value = match value {
+                    Some(expr) => self.eval(expr, env)?,
+                    None => Value::None,
+                };
+                Err(Signal::Return(value))
+            }
+            StmtKind::Break => Err(Signal::Break),
+            StmtKind::Continue => Err(Signal::Continue),
+            StmtKind::Assign { target, value } => {
+                let value = self.eval(value, env)?;
+                match target {
+                    AssignTarget::Name(name) => {
+                        assign_var(env, name, value, stmt.span).map_err(Signal::Error)?;
+                    }
+                    AssignTarget::Index { base, index } => {
+                        let base_value = self.eval(base, env)?;
+                        let index_value = self.eval(index, env)?;
+                        self.assign_index(base_value, index_value, value, stmt.span)
+                            .map_err(Signal::Error)?;
+                    }
+                }
+                Ok(Value::None)
+            }
+            StmtKind::Expr(expr) => self.eval(expr, env),
+        }
+    }
+
+    // -- expressions -------------------------------------------------------
+
+    fn eval(&mut self, expr: &Expr, env: &EnvRef) -> Eval<Value> {
+        match &expr.kind {
+            ExprKind::NoneLit => Ok(Value::None),
+            ExprKind::BoolLit(value) => Ok(Value::Bool(*value)),
+            ExprKind::IntLit(value) => Ok(Value::Int(*value)),
+            ExprKind::FloatLit(value) => Ok(Value::Float(*value)),
+            ExprKind::StrLit(pieces) => {
+                let mut text = String::new();
+                for piece in pieces {
+                    match piece {
+                        StringPiece::Text(part) => text.push_str(part),
+                        StringPiece::Expr(expr) => {
+                            let value = self.eval(expr, env)?;
+                            text.push_str(&self.format_value(&value).map_err(Signal::Error)?);
+                        }
+                    }
+                }
+                Ok(Value::str(text))
+            }
+            ExprKind::Ident(name) => lookup(env, name).ok_or_else(|| {
+                Signal::Error(runtime_error(
+                    codes::UNDEFINED,
+                    format!("undefined name `{name}`"),
+                    expr.span,
+                ))
+            }),
+            ExprKind::List(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval(item, env)?);
+                }
+                Ok(self.alloc_list(values))
+            }
+            ExprKind::Dict(entries) => {
+                let mut values = Vec::with_capacity(entries.len());
+                for (key, value) in entries {
+                    let key = self.eval(key, env)?;
+                    let value = self.eval(value, env)?;
+                    values.push((key, value));
+                }
+                self.make_dict_at(values, expr.span).map_err(Signal::Error)
+            }
+            ExprKind::Lambda { params, body } => {
+                let closure = Closure {
+                    params: params.clone(),
+                    body: body.clone(),
+                    env: RefCell::new(Some(env.clone())),
+                    name: None,
+                };
+                Ok(self.alloc_closure(closure))
+            }
+            ExprKind::Unary { op, operand } => {
+                let value = self.eval(operand, env)?;
+                self.unary(*op, value, expr.span).map_err(Signal::Error)
+            }
+            ExprKind::Binary {
+                op,
+                lhs,
+                rhs,
+                op_span,
+            } => match op {
+                BinOp::Coalesce => match self.eval(lhs, env) {
+                    Ok(Value::None) => self.eval(rhs, env),
+                    Ok(value) => Ok(value),
+                    Err(Signal::Error(diagnostic)) if diagnostic.recoverable => {
+                        self.last_error = Some(self.error_value(&diagnostic));
+                        self.eval(rhs, env)
+                    }
+                    Err(other) => Err(other),
+                },
+                BinOp::And => {
+                    let left = self.eval(lhs, env)?;
+                    let left = self.require_bool(left, lhs.span).map_err(Signal::Error)?;
+                    if !left {
+                        return Ok(Value::Bool(false));
+                    }
+                    let right = self.eval(rhs, env)?;
+                    self.require_bool(right, rhs.span)
+                        .map(Value::Bool)
+                        .map_err(Signal::Error)
+                }
+                BinOp::Or => {
+                    let left = self.eval(lhs, env)?;
+                    let left = self.require_bool(left, lhs.span).map_err(Signal::Error)?;
+                    if left {
+                        return Ok(Value::Bool(true));
+                    }
+                    let right = self.eval(rhs, env)?;
+                    self.require_bool(right, rhs.span)
+                        .map(Value::Bool)
+                        .map_err(Signal::Error)
+                }
+                _ => {
+                    let left = self.eval(lhs, env)?;
+                    let right = self.eval(rhs, env)?;
+                    self.binary(*op, left, right, *op_span)
+                        .map_err(Signal::Error)
+                }
+            },
+            ExprKind::Range { start, end, step } => {
+                let start_value = self.eval(start, env)?;
+                let end_value = self.eval(end, env)?;
+                let start_int = self
+                    .require_int(start_value, start.span)
+                    .map_err(Signal::Error)?;
+                let end_int = self
+                    .require_int(end_value, end.span)
+                    .map_err(Signal::Error)?;
+                let (step_int, step_span) = match step {
+                    Some(expr) => {
+                        let value = self.eval(expr, env)?;
+                        (
+                            self.require_int(value, expr.span).map_err(Signal::Error)?,
+                            expr.span,
+                        )
+                    }
+                    None => (1, expr.span),
+                };
+                if step_int == 0 {
+                    return Err(Signal::Error(runtime_error(
+                        codes::RANGE,
+                        "range step cannot be zero",
+                        step_span,
+                    )));
+                }
+                Ok(Value::Range(RangeVal {
+                    start: start_int,
+                    end: end_int,
+                    step: step_int.unsigned_abs(),
+                    ascending: step_int > 0,
+                }))
+            }
+            ExprKind::Pipe {
+                source,
+                stage,
+                filter,
+            } => {
+                let source = self.eval(source, env)?;
+                let stage = self.eval(stage, env)?;
+                self.pipe(source, stage, *filter, expr.span)
+                    .map_err(Signal::Error)
+            }
+            ExprKind::Call { callee, args } => {
+                let callee = self.eval(callee, env)?;
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval(arg, env)?);
+                }
+                self.call_value(&callee, values, expr.span)
+                    .map_err(Signal::Error)
+            }
+            ExprKind::Index { base, index } => {
+                let base = self.eval(base, env)?;
+                let index = self.eval(index, env)?;
+                self.index_value(base, index, expr.span)
+                    .map_err(Signal::Error)
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                let cond_value = self.eval(cond, env)?;
+                let cond_bool = self
+                    .require_bool(cond_value, cond.span)
+                    .map_err(Signal::Error)?;
+                if cond_bool {
+                    self.exec_block(then_block, env, true)
+                } else {
+                    self.exec_block(else_block, env, true)
+                }
+            }
+            ExprKind::Block(block) => self.exec_block(block, env, true),
+            ExprKind::Reduction { op, operand } => {
+                let value = self.eval(operand, env)?;
+                self.reduce(*op, value, expr.span).map_err(Signal::Error)
+            }
+        }
+    }
+
+    // -- calls -------------------------------------------------------------
+
+    pub fn call_value(
+        &mut self,
+        func: &Value,
+        args: Vec<Value>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match func {
+            Value::Func(closure) => {
+                if args.len() != closure.params.len() {
+                    return Err(runtime_error(
+                        codes::ARITY,
+                        format!(
+                            "function expects {} argument(s), got {}",
+                            closure.params.len(),
+                            args.len()
+                        ),
+                        span,
+                    ));
+                }
+                if self.call_depth >= MAX_CALL_DEPTH {
+                    return Err(runtime_error(
+                        codes::DEPTH,
+                        "maximum call depth exceeded",
+                        span,
+                    ));
+                }
+                let captured = closure.env.borrow().clone();
+                let Some(captured) = captured else {
+                    return Err(runtime_error(
+                        codes::INTERNAL,
+                        "closure environment was released",
+                        span,
+                    ));
+                };
+                let call_env = env_child(&captured);
+                for (name, value) in closure.params.iter().zip(args) {
+                    declare(&call_env, name, value, false);
+                }
+                self.call_depth += 1;
+                let result = match &closure.body {
+                    FuncBody::Expr(expr) => self.eval(expr, &call_env),
+                    FuncBody::Block(block) => self.exec_block(block, &call_env, true),
+                };
+                self.call_depth -= 1;
+                match result {
+                    Ok(value) => Ok(value),
+                    Err(Signal::Return(value)) => Ok(value),
+                    Err(Signal::Error(diagnostic)) => Err(diagnostic),
+                    Err(Signal::Break) | Err(Signal::Continue) => Err(runtime_error(
+                        codes::BREAK,
+                        "`break`/`continue` escaped a function",
+                        span,
+                    )),
+                }
+            }
+            Value::Native(def) => {
+                if args.len() < def.min_arity
+                    || def.max_arity.map(|max| args.len() > max).unwrap_or(false)
+                {
+                    return Err(runtime_error(
+                        codes::ARITY,
+                        format!("`{}` called with {} argument(s)", def.name, args.len()),
+                        span,
+                    ));
+                }
+                (def.func)(self, &args, span)
+            }
+            other => Err(runtime_error(
+                codes::TYPE,
+                format!("value of type {} is not callable", other.type_name()),
+                span,
+            )),
+        }
+    }
+
+    // -- pipes and higher-order helpers ------------------------------------
+
+    fn pipe(
+        &mut self,
+        source: Value,
+        stage: Value,
+        filter: bool,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match &source {
+            Value::List(obj) => {
+                let items = list_snapshot(obj);
+                let mut out = Vec::new();
+                for item in items {
+                    let result = self.call_value(&stage, vec![item.clone()], span)?;
+                    if filter {
+                        if self.require_bool(result, span)? {
+                            out.push(item);
+                        }
+                    } else {
+                        out.push(result);
+                    }
+                }
+                Ok(self.alloc_list(out))
+            }
+            Value::Range(_) | Value::Seq(_) => {
+                let kind = if filter {
+                    SeqKind::Filter {
+                        source,
+                        func: stage,
+                    }
+                } else {
+                    SeqKind::Map {
+                        source,
+                        func: stage,
+                    }
+                };
+                Ok(self.alloc_seq(kind, span))
+            }
+            other => Err(runtime_error(
+                codes::TYPE,
+                format!("pipe on a scalar value of type {}", other.type_name()),
+                span,
+            )),
+        }
+    }
+
+    // -- unary, binary and reductions --------------------------------------
+
+    fn unary(&mut self, op: UnaryOp, value: Value, span: Span) -> Result<Value, Diagnostic> {
+        match &value {
+            Value::List(obj) if matches!(op, UnaryOp::Neg | UnaryOp::Not) => {
+                let items = list_snapshot(obj);
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(self.scalar_unary(op, &item, span)?);
+                }
+                Ok(self.alloc_list(out))
+            }
+            Value::Range(_) | Value::Seq(_) if matches!(op, UnaryOp::Neg | UnaryOp::Not) => {
+                Ok(self.alloc_seq(SeqKind::Map1 { source: value, op }, span))
+            }
+            _ => self.scalar_unary(op, &value, span),
+        }
+    }
+
+    fn scalar_unary(
+        &mut self,
+        op: UnaryOp,
+        value: &Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match (op, value) {
+            (UnaryOp::Neg, Value::Int(i)) => i
+                .checked_neg()
+                .map(Value::Int)
+                .ok_or_else(|| overflow_error(span)),
+            (UnaryOp::Neg, Value::Float(f)) => Ok(Value::Float(-f)),
+            (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+            (UnaryOp::Neg, other) => Err(type_error(span, "a number", other.type_name())),
+            (UnaryOp::Not, other) => Err(type_error(span, "a bool", other.type_name())),
+        }
+    }
+
+    fn binary(
+        &mut self,
+        op: BinOp,
+        left: Value,
+        right: Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match op {
+            BinOp::Eq | BinOp::Ne | BinOp::In | BinOp::And | BinOp::Or | BinOp::Coalesce => {
+                self.apply_scalar(op, &left, &right, span)
+            }
+            _ if left.is_collection() || right.is_collection() => {
+                self.vectorize(op, left, right, span)
+            }
+            _ => self.apply_scalar(op, &left, &right, span),
+        }
+    }
+
+    fn apply_scalar(
+        &mut self,
+        op: BinOp,
+        left: &Value,
+        right: &Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match op {
+            BinOp::Eq => Ok(Value::Bool(self.equal(left, right, span)?)),
+            BinOp::Ne => Ok(Value::Bool(!self.equal(left, right, span)?)),
+            BinOp::In => self.membership(left, right, span),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                Ok(Value::Bool(self.scalar_compare(op, left, right, span)?))
+            }
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::FloorDiv
+            | BinOp::Mod
+            | BinOp::Pow => self.scalar_arith(op, left.clone(), right.clone(), span),
+            BinOp::And => {
+                let a = self.require_bool(left.clone(), span)?;
+                let b = self.require_bool(right.clone(), span)?;
+                Ok(Value::Bool(a && b))
+            }
+            BinOp::Or => {
+                let a = self.require_bool(left.clone(), span)?;
+                let b = self.require_bool(right.clone(), span)?;
+                Ok(Value::Bool(a || b))
+            }
+            BinOp::Coalesce => Ok(if matches!(left, Value::None) {
+                right.clone()
+            } else {
+                left.clone()
+            }),
+        }
+    }
+
+    fn vectorize(
+        &mut self,
+        op: BinOp,
+        left: Value,
+        right: Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let left_coll = left.is_collection();
+        let right_coll = right.is_collection();
+        if !left_coll && !right_coll {
+            return self.apply_scalar(op, &left, &right, span);
+        }
+        if let (Some(a), Some(b)) = (self.known_len(&left), self.known_len(&right)) {
+            if a != b {
+                return Err(length_error(span, a, b));
+            }
+        }
+        match (&left, &right) {
+            (Value::List(l), Value::List(r)) => {
+                let left_items = list_snapshot(l);
+                let right_items = list_snapshot(r);
+                if left_items.len() != right_items.len() {
+                    return Err(length_error(
+                        span,
+                        left_items.len() as u128,
+                        right_items.len() as u128,
+                    ));
+                }
+                let mut out = Vec::with_capacity(left_items.len());
+                for (a, b) in left_items.into_iter().zip(right_items) {
+                    out.push(self.apply_scalar(op, &a, &b, span)?);
+                }
+                Ok(self.alloc_list(out))
+            }
+            (Value::List(l), _) if !right_coll => {
+                let items = list_snapshot(l);
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(self.apply_scalar(op, &item, &right, span)?);
+                }
+                Ok(self.alloc_list(out))
+            }
+            (_, Value::List(r)) if !left_coll => {
+                let items = list_snapshot(r);
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(self.apply_scalar(op, &left, &item, span)?);
+                }
+                Ok(self.alloc_list(out))
+            }
+            _ => Ok(self.alloc_seq(SeqKind::Map2 { left, right, op }, span)),
+        }
+    }
+
+    fn known_len(&self, value: &Value) -> Option<u128> {
+        match value {
+            Value::List(obj) => Some(obj.items.borrow().len() as u128),
+            Value::Range(range) => Some(range.len_u128()),
+            _ => None,
+        }
+    }
+
+    fn scalar_arith(
+        &mut self,
+        op: BinOp,
+        left: Value,
+        right: Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match (&left, &right) {
+            (Value::Int(a), Value::Int(b)) => int_arith(op, *a, *b, span),
+            _ if left.is_number() && right.is_number() => float_arith(
+                op,
+                left.as_f64().unwrap_or(f64::NAN),
+                right.as_f64().unwrap_or(f64::NAN),
+                span,
+            ),
+            _ => Err(type_error(
+                span,
+                "two numbers",
+                &format!("{} and {}", left.type_name(), right.type_name()),
+            )),
+        }
+    }
+
+    fn scalar_compare(
+        &mut self,
+        op: BinOp,
+        left: &Value,
+        right: &Value,
+        span: Span,
+    ) -> Result<bool, Diagnostic> {
+        let ordering = match (left, right) {
+            (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
+            (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
+            (Value::Int(a), Value::Float(b)) => cmp_int_float(*a, *b),
+            (Value::Float(a), Value::Int(b)) => cmp_int_float(*b, *a).map(Ordering::reverse),
+            (Value::Str(a), Value::Str(b)) => Some(a.text.cmp(&b.text)),
+            _ => {
+                return Err(type_error(
+                    span,
+                    "two numbers or two strings",
+                    &format!("{} and {}", left.type_name(), right.type_name()),
+                ));
+            }
+        };
+        let Some(ordering) = ordering else {
+            // NaN is unordered: every comparison is false.
+            return Ok(false);
+        };
+        Ok(match op {
+            BinOp::Lt => ordering == Ordering::Less,
+            BinOp::Le => ordering != Ordering::Greater,
+            BinOp::Gt => ordering == Ordering::Greater,
+            BinOp::Ge => ordering != Ordering::Less,
+            _ => false,
+        })
+    }
+
+    pub fn compare_order(
+        &mut self,
+        left: &Value,
+        right: &Value,
+        span: Span,
+    ) -> Result<Ordering, Diagnostic> {
+        match (left, right) {
+            (Value::Int(a), Value::Int(b)) => Ok(a.cmp(b)),
+            (Value::Float(a), Value::Float(b)) => a
+                .partial_cmp(b)
+                .ok_or_else(|| type_error(span, "orderable values", "NaN")),
+            (Value::Int(a), Value::Float(b)) => {
+                cmp_int_float(*a, *b).ok_or_else(|| type_error(span, "orderable values", "NaN"))
+            }
+            (Value::Float(a), Value::Int(b)) => cmp_int_float(*b, *a)
+                .map(Ordering::reverse)
+                .ok_or_else(|| type_error(span, "orderable values", "NaN")),
+            (Value::Str(a), Value::Str(b)) => Ok(a.text.cmp(&b.text)),
+            (Value::Bool(a), Value::Bool(b)) => Ok(a.cmp(b)),
+            _ => Err(type_error(
+                span,
+                "values of one orderable type",
+                &format!("{} and {}", left.type_name(), right.type_name()),
+            )),
+        }
+    }
+
+    fn reduce(&mut self, op: ReduceOp, value: Value, span: Span) -> Result<Value, Diagnostic> {
+        let mut iter = self.make_iter(&value)?;
+        let mut acc = match op {
+            ReduceOp::Sum => Value::Int(0),
+            ReduceOp::Product => Value::Int(1),
+        };
+        while let Some(item) = self.next_item(&mut iter)? {
+            let bin = match op {
+                ReduceOp::Sum => BinOp::Add,
+                ReduceOp::Product => BinOp::Mul,
+            };
+            acc = self.binary(bin, acc, item, span)?;
+        }
+        Ok(acc)
+    }
+
+    // -- equality and membership ------------------------------------------
+
+    pub fn values_equal(
+        &mut self,
+        left: &Value,
+        right: &Value,
+        span: Span,
+    ) -> Result<bool, Diagnostic> {
+        self.equal(left, right, span)
+    }
+
+    fn equal(&mut self, left: &Value, right: &Value, span: Span) -> Result<bool, Diagnostic> {
+        let mut seen = Vec::new();
+        self.equal_inner(left, right, span, &mut seen)
+    }
+
+    fn equal_inner(
+        &mut self,
+        left: &Value,
+        right: &Value,
+        span: Span,
+        seen: &mut Vec<(usize, usize)>,
+    ) -> Result<bool, Diagnostic> {
+        match (left, right) {
+            (Value::None, Value::None) => Ok(true),
+            (Value::Bool(a), Value::Bool(b)) => Ok(a == b),
+            (Value::Int(a), Value::Int(b)) => Ok(a == b),
+            (Value::Float(a), Value::Float(b)) => Ok(a == b),
+            (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => {
+                Ok(cmp_int_float(*a, *b) == Some(Ordering::Equal))
+            }
+            (Value::Bool(_), Value::Int(_))
+            | (Value::Bool(_), Value::Float(_))
+            | (Value::Int(_), Value::Bool(_))
+            | (Value::Float(_), Value::Bool(_)) => Err(type_error(
+                span,
+                "values of comparable types",
+                "bool and number",
+            )),
+            (Value::Str(a), Value::Str(b)) => Ok(a.text == b.text),
+            (Value::List(a), Value::List(b)) => {
+                if Rc::ptr_eq(a, b) {
+                    return Ok(true);
+                }
+                let pair = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
+                if seen.contains(&pair) {
+                    return Ok(true);
+                }
+                let left_items = list_snapshot(a);
+                let right_items = list_snapshot(b);
+                if left_items.len() != right_items.len() {
+                    return Ok(false);
+                }
+                seen.push(pair);
+                for (x, y) in left_items.iter().zip(right_items.iter()) {
+                    if !self.equal_inner(x, y, span, seen)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (Value::Dict(a), Value::Dict(b)) => {
+                if Rc::ptr_eq(a, b) {
+                    return Ok(true);
+                }
+                let pair = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
+                if seen.contains(&pair) {
+                    return Ok(true);
+                }
+                let left_entries = a.entries.borrow().clone();
+                let right_entries = b.entries.borrow().clone();
+                if left_entries.len() != right_entries.len() {
+                    return Ok(false);
+                }
+                seen.push(pair);
+                for (key, value) in &left_entries {
+                    let mut found = false;
+                    for (other_key, other_value) in &right_entries {
+                        if self.equal_inner(key, other_key, span, seen)? {
+                            if !self.equal_inner(value, other_value, span, seen)? {
+                                return Ok(false);
+                            }
+                            found = true;
+                            break;
+                        }
+                    }
+                    if !found {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (Value::Range(a), Value::Range(b)) => Ok(a == b),
+            (Value::Seq(a), Value::Seq(b)) => {
+                if Rc::ptr_eq(a, b) {
+                    return Ok(true);
+                }
+                let mut left_iter = self.make_iter(left)?;
+                let mut right_iter = self.make_iter(right)?;
+                loop {
+                    let x = self.next_item(&mut left_iter)?;
+                    let y = self.next_item(&mut right_iter)?;
+                    match (x, y) {
+                        (None, None) => return Ok(true),
+                        (Some(x), Some(y)) => {
+                            if !self.equal_inner(&x, &y, span, seen)? {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+            }
+            (Value::Func(a), Value::Func(b)) => Ok(Rc::ptr_eq(a, b)),
+            (Value::Native(a), Value::Native(b)) => Ok(Rc::ptr_eq(a, b)),
+            _ => Ok(false),
+        }
+    }
+
+    pub fn elementwise_eq(
+        &mut self,
+        left: Value,
+        right: Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        self.vectorize(BinOp::Eq, left, right, span)
+    }
+
+    pub fn apply_binop(
+        &mut self,
+        op: BinOp,
+        left: Value,
+        right: Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        self.binary(op, left, right, span)
+    }
+
+    pub fn list_append(
+        &mut self,
+        list: &Value,
+        item: Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match list {
+            Value::List(obj) => {
+                guard_mutation(obj.iterating.get() > 0, span)?;
+                obj.items.borrow_mut().push(item);
+                Ok(list.clone())
+            }
+            other => Err(type_error(span, "a list", other.type_name())),
+        }
+    }
+
+    fn membership(
+        &mut self,
+        needle: &Value,
+        collection: &Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match collection {
+            Value::List(obj) => {
+                for item in list_snapshot(obj) {
+                    if self.equal(needle, &item, span)? {
+                        return Ok(Value::Bool(true));
+                    }
+                }
+                Ok(Value::Bool(false))
+            }
+            Value::Range(range) => Ok(Value::Bool(match needle {
+                Value::Int(i) => range.contains(*i),
+                _ => false,
+            })),
+            Value::Str(text) => match needle {
+                Value::Str(needle) => Ok(Value::Bool(text.text.contains(&needle.text))),
+                _ => Err(type_error(span, "a string needle", needle.type_name())),
+            },
+            Value::Dict(obj) => {
+                for (key, _) in obj.entries.borrow().clone() {
+                    if self.equal(needle, &key, span)? {
+                        return Ok(Value::Bool(true));
+                    }
+                }
+                Ok(Value::Bool(false))
+            }
+            Value::Seq(_) => {
+                let mut iter = self.make_iter(collection)?;
+                while let Some(item) = self.next_item(&mut iter)? {
+                    if self.equal(needle, &item, span)? {
+                        return Ok(Value::Bool(true));
+                    }
+                }
+                Ok(Value::Bool(false))
+            }
+            other => Err(type_error(span, "a collection", other.type_name())),
+        }
+    }
+
+    // -- indexing ----------------------------------------------------------
+
+    pub fn index_value(
+        &mut self,
+        base: Value,
+        index: Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match &base {
+            Value::List(obj) => match &index {
+                Value::Int(i) => {
+                    let items = obj.items.borrow();
+                    let len = items.len();
+                    if *i < 0 || *i as usize >= len {
+                        return Err(index_error(span, *i, len));
+                    }
+                    Ok(items[*i as usize].clone())
+                }
+                Value::List(mask_obj) => {
+                    let mask = list_snapshot(mask_obj);
+                    let items = list_snapshot(obj);
+                    if mask.len() != items.len() {
+                        return Err(length_error(span, items.len() as u128, mask.len() as u128));
+                    }
+                    let mut out = Vec::new();
+                    for (keep, item) in mask.into_iter().zip(items) {
+                        match keep {
+                            Value::Bool(true) => out.push(item),
+                            Value::Bool(false) => {}
+                            other => {
+                                return Err(type_error(span, "a bool mask", other.type_name()));
+                            }
+                        }
+                    }
+                    Ok(self.alloc_list(out))
+                }
+                Value::Range(range) => {
+                    let items = list_snapshot(obj);
+                    let selected = slice_indices(range, items.len());
+                    let mut out = Vec::with_capacity(selected.len());
+                    for i in selected {
+                        out.push(items[i].clone());
+                    }
+                    Ok(self.alloc_list(out))
+                }
+                other => Err(type_error(
+                    span,
+                    "an int, range or bool mask",
+                    other.type_name(),
+                )),
+            },
+            Value::Dict(obj) => {
+                self.validate_key(&index, span)?;
+                match self.dict_lookup(obj, &index, span)? {
+                    Some(value) => Ok(value),
+                    None => Err(Diagnostic::runtime(
+                        codes::KEY,
+                        format!("key {} not found in dictionary", self.format_value(&index)?),
+                        span,
+                    )
+                    .recoverable()),
+                }
+            }
+            Value::Str(text) => match &index {
+                Value::Int(i) => {
+                    let len = text.chars;
+                    if *i < 0 || *i as usize >= len {
+                        return Err(index_error(span, *i, len));
+                    }
+                    let c = text.text.chars().nth(*i as usize).unwrap_or_default();
+                    Ok(Value::str(c.to_string()))
+                }
+                Value::Range(range) => {
+                    let chars: Vec<char> = text.text.chars().collect();
+                    let selected = slice_indices(range, chars.len());
+                    let mut out = String::new();
+                    for i in selected {
+                        out.push(chars[i]);
+                    }
+                    Ok(Value::str(out))
+                }
+                other => Err(type_error(span, "an int or range", other.type_name())),
+            },
+            Value::Range(range) => match &index {
+                Value::Int(i) => range
+                    .get(*i)
+                    .map(Value::Int)
+                    .ok_or_else(|| index_error(span, *i, range.len_u128() as usize)),
+                _ => Err(type_error(span, "an int", index.type_name())),
+            },
+            Value::Seq(_) => match &index {
+                Value::Int(i) => {
+                    if *i < 0 {
+                        return Err(index_error(span, *i, 0));
+                    }
+                    let mut iter = self.make_iter(&base)?;
+                    let mut current = 0i64;
+                    while let Some(item) = self.next_item(&mut iter)? {
+                        if current == *i {
+                            return Ok(item);
+                        }
+                        current += 1;
+                    }
+                    Err(index_error(span, *i, current as usize))
+                }
+                other => Err(type_error(span, "an int", other.type_name())),
+            },
+            other => Err(type_error(span, "an indexable value", other.type_name())),
+        }
+    }
+
+    fn assign_index(
+        &mut self,
+        base: Value,
+        index: Value,
+        value: Value,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        match &base {
+            Value::List(obj) => {
+                guard_mutation(obj.iterating.get() > 0, span)?;
+                match index {
+                    Value::Int(i) => {
+                        let mut items = obj.items.borrow_mut();
+                        let len = items.len();
+                        if i < 0 || i as usize >= len {
+                            return Err(index_error(span, i, len));
+                        }
+                        items[i as usize] = value;
+                        Ok(())
+                    }
+                    other => Err(type_error(span, "an int index", other.type_name())),
+                }
+            }
+            Value::Dict(obj) => {
+                guard_mutation(obj.iterating.get() > 0, span)?;
+                self.validate_key(&index, span)?;
+                let entries = obj.entries.borrow().clone();
+                let mut position = None;
+                for (i, (key, _)) in entries.iter().enumerate() {
+                    if self.equal(&index, key, span)? {
+                        position = Some(i);
+                        break;
+                    }
+                }
+                match position {
+                    Some(i) => {
+                        obj.entries.borrow_mut()[i].1 = value;
+                    }
+                    None => obj.entries.borrow_mut().push((index, value)),
+                }
+                Ok(())
+            }
+            other => Err(type_error(span, "a mutable collection", other.type_name())),
+        }
+    }
+
+    pub fn dict_lookup(
+        &mut self,
+        dict: &DictObj,
+        key: &Value,
+        span: Span,
+    ) -> Result<Option<Value>, Diagnostic> {
+        let entries = dict.entries.borrow().clone();
+        for (candidate, value) in entries {
+            if self.equal(key, &candidate, span)? {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+
+    fn validate_key(&self, key: &Value, span: Span) -> Result<(), Diagnostic> {
+        match key {
+            Value::None | Value::Bool(_) | Value::Int(_) | Value::Str(_) => Ok(()),
+            Value::Float(f) => {
+                if f.is_nan() {
+                    Err(runtime_error(
+                        codes::KEY_TYPE,
+                        "NaN cannot be a dictionary key",
+                        span,
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            other => Err(runtime_error(
+                codes::KEY_TYPE,
+                format!("{} cannot be a dictionary key", other.type_name()),
+                span,
+            )),
+        }
+    }
+
+    // -- requirement helpers ----------------------------------------------
+
+    fn require_bool(&self, value: Value, span: Span) -> Result<bool, Diagnostic> {
+        match value {
+            Value::Bool(b) => Ok(b),
+            other => Err(type_error(span, "a bool", other.type_name())),
+        }
+    }
+
+    fn require_int(&self, value: Value, span: Span) -> Result<i64, Diagnostic> {
+        match value {
+            Value::Int(i) => Ok(i),
+            other => Err(type_error(span, "an int", other.type_name())),
+        }
+    }
+
+    // -- allocation --------------------------------------------------------
+
+    pub fn alloc_list(&mut self, items: Vec<Value>) -> Value {
+        let obj = Rc::new(ListObj {
+            items: RefCell::new(items),
+            iterating: std::cell::Cell::new(0),
+        });
+        self.arena.register(&obj);
+        Value::List(obj)
+    }
+
+    pub fn make_list(&mut self, items: Vec<Value>) -> Value {
+        self.alloc_list(items)
+    }
+
+    pub fn make_dict(&mut self, entries: Vec<(Value, Value)>) -> Result<Value, Diagnostic> {
+        self.make_dict_at(entries, Span::default())
+    }
+
+    pub fn make_dict_at(
+        &mut self,
+        entries: Vec<(Value, Value)>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let obj = Rc::new(DictObj::default());
+        self.arena.register(&obj);
+        for (key, value) in entries {
+            self.validate_key(&key, span)?;
+            let snapshot = obj.entries.borrow().clone();
+            let mut position = None;
+            for (i, (candidate, _)) in snapshot.iter().enumerate() {
+                if self.equal(&key, candidate, span)? {
+                    position = Some(i);
+                    break;
+                }
+            }
+            match position {
+                Some(i) => {
+                    obj.entries.borrow_mut()[i].1 = value;
+                }
+                None => obj.entries.borrow_mut().push((key, value)),
+            }
+        }
+        Ok(Value::Dict(obj))
+    }
+
+    pub fn alloc_seq(&mut self, kind: SeqKind, span: Span) -> Value {
+        let seq = Rc::new(SeqVal {
+            kind: RefCell::new(kind),
+            span,
+        });
+        self.arena.register(&seq);
+        Value::Seq(seq)
+    }
+
+    pub fn make_seq(&mut self, kind: SeqKind, span: Span) -> Value {
+        self.alloc_seq(kind, span)
+    }
+
+    fn alloc_closure(&mut self, closure: Closure) -> Value {
+        let rc = Rc::new(closure);
+        self.arena.register(&rc);
+        Value::Func(rc)
+    }
+
+    // -- iteration ---------------------------------------------------------
+
+    pub fn iterate(&mut self, value: &Value) -> Result<Iter, Diagnostic> {
+        self.make_iter(value)
+    }
+
+    fn make_iter(&mut self, value: &Value) -> Result<Iter, Diagnostic> {
+        let inner = match value {
+            Value::List(obj) => {
+                obj.iterating.set(obj.iterating.get() + 1);
+                IterInner::List {
+                    obj: obj.clone(),
+                    index: 0,
+                }
+            }
+            Value::Dict(obj) => {
+                obj.iterating.set(obj.iterating.get() + 1);
+                IterInner::Dict {
+                    obj: obj.clone(),
+                    index: 0,
+                }
+            }
+            Value::Range(range) => IterInner::Range {
+                current: range.start,
+                remaining: range.len_u128(),
+                step: range.step,
+                ascending: range.ascending,
+            },
+            Value::Str(text) => IterInner::Str {
+                text: text.clone(),
+                offset: 0,
+            },
+            Value::Seq(seq) => IterInner::Seq {
+                seq: seq.clone(),
+                state: None,
+            },
+            other => {
+                return Err(type_error(
+                    Span::default(),
+                    "an iterable value",
+                    other.type_name(),
+                ));
+            }
+        };
+        Ok(Iter { inner })
+    }
+
+    pub fn next_item(&mut self, iter: &mut Iter) -> Result<Option<Value>, Diagnostic> {
+        match &mut iter.inner {
+            IterInner::Range {
+                current,
+                remaining,
+                step,
+                ascending,
+            } => {
+                if *remaining == 0 {
+                    return Ok(None);
+                }
+                let value = *current;
+                *remaining -= 1;
+                if *remaining > 0 {
+                    let delta = *step as i128;
+                    let next = if *ascending {
+                        *current as i128 + delta
+                    } else {
+                        *current as i128 - delta
+                    };
+                    *current = i64::try_from(next).map_err(|_| {
+                        runtime_error(
+                            codes::RANGE,
+                            "range element is not representable",
+                            Span::default(),
+                        )
+                    })?;
+                }
+                Ok(Some(Value::Int(value)))
+            }
+            IterInner::List { obj, index } => {
+                let item = obj.items.borrow().get(*index).cloned();
+                match item {
+                    Some(item) => {
+                        *index += 1;
+                        Ok(Some(item))
+                    }
+                    None => Ok(None),
+                }
+            }
+            IterInner::Dict { obj, index } => {
+                let item = obj.entries.borrow().get(*index).map(|(key, _)| key.clone());
+                match item {
+                    Some(item) => {
+                        *index += 1;
+                        Ok(Some(item))
+                    }
+                    None => Ok(None),
+                }
+            }
+            IterInner::Str { text, offset } => {
+                let rest = &text.text[*offset..];
+                match rest.chars().next() {
+                    Some(c) => {
+                        *offset += c.len_utf8();
+                        Ok(Some(Value::str(c.to_string())))
+                    }
+                    None => Ok(None),
+                }
+            }
+            IterInner::Seq { .. } => {
+                let span = match &iter.inner {
+                    IterInner::Seq { seq, .. } => seq.span,
+                    _ => Span::default(),
+                };
+                self.seq_state_init(iter)?;
+                let state = match &mut iter.inner {
+                    IterInner::Seq { state, .. } => state,
+                    _ => return Ok(None),
+                };
+                let Some(state) = state else {
+                    return Ok(None);
+                };
+                match &mut **state {
+                    SeqState::Map { inner, func } => match self.next_item(inner)? {
+                        Some(item) => self.call_value(func, vec![item], span).map(Some),
+                        None => Ok(None),
+                    },
+                    SeqState::Filter { inner, func } => loop {
+                        let Some(item) = self.next_item(inner)? else {
+                            return Ok(None);
+                        };
+                        let keep = self.call_value(func, vec![item.clone()], span)?;
+                        let keep = self.require_bool(keep, span)?;
+                        if keep {
+                            return Ok(Some(item));
+                        }
+                    },
+                    SeqState::Map1 { inner, op } => match self.next_item(inner)? {
+                        Some(item) => self.scalar_unary(*op, &item, span).map(Some),
+                        None => Ok(None),
+                    },
+                    SeqState::Map2 {
+                        left,
+                        right,
+                        left_scalar,
+                        right_scalar,
+                        op,
+                        done,
+                    } => {
+                        if *done {
+                            return Ok(None);
+                        }
+                        let both_collections = left.is_some() && right.is_some();
+                        let l = match left_scalar {
+                            Some(scalar) => Some(scalar.clone()),
+                            None => match left {
+                                Some(inner) => self.next_item(inner)?,
+                                None => None,
+                            },
+                        };
+                        let r = match right_scalar {
+                            Some(scalar) => Some(scalar.clone()),
+                            None => match right {
+                                Some(inner) => self.next_item(inner)?,
+                                None => None,
+                            },
+                        };
+                        match (l, r) {
+                            (Some(l), Some(r)) => self.binary(*op, l, r, span).map(Some),
+                            (None, None) => {
+                                *done = true;
+                                Ok(None)
+                            }
+                            _ => {
+                                if both_collections {
+                                    Err(runtime_error(
+                                        codes::LENGTH,
+                                        "length mismatch between vector operands",
+                                        span,
+                                    ))
+                                } else {
+                                    *done = true;
+                                    Ok(None)
+                                }
+                            }
+                        }
+                    }
+                    SeqState::Take { inner, remaining } => {
+                        if *remaining <= 0 {
+                            return Ok(None);
+                        }
+                        match self.next_item(inner)? {
+                            Some(item) => {
+                                *remaining -= 1;
+                                Ok(Some(item))
+                            }
+                            None => {
+                                *remaining = 0;
+                                Ok(None)
+                            }
+                        }
+                    }
+                    SeqState::Drop {
+                        inner,
+                        remaining,
+                        dropped,
+                    } => {
+                        if !*dropped {
+                            for _ in 0..(*remaining).max(0) {
+                                if self.next_item(inner)?.is_none() {
+                                    *dropped = true;
+                                    return Ok(None);
+                                }
+                            }
+                            *dropped = true;
+                        }
+                        self.next_item(inner)
+                    }
+                }
+            }
+        }
+    }
+
+    fn seq_state_init(&mut self, iter: &mut Iter) -> Result<(), Diagnostic> {
+        let kind = match &iter.inner {
+            IterInner::Seq { seq, .. } => seq.kind.borrow().clone(),
+            _ => return Ok(()),
+        };
+        if matches!(&iter.inner, IterInner::Seq { state: Some(_), .. }) {
+            return Ok(());
+        }
+        let state = match kind {
+            SeqKind::Empty => return Ok(()),
+            SeqKind::Map { source, func } => SeqState::Map {
+                inner: self.make_iter(&source)?,
+                func,
+            },
+            SeqKind::Filter { source, func } => SeqState::Filter {
+                inner: self.make_iter(&source)?,
+                func,
+            },
+            SeqKind::Map1 { source, op } => SeqState::Map1 {
+                inner: self.make_iter(&source)?,
+                op,
+            },
+            SeqKind::Map2 { left, right, op } => {
+                let left_iter = if left.is_iterable() {
+                    Some(self.make_iter(&left)?)
+                } else {
+                    None
+                };
+                let right_iter = if right.is_iterable() {
+                    Some(self.make_iter(&right)?)
+                } else {
+                    None
+                };
+                SeqState::Map2 {
+                    left: left_iter,
+                    right: right_iter,
+                    left_scalar: if left.is_iterable() { None } else { Some(left) },
+                    right_scalar: if right.is_iterable() {
+                        None
+                    } else {
+                        Some(right)
+                    },
+                    op,
+                    done: false,
+                }
+            }
+            SeqKind::Take { source, count } => SeqState::Take {
+                inner: self.make_iter(&source)?,
+                remaining: count,
+            },
+            SeqKind::Drop { source, count } => SeqState::Drop {
+                inner: self.make_iter(&source)?,
+                remaining: count,
+                dropped: false,
+            },
+        };
+        if let IterInner::Seq { state: slot, .. } = &mut iter.inner {
+            *slot = Some(Box::new(state));
+        }
+        Ok(())
+    }
+
+    // -- formatting --------------------------------------------------------
+
+    pub fn format_value(&mut self, value: &Value) -> Result<String, Diagnostic> {
+        let mut seen = Vec::new();
+        self.format_inner(value, &mut seen, false)
+    }
+
+    fn format_inner(
+        &mut self,
+        value: &Value,
+        seen: &mut Vec<usize>,
+        nested: bool,
+    ) -> Result<String, Diagnostic> {
+        Ok(match value {
+            Value::None => "none".to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::Int(i) => i.to_string(),
+            Value::Float(f) => format_float(*f),
+            Value::Str(text) => {
+                if nested {
+                    quote_string(&text.text)
+                } else {
+                    text.text.clone()
+                }
+            }
+            Value::List(obj) => {
+                let id = Rc::as_ptr(obj) as usize;
+                if seen.contains(&id) {
+                    return Ok("[...]".to_string());
+                }
+                seen.push(id);
+                let items = list_snapshot(obj);
+                let mut parts = Vec::with_capacity(items.len());
+                for item in &items {
+                    parts.push(self.format_inner(item, seen, true)?);
+                }
+                seen.pop();
+                format!("[{}]", parts.join(", "))
+            }
+            Value::Dict(obj) => {
+                let id = Rc::as_ptr(obj) as usize;
+                if seen.contains(&id) {
+                    return Ok("{...}".to_string());
+                }
+                seen.push(id);
+                let entries = obj.entries.borrow().clone();
+                let mut parts = Vec::with_capacity(entries.len());
+                for (key, item) in &entries {
+                    parts.push(format!(
+                        "{}: {}",
+                        self.format_inner(key, seen, true)?,
+                        self.format_inner(item, seen, true)?
+                    ));
+                }
+                seen.pop();
+                format!("{{{}}}", parts.join(", "))
+            }
+            Value::Range(range) => range.display(),
+            Value::Seq(seq) => {
+                let id = Rc::as_ptr(seq) as usize;
+                if seen.contains(&id) {
+                    return Ok("[...]".to_string());
+                }
+                seen.push(id);
+                let mut iter = self.make_iter(value)?;
+                let mut parts = Vec::new();
+                while let Some(item) = self.next_item(&mut iter)? {
+                    parts.push(self.format_inner(&item, seen, true)?);
+                }
+                seen.pop();
+                format!("[{}]", parts.join(", "))
+            }
+            Value::Func(_) | Value::Native(_) => "<func>".to_string(),
+        })
+    }
+
+    fn error_value(&mut self, diagnostic: &Diagnostic) -> Value {
+        let entries = vec![
+            (Value::str("code"), Value::str(diagnostic.code.to_string())),
+            (
+                Value::str("message"),
+                Value::str(diagnostic.message.clone()),
+            ),
+        ];
+        self.make_dict(entries).unwrap_or(Value::None)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Environments
+// ---------------------------------------------------------------------------
+
+fn new_env(parent: Option<EnvRef>) -> EnvRef {
+    Rc::new(RefCell::new(EnvData {
+        vars: HashMap::new(),
+        parent,
+    }))
+}
+
+fn env_child(parent: &EnvRef) -> EnvRef {
+    new_env(Some(parent.clone()))
+}
+
+fn declare(env: &EnvRef, name: &str, value: Value, is_const: bool) {
+    env.borrow_mut()
+        .vars
+        .insert(name.to_string(), Binding { value, is_const });
+}
+
+fn lookup(env: &EnvRef, name: &str) -> Option<Value> {
+    let mut current = Some(env.clone());
+    while let Some(scope) = current {
+        let borrowed = scope.borrow();
+        if let Some(binding) = borrowed.vars.get(name) {
+            return Some(binding.value.clone());
+        }
+        current = borrowed.parent.clone();
+    }
+    None
+}
+
+fn assign_var(env: &EnvRef, name: &str, value: Value, span: Span) -> Result<(), Diagnostic> {
+    let mut current = Some(env.clone());
+    while let Some(scope) = current {
+        let mut borrowed = scope.borrow_mut();
+        if let Some(binding) = borrowed.vars.get_mut(name) {
+            if binding.is_const {
+                return Err(runtime_error(
+                    codes::CONST,
+                    format!("cannot reassign constant `{name}`"),
+                    span,
+                ));
+            }
+            binding.value = value;
+            return Ok(());
+        }
+        current = borrowed.parent.clone();
+    }
+    env.borrow_mut().vars.insert(
+        name.to_string(),
+        Binding {
+            value,
+            is_const: false,
+        },
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn quote_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn list_snapshot(obj: &ListObj) -> Vec<Value> {
+    obj.items.borrow().clone()
+}
+
+fn slice_indices(range: &RangeVal, len: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    if len == 0 {
+        return out;
+    }
+    let len_i = len as i128;
+    let step = range.step as i128;
+    let end = range.end as i128;
+    let mut current = range.start as i128;
+    if range.ascending {
+        if current < 0 {
+            let skip = (-current + step - 1) / step;
+            current += skip * step;
+        }
+        while current <= end && current < len_i && out.len() < len {
+            if current >= 0 {
+                out.push(current as usize);
+            }
+            current += step;
+        }
+    } else {
+        if current >= len_i {
+            let skip = (current - (len_i - 1) + step - 1) / step;
+            current -= skip * step;
+        }
+        while current >= end && current >= 0 && out.len() < len {
+            out.push(current as usize);
+            current -= step;
+        }
+    }
+    out
+}
+
+fn guard_mutation(iterating: bool, span: Span) -> Result<(), Diagnostic> {
+    if iterating {
+        Err(runtime_error(
+            codes::MUTATION,
+            "cannot mutate a collection while it is being iterated",
+            span,
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+pub fn type_error(span: Span, expected: &str, got: &str) -> Diagnostic {
+    runtime_error(codes::TYPE, format!("expected {expected}, got {got}"), span)
+}
+
+pub fn runtime_error(code: &'static str, message: impl Into<String>, span: Span) -> Diagnostic {
+    Diagnostic::runtime(code, message, span)
+}
+
+fn overflow_error(span: Span) -> Diagnostic {
+    runtime_error(codes::OVERFLOW, "integer overflow", span)
+}
+
+fn divzero_error(span: Span, what: &str) -> Diagnostic {
+    runtime_error(codes::DIVZERO, format!("{what} by zero"), span)
+}
+
+fn length_error(span: Span, left: u128, right: u128) -> Diagnostic {
+    runtime_error(
+        codes::LENGTH,
+        format!("length mismatch: {left} and {right}"),
+        span,
+    )
+}
+
+fn index_error(span: Span, index: i64, len: usize) -> Diagnostic {
+    Diagnostic::runtime(
+        codes::INDEX,
+        format!("index {index} out of bounds for length {len}"),
+        span,
+    )
+    .recoverable()
+}
+
+// ---------------------------------------------------------------------------
+// Numeric operations
+// ---------------------------------------------------------------------------
+
+fn int_arith(op: BinOp, a: i64, b: i64, span: Span) -> Result<Value, Diagnostic> {
+    match op {
+        BinOp::Add => a
+            .checked_add(b)
+            .map(Value::Int)
+            .ok_or_else(|| overflow_error(span)),
+        BinOp::Sub => a
+            .checked_sub(b)
+            .map(Value::Int)
+            .ok_or_else(|| overflow_error(span)),
+        BinOp::Mul => a
+            .checked_mul(b)
+            .map(Value::Int)
+            .ok_or_else(|| overflow_error(span)),
+        BinOp::Div => {
+            if b == 0 {
+                return Err(divzero_error(span, "division"));
+            }
+            Ok(Value::Float(a as f64 / b as f64))
+        }
+        BinOp::FloorDiv => {
+            if b == 0 {
+                return Err(divzero_error(span, "division"));
+            }
+            if a == i64::MIN && b == -1 {
+                return Err(overflow_error(span));
+            }
+            let q = a / b;
+            let r = a % b;
+            let floored = if r != 0 && ((r < 0) != (b < 0)) {
+                q - 1
+            } else {
+                q
+            };
+            Ok(Value::Int(floored))
+        }
+        BinOp::Mod => {
+            if b == 0 {
+                return Err(divzero_error(span, "modulo"));
+            }
+            if b == -1 {
+                return Ok(Value::Int(0));
+            }
+            let r = a % b;
+            let adjusted = if r != 0 && ((r < 0) != (b < 0)) {
+                r + b
+            } else {
+                r
+            };
+            Ok(Value::Int(adjusted))
+        }
+        BinOp::Pow => {
+            if b >= 0 {
+                let exponent = u32::try_from(b).map_err(|_| overflow_error(span))?;
+                a.checked_pow(exponent)
+                    .map(Value::Int)
+                    .ok_or_else(|| overflow_error(span))
+            } else {
+                if a == 0 {
+                    return Err(divzero_error(span, "zero raised to a negative power"));
+                }
+                Ok(Value::Float((a as f64).powf(b as f64)))
+            }
+        }
+        _ => Err(runtime_error(
+            codes::INTERNAL,
+            "unsupported integer operation",
+            span,
+        )),
+    }
+}
+
+fn float_arith(op: BinOp, a: f64, b: f64, span: Span) -> Result<Value, Diagnostic> {
+    let value = match op {
+        BinOp::Add => a + b,
+        BinOp::Sub => a - b,
+        BinOp::Mul => a * b,
+        BinOp::Div => {
+            if b == 0.0 {
+                return Err(divzero_error(span, "division"));
+            }
+            a / b
+        }
+        BinOp::FloorDiv => {
+            if b == 0.0 {
+                return Err(divzero_error(span, "division"));
+            }
+            (a / b).floor()
+        }
+        BinOp::Mod => {
+            if b == 0.0 {
+                return Err(divzero_error(span, "modulo"));
+            }
+            let r = a % b;
+            if r != 0.0 && (r.is_sign_negative() != b.is_sign_negative()) {
+                r + b
+            } else {
+                r
+            }
+        }
+        BinOp::Pow => {
+            if a == 0.0 && b < 0.0 {
+                return Err(divzero_error(span, "zero raised to a negative power"));
+            }
+            a.powf(b)
+        }
+        _ => {
+            return Err(runtime_error(
+                codes::INTERNAL,
+                "unsupported float operation",
+                span,
+            ));
+        }
+    };
+    Ok(Value::Float(value))
+}
+
+/// Exact comparison of an i64 with an f64 (no precision loss).
+fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
+    if f.is_nan() {
+        return None;
+    }
+    const TWO63: f64 = 9_223_372_036_854_775_808.0;
+    if f == f64::INFINITY {
+        return Some(Ordering::Less);
+    }
+    if f == f64::NEG_INFINITY {
+        return Some(Ordering::Greater);
+    }
+    if f >= TWO63 {
+        // i64::MAX rounds up to 2^63 as f64, so compare before casting.
+        return Some(Ordering::Less);
+    }
+    if f < -TWO63 {
+        return Some(Ordering::Greater);
+    }
+    let floor = f.floor();
+    let floor_int = floor as i64;
+    match i.cmp(&floor_int) {
+        Ordering::Equal => {
+            if f > floor {
+                Some(Ordering::Less)
+            } else if f < floor {
+                Some(Ordering::Greater)
+            } else {
+                Some(Ordering::Equal)
+            }
+        }
+        other => Some(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_length_and_index_are_extreme_safe() {
+        let billion = RangeVal {
+            start: 1,
+            end: 1_000_000_000,
+            step: 1,
+            ascending: true,
+        };
+        assert_eq!(billion.len_u128(), 1_000_000_000);
+        assert_eq!(billion.get(500), Some(501));
+
+        let full = RangeVal {
+            start: i64::MIN,
+            end: i64::MAX,
+            step: 1,
+            ascending: true,
+        };
+        assert_eq!(full.len_u128(), 1u128 << 64);
+        assert_eq!(full.get(i64::MAX), Some(-1));
+        assert_eq!(full.last(), Some(i64::MAX));
+
+        let descending = RangeVal {
+            start: 10,
+            end: 1,
+            step: 2,
+            ascending: false,
+        };
+        assert_eq!(descending.len_u128(), 5);
+        assert_eq!(descending.get(4), Some(2));
+        assert_eq!(descending.reversed().get(0), Some(2));
+    }
+
+    #[test]
+    fn int_float_comparison_is_exact() {
+        assert_eq!(
+            cmp_int_float(i64::MAX, 9_223_372_036_854_775_808.0),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            cmp_int_float(i64::MIN, -9_223_372_036_854_775_808.0),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(cmp_int_float(1, 1.0), Some(Ordering::Equal));
+        assert_eq!(cmp_int_float(1, 1.5), Some(Ordering::Less));
+        assert_eq!(cmp_int_float(2, 1.5), Some(Ordering::Greater));
+        assert_eq!(cmp_int_float(0, f64::NAN), None);
+    }
+
+    #[test]
+    fn integer_overflow_never_wraps() {
+        assert!(int_arith(BinOp::Add, i64::MAX, 1, Span::default()).is_err());
+        assert!(int_arith(BinOp::FloorDiv, i64::MIN, -1, Span::default()).is_err());
+        let zero = int_arith(BinOp::Mod, i64::MIN, -1, Span::default()).unwrap();
+        assert!(matches!(zero, Value::Int(0)));
+        let floored = int_arith(BinOp::FloorDiv, -7, 2, Span::default()).unwrap();
+        assert!(matches!(floored, Value::Int(-4)));
+        let modulo = int_arith(BinOp::Mod, -7, 2, Span::default()).unwrap();
+        assert!(matches!(modulo, Value::Int(1)));
+        let signed = int_arith(BinOp::Mod, 7, -2, Span::default()).unwrap();
+        assert!(matches!(signed, Value::Int(-1)));
+    }
+
+    #[test]
+    fn arena_reuses_dead_slots() {
+        let mut engine = Engine::new();
+        {
+            let first = engine.alloc_list(vec![]);
+            drop(first);
+        }
+        let _second = engine.alloc_list(vec![]);
+        assert_eq!(engine.arena_slots(), 1);
+        assert_eq!(engine.arena_allocations(), 2);
+    }
+
+    #[test]
+    fn teardown_breaks_collection_cycles() {
+        let mut engine = Engine::new();
+        let list = engine.alloc_list(vec![]);
+        let weak = match &list {
+            Value::List(obj) => {
+                obj.items.borrow_mut().push(list.clone());
+                Rc::downgrade(obj)
+            }
+            _ => unreachable!(),
+        };
+        drop(list);
+        assert!(weak.upgrade().is_some(), "cycle keeps the object alive");
+        engine.teardown();
+        assert!(weak.upgrade().is_none(), "teardown must break the cycle");
+        assert_eq!(engine.arena_live_objects(), 0);
+    }
+
+    #[test]
+    fn excessive_recursion_is_an_error_not_a_crash() {
+        // Debug-build frames are large; the guard is checked on a generous
+        // stack so the test exercises E_DEPTH rather than the OS stack.
+        let code = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                let mut engine = Engine::new();
+                let err = engine
+                    .run("f(n)=if n==0 {0} else {f(n-1)}; >f(1000)")
+                    .unwrap_err();
+                err.code
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(code, codes::DEPTH);
+    }
+}

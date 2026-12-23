@@ -1,0 +1,15 @@
+[package]
+name = "zyq-cli"
+description = "The zyq command-line interpreter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "zyq"
+path = "src/main.rs"
+
+[dependencies]
+zyq-core.workspace = true
+zyq-std.workspace = true

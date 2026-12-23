@@ -11,7 +11,7 @@ pas contre l'implémentation. Format : programme → sortie ou code d'erreur.
 |---|---|---|
 | V01 | `>2+3*4` | `14` |
 | V02 | `>+/(2..100..2)^2` | `171700` |
-| V03 | `a=[3,1,4,1,5]; >+/(a|?(_%2==0)|(_^2))` | `16` |
+| V03 | `a=[3,1,4,1,5]; >+/(a\|?(_%2==0)\|(_^2))` | `16` |
 | V04 | `>[1,2,3]==[1,2,4]` | `false` |
 | V05 | `>eq([1,2,3],[1,2,4])` | `[true, true, false]` |
 | V06 | `a=[1,5,2,8]; >a[a>3]` | `[5, 8]` |
@@ -21,12 +21,12 @@ pas contre l'implémentation. Format : programme → sortie ou code d'erreur.
 | V10 | `>fold((_1-_2),[10,1,2])` | `7` |
 | V11 | `>-2^2, 2^-2, 2^3^2, 0^0` | `-4 0.25 512 1` |
 | V13 | `x=-9223372036854775808; >x/-1, x%-1` | `9223372036854775808.0 0` |
-| V14 | `>count(stdin|?contains(_,"ERROR"))` sur entrée `ERROR a\nok\nERROR b\n` | `2` |
+| V14 | `>count(stdin\|?contains(_,"ERROR"))` sur entrée `ERROR a\nok\nERROR b\n` | `2` |
 | V15 | `port=num(env("PORT")) ?? 8080; >port` sans PORT | `8080` |
 | V16 | `fib(n)=if n<2 {n} else {fib(n-1)+fib(n-2)}; >fib(15)` | `610` |
 | V17 | `>sort(unique([5,2,5,1]))` | `[1, 2, 5]` |
-| V18 | `a=[10,20]; b=1; >a|(_*10)+b` | `[101, 201]` — parenthésage `(a|(_*10))+b` |
-| V19 | `>1..5|(_*_)` | `[1, 4, 9, 16, 25]` |
+| V18 | `a=[10,20]; b=1; >a\|(_*10)+b` | `[101, 201]` — parenthésage `(a\|(_*10))+b` |
+| V19 | `>1..5\|(_*_)` | `[1, 4, 9, 16, 25]` |
 | V20 | `fs=[]; i:1..3 append(fs,()->i); >fs[0](),fs[1](),fs[2]()` | `1 2 3` — capture par itération |
 
 ## Programmes invalides (code et position attendus)
@@ -35,7 +35,7 @@ pas contre l'implémentation. Format : programme → sortie ou code d'erreur.
 |---|---|---|
 | I01 | `if 1 { >"oui" }` | `E_TYPE` sur la condition |
 | I02 | `>9223372036854775807+1` | `E_OVERFLOW` sur `+` |
-| I03 | `a=[1]; >a|_*2` | `E_PLACEHOLDER`, suggestion `a|(_*2)` |
+| I03 | `a=[1]; >a\|_*2` | `E_PLACEHOLDER`, suggestion `a\|(_*2)` |
 | I04 | `>(_+_1)` | `E_PLACEHOLDER` mélange |
 | I05 | `>1..10..0` | `E_RANGE` pas nul |
 | I06 | `>[1,2]+[1,2,3]` | `E_LENGTH` |

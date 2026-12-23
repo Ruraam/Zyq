@@ -116,7 +116,7 @@ Canonical forms, each with exactly one derivation:
 | `1..10\|f` | `(1..10)\|f` |
 | `1..10..2\|f` | `(1..10..2)\|f` |
 | `1+1..10+1` | `2..11` (bounds are arithmetic) |
-| `a+b\|f` | `(a+b)\|f` |
+| `a+b\|f` | `a+(b\|f)` |
 | `a\|f+1` | `(a\|f)+1` |
 | `a\|f*2+1` | `((a\|f)*2)+1` |
 | `a\|f/2-1` | `((a\|f)/2)-1` |
@@ -124,7 +124,7 @@ Canonical forms, each with exactly one derivation:
 | `a\|f+2*3` | `(a\|f)+(2*3)` |
 | `a\|f*2+3\|g` | `((a\|f)*2)+(3\|g)` |
 | `1+1..10+1\|f` | `(2..11)\|f` |
-| `a*b\|f` | `(a*b)\|f` |
+| `a*b\|f` | `a*(b\|f)` |
 | `a\|f*b` | `(a\|f)*b` |
 | `a\|f\|g` | `(a\|f)\|g` |
 | `+/(2..100..2)^2` | `+/((2..100..2)^2)` = 171700 |
@@ -246,11 +246,7 @@ point at the innermost offending subexpression.
 
 ## 10. Standard library v1
 
-Pure: `len count count_true first last take drop sort reverse unique min max
-sum product fold map filter any all group_by keys values items get copy
-list append concat eq type str int float num upper lower split join trim
-contains starts_with ends_with replace abs floor ceil round sqrt is_nan
-is_inf last_error`. Semantics: `count` counts elements, `count_true` counts
+Semantics: `count` counts elements, `count_true` counts
 true in a mask; `append(list,x)` mutates and returns the list; `concat`
 pure; `+` is never concatenation; `split` is plain split, not CSV;
 `len(str)` code points O(1) via cached length; See the normative table below; this specification is self-contained. Capability-gated:

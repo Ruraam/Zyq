@@ -1,0 +1,324 @@
+//! Runtime values and their heap objects.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::arena::Clearable;
+use crate::ast::{BinOp, FuncBody, UnaryOp};
+use crate::interp::Engine;
+use crate::span::Span;
+
+/// Interned-ish string with a cached code-point length (`len(str)` is O(1)).
+#[derive(Debug)]
+pub struct StrVal {
+    pub text: String,
+    pub chars: usize,
+}
+
+impl StrVal {
+    pub fn new(text: String) -> Self {
+        let chars = text.chars().count();
+        Self { text, chars }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ListObj {
+    pub items: RefCell<Vec<Value>>,
+    /// Number of active iterations over this list (mutation guard).
+    pub iterating: Cell<usize>,
+}
+
+#[derive(Debug, Default)]
+pub struct DictObj {
+    pub entries: RefCell<Vec<(Value, Value)>>,
+    pub iterating: Cell<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangeVal {
+    pub start: i64,
+    pub end: i64,
+    /// Unsigned step magnitude, always > 0.
+    pub step: u64,
+    pub ascending: bool,
+}
+
+impl RangeVal {
+    pub fn len_u128(&self) -> u128 {
+        if self.step == 0 {
+            return 0;
+        }
+        if self.ascending {
+            if self.start > self.end {
+                0
+            } else {
+                (self.end as i128 - self.start as i128) as u128 / self.step as u128 + 1
+            }
+        } else if self.start < self.end {
+            0
+        } else {
+            (self.start as i128 - self.end as i128) as u128 / self.step as u128 + 1
+        }
+    }
+
+    pub fn len_i64(&self) -> Option<i64> {
+        let len = self.len_u128();
+        if len > i64::MAX as u128 {
+            None
+        } else {
+            Some(len as i64)
+        }
+    }
+
+    /// Element at a non-negative index, O(1).
+    pub fn get(&self, index: i64) -> Option<i64> {
+        if index < 0 {
+            return None;
+        }
+        let len = self.len_u128();
+        if index as u128 >= len {
+            return None;
+        }
+        let offset = index as i128 * self.step as i128;
+        let base = self.start as i128;
+        let value = if self.ascending {
+            base + offset
+        } else {
+            base - offset
+        };
+        i64::try_from(value).ok()
+    }
+
+    pub fn last(&self) -> Option<i64> {
+        let len = self.len_u128();
+        if len == 0 {
+            return None;
+        }
+        let offset = (len - 1) as i128 * self.step as i128;
+        let base = self.start as i128;
+        let value = if self.ascending {
+            base + offset
+        } else {
+            base - offset
+        };
+        i64::try_from(value).ok()
+    }
+
+    pub fn reversed(&self) -> RangeVal {
+        let start = self.last().unwrap_or(self.start);
+        RangeVal {
+            start,
+            end: self.start,
+            step: self.step,
+            ascending: !self.ascending,
+        }
+    }
+
+    pub fn contains(&self, value: i64) -> bool {
+        let diff = value as i128 - self.start as i128;
+        if self.ascending {
+            if diff < 0 {
+                return false;
+            }
+        } else if diff > 0 {
+            return false;
+        }
+        let diff = diff.abs();
+        if diff % self.step as i128 != 0 {
+            return false;
+        }
+        let index = diff / self.step as i128;
+        index < self.len_u128() as i128
+    }
+
+    pub fn display(&self) -> String {
+        if self.ascending && self.step == 1 {
+            format!("{}..{}", self.start, self.end)
+        } else if self.ascending {
+            format!("{}..{}..{}", self.start, self.end, self.step)
+        } else {
+            format!("{}..{}..-{}", self.start, self.end, self.step)
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum SeqKind {
+    Empty,
+    Map {
+        source: Value,
+        func: Value,
+    },
+    Filter {
+        source: Value,
+        func: Value,
+    },
+    Map1 {
+        source: Value,
+        op: UnaryOp,
+    },
+    Map2 {
+        left: Value,
+        right: Value,
+        op: BinOp,
+    },
+    Take {
+        source: Value,
+        count: i64,
+    },
+    Drop {
+        source: Value,
+        count: i64,
+    },
+}
+
+#[derive(Debug)]
+pub struct SeqVal {
+    pub kind: RefCell<SeqKind>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct Closure {
+    pub params: Vec<String>,
+    pub body: FuncBody,
+    /// `None` only after deterministic teardown cleared a cycle.
+    pub env: RefCell<Option<EnvRef>>,
+    pub name: Option<String>,
+}
+
+pub type NativeFn = fn(&mut Engine, &[Value], Span) -> Result<Value, crate::diagnostic::Diagnostic>;
+
+#[derive(Debug)]
+pub struct NativeDef {
+    pub name: String,
+    pub min_arity: usize,
+    pub max_arity: Option<usize>,
+    pub func: NativeFn,
+}
+
+pub type EnvRef = Rc<RefCell<EnvData>>;
+
+#[derive(Debug, Default)]
+pub struct EnvData {
+    pub vars: HashMap<String, Binding>,
+    pub parent: Option<EnvRef>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Binding {
+    pub value: Value,
+    pub is_const: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Value {
+    None,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(Rc<StrVal>),
+    List(Rc<ListObj>),
+    Dict(Rc<DictObj>),
+    Range(RangeVal),
+    Seq(Rc<SeqVal>),
+    Func(Rc<Closure>),
+    Native(Rc<NativeDef>),
+}
+
+impl Value {
+    pub fn str(text: impl Into<String>) -> Value {
+        Value::Str(Rc::new(StrVal::new(text.into())))
+    }
+
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::None => "none",
+            Value::Bool(_) => "bool",
+            Value::Int(_) => "int",
+            Value::Float(_) => "float",
+            Value::Str(_) => "str",
+            Value::List(_) => "list",
+            Value::Dict(_) => "dict",
+            Value::Range(_) => "range",
+            Value::Seq(_) => "seq",
+            Value::Func(_) | Value::Native(_) => "func",
+        }
+    }
+
+    pub fn is_number(&self) -> bool {
+        matches!(self, Value::Int(_) | Value::Float(_))
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Int(i) => Some(*i as f64),
+            Value::Float(f) => Some(*f),
+            _ => None,
+        }
+    }
+
+    pub fn as_int(&self) -> Option<i64> {
+        match self {
+            Value::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    pub fn is_collection(&self) -> bool {
+        matches!(self, Value::List(_) | Value::Range(_) | Value::Seq(_))
+    }
+
+    pub fn is_iterable(&self) -> bool {
+        matches!(
+            self,
+            Value::List(_) | Value::Dict(_) | Value::Range(_) | Value::Seq(_) | Value::Str(_)
+        )
+    }
+
+    pub fn ptr_id(&self) -> usize {
+        match self {
+            Value::List(rc) => Rc::as_ptr(rc) as usize,
+            Value::Dict(rc) => Rc::as_ptr(rc) as usize,
+            Value::Seq(rc) => Rc::as_ptr(rc) as usize,
+            Value::Func(rc) => Rc::as_ptr(rc) as usize,
+            Value::Native(rc) => Rc::as_ptr(rc) as usize,
+            Value::Str(rc) => Rc::as_ptr(rc) as usize,
+            _ => 0,
+        }
+    }
+}
+
+impl Clearable for ListObj {
+    fn clear_contents(&self) {
+        if let Ok(mut items) = self.items.try_borrow_mut() {
+            items.clear();
+        }
+    }
+}
+
+impl Clearable for DictObj {
+    fn clear_contents(&self) {
+        if let Ok(mut entries) = self.entries.try_borrow_mut() {
+            entries.clear();
+        }
+    }
+}
+
+impl Clearable for SeqVal {
+    fn clear_contents(&self) {
+        if let Ok(mut kind) = self.kind.try_borrow_mut() {
+            *kind = SeqKind::Empty;
+        }
+    }
+}
+
+impl Clearable for Closure {
+    fn clear_contents(&self) {
+        if let Ok(mut env) = self.env.try_borrow_mut() {
+            env.take();
+        }
+    }
+}

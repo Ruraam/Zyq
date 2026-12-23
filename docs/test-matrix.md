@@ -10,7 +10,7 @@ V12 a été supprimé en consolidation et ne doit pas réapparaître.
 |---|---|---|---|---|---|---|---|
 | V01 | arithmétique | 1 | `>2+3*4` | — | `14` | — | 0 |
 | V02 | plage, pipe, réduction, puissance | 1 | `>+/(2..100..2)^2` | — | `171700` | — | 0 |
-| V03 | filtre, map, somme | 1 | `a=[3,1,4,1,5]; >+/(a|?(_%2==0)|(_^2))` | — | `16` | — | 0 |
+| V03 | filtre, map, somme | 1 | `a=[3,1,4,1,5]; >+/(a\|?(_%2==0)\|(_^2))` | — | `16` | — | 0 |
 | V04 | égalité structurelle | 1 | `>[1,2,3]==[1,2,4]` | — | `false` | — | 0 |
 | V05 | eq élément par élément | 1 | `>eq([1,2,3],[1,2,4])` | — | `[true, true, false]` | — | 0 |
 | V06 | masque | 1 | `a=[1,5,2,8]; >a[a>3]` | — | `[5, 8]` | — | 0 |
@@ -20,16 +20,16 @@ V12 a été supprimé en consolidation et ne doit pas réapparaître.
 | V10 | fold placeholder _1/_2 | 1 | `>fold((_1-_2),[10,1,2])` | — | `7` | — | 0 |
 | V11 | puissances limites | 1 | `>-2^2, 2^-2, 2^3^2, 0^0` | — | `-4 0.25 512 1` | — | 0 |
 | V13 | i64::MIN | 1 | `x=-9223372036854775808; >x/-1, x%-1` | — | `9223372036854775808.0 0` | — | 0 |
-| V14 | stdin, flux | 2 | `>count(stdin|?contains(_,"ERROR"))` | stdin `ERROR a\nok\nERROR b\n` | `2` | — | 0 |
+| V14 | stdin, flux | 2 | `>count(stdin\|?contains(_,"ERROR"))` | stdin `ERROR a\nok\nERROR b\n` | `2` | — | 0 |
 | V15 | env, ?? | 2 | `port=num(env("PORT")) ?? 8080; >port` | PORT absent | `8080` | — | 0 |
 | V16 | récursion | 1 | `fib(n)=if n<2 {n} else {fib(n-1)+fib(n-2)}; >fib(15)` | — | `610` | — | 0 |
 | V17 | sort, unique | 1 | `>sort(unique([5,2,5,1]))` | — | `[1, 2, 5]` | — | 0 |
-| V18 | pipe puis addition | 1 | `a=[10,20]; b=1; >a|(_*10)+b` | — | `[101, 201]` | — | 0 |
-| V19 | map sur plage en seq | 1 | `>1..5|(_*_)` | — | `[1, 4, 9, 16, 25]` | — | 0 |
+| V18 | pipe puis addition | 1 | `a=[10,20]; b=1; >a\|(_*10)+b` | — | `[101, 201]` | — | 0 |
+| V19 | map sur plage en seq | 1 | `>1..5\|(_*_)` | — | `[1, 4, 9, 16, 25]` | — | 0 |
 | V20 | capture par itération, append | 1 | `fs=[]; i:1..3 append(fs,()->i); >fs[0](),fs[1](),fs[2]()` | — | `1 2 3` | — | 0 |
 | I01 | condition non booléenne | 1 | `if 1 { >"oui" }` | — | — | `E_TYPE` sur condition | 1 |
 | I02 | dépassement | 1 | `>9223372036854775807+1` | — | — | `E_OVERFLOW` sur `+` | 1 |
-| I03 | placeholder hors groupe | 1 | `a=[1]; >a|_*2` | — | — | `E_PLACEHOLDER`, suggestion | 2 |
+| I03 | placeholder hors groupe | 1 | `a=[1]; >a\|_*2` | — | — | `E_PLACEHOLDER`, suggestion | 2 |
 | I04 | mélange _/_1 | 1 | `>(_+_1)` | — | — | `E_PLACEHOLDER` | 2 |
 | I05 | pas nul | 1 | `>1..10..0` | — | — | `E_RANGE` | 1 |
 | I06 | longueurs incompatibles | 1 | `>[1,2]+[1,2,3]` | — | — | `E_LENGTH` | 1 |
@@ -47,7 +47,7 @@ V12 a été supprimé en consolidation et ne doit pas réapparaître.
 | P01 | preuve -e | 1 | `zyq -e '2+3*4'` | — | `14` | — | 0 |
 | P02 | preuve -e | 1 | `zyq -e '2^32'` | — | `4294967296` | — | 0 |
 | P03 | preuve -e | 1 | `zyq -e '+/(2..100..2)^2'` | — | `171700` | — | 0 |
-| P04 | preuve -e | 1 | `zyq -e '1..5|(_*_)'` | — | `[1, 4, 9, 16, 25]` | — | 0 |
+| P04 | preuve -e | 1 | `zyq -e '1..5\|(_*_)'` | — | `[1, 4, 9, 16, 25]` | — | 0 |
 
 ## Tests syntaxiques de priorité (lot 1, AST attendu)
 
@@ -58,8 +58,8 @@ V12 a été supprimé en consolidation et ne doit pas réapparaître.
 | S03 | `a\|f-2-1` | `((a\|f)-2)-1` |
 | S04 | `a\|f+2*3` | `(a\|f)+(2*3)` |
 | S05 | `a\|f*2+3\|g` | `((a\|f)*2)+(3\|g)` |
-| S06 | `a+b\|f` | `(a+b)\|f` |
-| S07 | `a*b\|f` | `(a*b)\|f` |
+| S06 | `a+b\|f` | `a+(b\|f)` |
+| S07 | `a*b\|f` | `a*(b\|f)` |
 | S08 | `1..10\|f` | `(1..10)\|f` |
 | S09 | `1..10..2\|f` | `(1..10..2)\|f` |
 | S10 | `1+1..10+1\|f` | `(2..11)\|f` |
