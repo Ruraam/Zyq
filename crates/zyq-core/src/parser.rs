@@ -15,7 +15,16 @@ use crate::span::Span;
 const MAX_DEPTH: usize = 128;
 
 /// Names whose arguments are function-forming positions (§5).
-const HIGHER_ORDER: &[&str] = &["map", "filter", "fold", "group_by", "any", "all"];
+const HIGHER_ORDER: &[&str] = &[
+    "map",
+    "filter",
+    "fold",
+    "group_by",
+    "any",
+    "all",
+    "sort_by",
+    "find_first",
+];
 
 #[derive(Clone, Debug)]
 struct Group {

@@ -73,6 +73,11 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("trim_end", 1, Some(1), trim_end);
     engine.register_native("find", 2, Some(2), find);
     engine.register_native("repeat", 2, Some(2), repeat);
+    engine.register_native("sort_by", 2, Some(2), sort_by);
+    engine.register_native("flatten", 1, Some(1), flatten);
+    engine.register_native("zip", 2, Some(2), zip);
+    engine.register_native("enumerate", 1, Some(1), enumerate);
+    engine.register_native("find_first", 2, Some(2), find_first);
     engine.register_native("abs", 1, Some(1), abs);
     engine.register_native("floor", 1, Some(1), floor);
     engine.register_native("ceil", 1, Some(1), ceil);
@@ -1001,6 +1006,26 @@ fn repeat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
         }
     }
     Ok(Value::str(out))
+}
+
+fn sort_by(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.sort_by_value(&args[0], &args[1], span)
+}
+
+fn flatten(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.flatten_value(&args[0], span)
+}
+
+fn zip(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.zip_values(args[0].clone(), args[1].clone(), span)
+}
+
+fn enumerate(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.enumerate_value(&args[0], span)
+}
+
+fn find_first(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.find_first_value(&args[0], &args[1], span)
 }
 
 fn starts_with(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

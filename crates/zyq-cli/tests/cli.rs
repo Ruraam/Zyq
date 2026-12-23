@@ -1631,3 +1631,41 @@ fn b2_strings_cli() {
     assert_case("S03a", r#">repeat("ab",3)"#, Some("ababab"), None, 0);
     assert_case("S03d", r#"repeat("ab",-1)"#, None, Some("E_RANGE"), 1);
 }
+
+#[test]
+fn b3_collections_cli() {
+    assert_case(
+        "C01a",
+        r#">sort_by(["bbb","a","cc"],len)"#,
+        Some(r#"["a", "cc", "bbb"]"#),
+        None,
+        0,
+    );
+    assert_case(
+        "C02a",
+        ">flatten([1,[2,3],4])",
+        Some("[1, 2, 3, 4]"),
+        None,
+        0,
+    );
+    assert_case(
+        "C05a",
+        r#">zip([1,2],["a","b"])"#,
+        Some(r#"[[1, "a"], [2, "b"]]"#),
+        None,
+        0,
+    );
+    assert_case(
+        "C06a",
+        r#">enumerate(["a","b"])"#,
+        Some(r#"[[0, "a"], [1, "b"]]"#),
+        None,
+        0,
+    );
+    assert_case("C07a", ">find_first(1..100,(_%7==0))", Some("7"), None, 0);
+    assert_case("C05b", r#"zip([1,2,3],["a"])"#, None, Some("E_LENGTH"), 1);
+
+    let output = zyq(&["check", "-e", "sort_by(1)"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_ARITY"));
+}

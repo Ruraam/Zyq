@@ -183,6 +183,19 @@ enum SeqState {
         remaining: i64,
         dropped: bool,
     },
+    Flatten {
+        inner: Iter,
+        pending: Vec<Value>,
+        index: usize,
+    },
+    Zip {
+        left: Iter,
+        right: Iter,
+    },
+    Enumerate {
+        inner: Iter,
+        index: i64,
+    },
 }
 
 impl Drop for Iter {
@@ -1911,6 +1924,191 @@ impl Engine {
 
     // -- allocation --------------------------------------------------------
 
+    /// Stable `sort_by`: the key function is called exactly once per
+    /// element and the input is never mutated.
+    pub fn sort_by_value(
+        &mut self,
+        iterable: &Value,
+        key: &Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let mut iter = self.make_iter(iterable)?;
+        let mut pairs: Vec<(Value, Value)> = Vec::new();
+        while let Some(item) = self.next_item(&mut iter)? {
+            let key = self.call_value(key, vec![item.clone()], span)?;
+            pairs.push((key, item));
+            if pairs.len().is_multiple_of(256) {
+                self.check_memory_hint(
+                    pairs.capacity() * std::mem::size_of::<(Value, Value)>(),
+                    span,
+                )?;
+            }
+        }
+        let mut failure = None;
+        pairs.sort_by(|(left, _), (right, _)| {
+            if failure.is_none() {
+                if let Err(diagnostic) = self.checkpoint(span) {
+                    failure = Some(diagnostic);
+                    return Ordering::Equal;
+                }
+            }
+            match self.compare_order(left, right, span) {
+                Ok(ordering) => ordering,
+                Err(diagnostic) => {
+                    if failure.is_none() {
+                        failure = Some(diagnostic);
+                    }
+                    Ordering::Equal
+                }
+            }
+        });
+        if let Some(diagnostic) = failure {
+            return Err(diagnostic);
+        }
+        let values: Vec<Value> = pairs.into_iter().map(|(_, value)| value).collect();
+        Ok(self.make_list(values))
+    }
+
+    /// `flatten`: one level of immediate sub-lists.
+    pub fn flatten_value(&mut self, value: &Value, span: Span) -> Result<Value, Diagnostic> {
+        match value {
+            Value::List(obj) => {
+                let items = list_snapshot(obj);
+                let mut out = Vec::new();
+                for item in items {
+                    match item {
+                        Value::List(inner) => {
+                            out.extend(list_snapshot(&inner));
+                        }
+                        other => out.push(other),
+                    }
+                    if out.len().is_multiple_of(256) {
+                        self.check_memory_hint(
+                            out.capacity() * std::mem::size_of::<Value>(),
+                            span,
+                        )?;
+                    }
+                }
+                Ok(self.make_list(out))
+            }
+            Value::Range(_) | Value::Seq(_) => Ok(self.alloc_seq(
+                SeqKind::Flatten {
+                    source: value.clone(),
+                },
+                span,
+            )),
+            Value::Stream(_) => Ok(self.alloc_stream(
+                StreamKind::Flatten {
+                    source: value.clone(),
+                    pending: Vec::new(),
+                    index: 0,
+                },
+                span,
+            )),
+            other => Err(type_error(
+                span,
+                "a list, range, seq or stream",
+                other.type_name(),
+            )),
+        }
+    }
+
+    pub fn zip_values(
+        &mut self,
+        left: Value,
+        right: Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        if !left.is_iterable() || !right.is_iterable() {
+            return Err(type_error(span, "two iterables", "non-iterable operand"));
+        }
+        if let (Some(a), Some(b)) = (self.known_len(&left), self.known_len(&right)) {
+            if a != b {
+                return Err(length_error(span, a, b));
+            }
+        }
+        match (&left, &right) {
+            (Value::List(l), Value::List(r)) => {
+                let left_items = list_snapshot(l);
+                let right_items = list_snapshot(r);
+                if left_items.len() != right_items.len() {
+                    return Err(length_error(
+                        span,
+                        left_items.len() as u128,
+                        right_items.len() as u128,
+                    ));
+                }
+                let mut out = Vec::with_capacity(left_items.len());
+                for (a, b) in left_items.into_iter().zip(right_items) {
+                    out.push(self.alloc_list(vec![a, b]));
+                }
+                Ok(self.make_list(out))
+            }
+            (Value::Stream(_), Value::Stream(_)) => {
+                Ok(self.alloc_stream(StreamKind::Zip { left, right }, span))
+            }
+            (Value::Stream(_), _) | (_, Value::Stream(_)) => Err(type_error(
+                span,
+                "two streams for a stream zip",
+                "stream and non-stream",
+            )),
+            _ => Ok(self.alloc_seq(SeqKind::Zip { left, right }, span)),
+        }
+    }
+
+    pub fn enumerate_value(&mut self, value: &Value, span: Span) -> Result<Value, Diagnostic> {
+        match value {
+            Value::List(obj) => {
+                let items = list_snapshot(obj);
+                let mut out = Vec::with_capacity(items.len());
+                for (index, item) in items.into_iter().enumerate() {
+                    let index = i64::try_from(index).map_err(|_| {
+                        runtime_error(codes::OVERFLOW, "enumerate index overflow", span)
+                    })?;
+                    out.push(self.alloc_list(vec![Value::Int(index), item]));
+                    if out.len().is_multiple_of(256) {
+                        self.check_memory_hint(
+                            out.capacity() * std::mem::size_of::<Value>(),
+                            span,
+                        )?;
+                    }
+                }
+                Ok(self.make_list(out))
+            }
+            Value::Range(_) | Value::Seq(_) => Ok(self.alloc_seq(
+                SeqKind::Enumerate {
+                    source: value.clone(),
+                },
+                span,
+            )),
+            Value::Stream(_) => Ok(self.alloc_stream(
+                StreamKind::Enumerate {
+                    source: value.clone(),
+                    index: 0,
+                },
+                span,
+            )),
+            other => Err(type_error(span, "an iterable value", other.type_name())),
+        }
+    }
+
+    pub fn find_first_value(
+        &mut self,
+        iterable: &Value,
+        predicate: &Value,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let mut iter = self.make_iter(iterable)?;
+        while let Some(item) = self.next_item(&mut iter)? {
+            match self.call_value(predicate, vec![item.clone()], span)? {
+                Value::Bool(true) => return Ok(item),
+                Value::Bool(false) => {}
+                other => return Err(type_error(span, "a bool predicate", other.type_name())),
+            }
+        }
+        Ok(Value::None)
+    }
+
     pub fn alloc_list(&mut self, items: Vec<Value>) -> Value {
         let obj = Rc::new(ListObj {
             items: RefCell::new(items),
@@ -2243,6 +2441,44 @@ impl Engine {
                         }
                         self.next_item(inner)
                     }
+                    SeqState::Flatten {
+                        inner,
+                        pending,
+                        index,
+                    } => loop {
+                        if *index < pending.len() {
+                            let value = pending[*index].clone();
+                            *index += 1;
+                            return Ok(Some(value));
+                        }
+                        match self.next_item(inner)? {
+                            Some(Value::List(obj)) => {
+                                *pending = list_snapshot(&obj);
+                                *index = 0;
+                            }
+                            Some(other) => return Ok(Some(other)),
+                            None => return Ok(None),
+                        }
+                    },
+                    SeqState::Zip { left, right } => {
+                        let l = self.next_item(left)?;
+                        let r = self.next_item(right)?;
+                        match (l, r) {
+                            (Some(l), Some(r)) => Ok(Some(self.alloc_list(vec![l, r]))),
+                            (None, None) => Ok(None),
+                            _ => Err(length_error(span, 0, 0)),
+                        }
+                    }
+                    SeqState::Enumerate { inner, index } => match self.next_item(inner)? {
+                        Some(item) => {
+                            let current = *index;
+                            *index = index.checked_add(1).ok_or_else(|| {
+                                runtime_error(codes::OVERFLOW, "enumerate index overflow", span)
+                            })?;
+                            Ok(Some(self.alloc_list(vec![Value::Int(current), item])))
+                        }
+                        None => Ok(None),
+                    },
                 }
             }
         }
@@ -2304,6 +2540,45 @@ impl Engine {
                 }
                 self.next_stream_value(&source)
             }
+            PullPlan::Value(value) => Ok(Some(value)),
+            PullPlan::Flatten { source: _ } => loop {
+                match stream_plan(core) {
+                    PullPlan::Value(value) => return Ok(Some(value)),
+                    PullPlan::Flatten { source } => match self.next_stream_value(&source)? {
+                        Some(Value::List(obj)) => {
+                            let items = list_snapshot(&obj);
+                            if let Ok(mut kind) = core.kind.try_borrow_mut() {
+                                if let StreamKind::Flatten { pending, index, .. } = &mut *kind {
+                                    *pending = items;
+                                    *index = 0;
+                                }
+                            }
+                        }
+                        Some(other) => return Ok(Some(other)),
+                        None => return Ok(None),
+                    },
+                    _ => {
+                        return Err(runtime_error(
+                            codes::INTERNAL,
+                            "inconsistent flatten plan",
+                            core.span,
+                        ));
+                    }
+                }
+            },
+            PullPlan::Zip { left, right } => {
+                let l = self.next_stream_value(&left)?;
+                let r = self.next_stream_value(&right)?;
+                match (l, r) {
+                    (Some(l), Some(r)) => Ok(Some(self.alloc_list(vec![l, r]))),
+                    (None, None) => Ok(None),
+                    _ => Err(length_error(core.span, 0, 0)),
+                }
+            }
+            PullPlan::Enumerate { source, index } => match self.next_stream_value(&source)? {
+                Some(item) => Ok(Some(self.alloc_list(vec![Value::Int(index), item]))),
+                None => Ok(None),
+            },
         }
     }
 
@@ -2406,6 +2681,19 @@ impl Engine {
                 inner: self.make_iter(&source)?,
                 remaining: count,
                 dropped: false,
+            },
+            SeqKind::Flatten { source } => SeqState::Flatten {
+                inner: self.make_iter(&source)?,
+                pending: Vec::new(),
+                index: 0,
+            },
+            SeqKind::Zip { left, right } => SeqState::Zip {
+                left: self.make_iter(&left)?,
+                right: self.make_iter(&right)?,
+            },
+            SeqKind::Enumerate { source } => SeqState::Enumerate {
+                inner: self.make_iter(&source)?,
+                index: 0,
             },
         };
         if let IterInner::Seq { state: slot, .. } = &mut iter.inner {
@@ -2711,6 +2999,10 @@ enum PullPlan {
     Filter { source: Value, func: Value },
     Pull { source: Value },
     Drop { source: Value, skip: i64 },
+    Flatten { source: Value },
+    Zip { left: Value, right: Value },
+    Enumerate { source: Value, index: i64 },
+    Value(Value),
     Done,
 }
 
@@ -2752,6 +3044,33 @@ fn stream_plan(core: &StreamCore) -> PullPlan {
             PullPlan::Drop {
                 source: source.clone(),
                 skip,
+            }
+        }
+        StreamKind::Flatten {
+            source,
+            pending,
+            index,
+        } => {
+            if *index < pending.len() {
+                let value = pending[*index].clone();
+                *index += 1;
+                PullPlan::Value(value)
+            } else {
+                PullPlan::Flatten {
+                    source: source.clone(),
+                }
+            }
+        }
+        StreamKind::Zip { left, right } => PullPlan::Zip {
+            left: left.clone(),
+            right: right.clone(),
+        },
+        StreamKind::Enumerate { source, index } => {
+            let current = *index;
+            *index = index.saturating_add(1);
+            PullPlan::Enumerate {
+                source: source.clone(),
+                index: current,
             }
         }
         StreamKind::Closed => PullPlan::Done,

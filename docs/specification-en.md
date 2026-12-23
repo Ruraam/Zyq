@@ -155,7 +155,8 @@ list-list requires equal length, no recycling. `a|f` maps, `a|?p` filters
 
 A parenthesized group forms an implicit function **iff** it is in a
 function-forming position: a pipe stage, an argument of a higher-order
-primitive (`map filter fold group_by any all`), an assignment/return value,
+primitive (`map filter fold group_by any all sort_by find_first`), an
+assignment/return value,
 or a call group in pipe-stage position (`contains(_,"ERROR")`). Inside such
 a group, placeholders bind to it unless they occur inside a nested
 function-forming group, lambda, or block. Grouping parentheses elsewhere

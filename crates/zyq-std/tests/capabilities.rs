@@ -376,3 +376,99 @@ fn fuel_covers_stream_filter_traversal() {
     let error = engine.run(r#">count(stdin|?(_=="never"))"#).unwrap_err();
     assert_eq!(error.code, codes::FUEL);
 }
+
+#[test]
+fn c03_flatten_keeps_stream_handles_intact() {
+    let state = state_with_stdin(&["x", "y"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, "s=stdin; r=flatten([s]); >first(s)").unwrap(),
+        "x"
+    );
+
+    let state = state_with_stdin(&["x", "y"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(
+            engine,
+            "s=stdin; t=s; r=flatten([s,t]); >first(r[0]), first(r[1]), r[0]==s"
+        )
+        .unwrap(),
+        "x y true"
+    );
+
+    let state = state_with_stdin(&["x"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, "s=stdin; list(s); r=flatten([s]); >list(r[0])").unwrap(),
+        "[]"
+    );
+
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(
+        eval(
+            engine,
+            r#"s=lines("/absent.txt"); r=flatten([s]); >count(r[0])"#
+        )
+        .unwrap_err()
+        .code,
+        codes::IO
+    );
+}
+
+#[test]
+fn c04_flatten_stream_is_lazy() {
+    let state = state_with_stdin(&["a b", "c"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, r#">list(flatten(stdin|split(_," ")))"#).unwrap(),
+        r#"["a", "b", "c"]"#
+    );
+
+    let state = state_with_stdin(&["a"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(eval(engine, ">type(flatten(stdin))").unwrap(), "stream");
+}
+
+#[test]
+fn c05_zip_streams_deferred_length_and_early_stop() {
+    let state = state_with_stdin(&["a", "b", "c"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    let error = eval(engine, "t=take(1,stdin); z=zip(t,stdin); list(z)").unwrap_err();
+    assert_eq!(error.code, codes::LENGTH);
+
+    let state = state_with_stdin(&["a", "b", "c", "d"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, ">list(take(2, zip(stdin,stdin)))").unwrap(),
+        r#"[["a", "b"], ["c", "d"]]"#
+    );
+
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &Capability::ALL);
+    assert_eq!(
+        eval(engine, r#"s=lines("/absent.txt"); >list(zip(s,s))"#)
+            .unwrap_err()
+            .code,
+        codes::IO
+    );
+}
+
+#[test]
+fn c06_enumerate_stream_is_lazy() {
+    let state = state_with_stdin(&["a", "b", "c"]);
+    let mut engine = make_engine(&state, &Capability::ALL);
+    install_stdin(&mut engine).unwrap();
+    assert_eq!(
+        eval(engine, ">list(take(2, enumerate(stdin)))").unwrap(),
+        r#"[[0, "a"], [1, "b"]]"#
+    );
+}

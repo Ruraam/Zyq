@@ -114,7 +114,8 @@ items get copy`.
 - `zip(a, b)` : couples `[x, y]` ; `E_LENGTH` dès qu'une différence
   de longueur est constatée — immédiate pour longueurs connues,
   différée pour les flux ; consommation éventuelle d'un élément
-  supplémentaire documentée. Paresseux sur flux/séquences.
+  supplémentaire documentée. Paresseux sur flux/séquences. En v1, un
+  zip impliquant un flux exige deux opérandes flux.
 - `enumerate(coll)` : couples `[index, valeur]`, base 0 ; paresseux
   sur flux et séquences.
 - `find_first(coll, predicate)` : première correspondance, arrêt

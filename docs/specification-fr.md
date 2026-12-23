@@ -48,7 +48,8 @@ arithmétique vectorisée à diffusion scalaire et longueurs égales exigées,
 ## 5. Placeholders
 
 Un groupe parenthésé forme une fonction implicite seulement en position
-formatrice : étape de pipe, argument d'une primitive d'ordre supérieur,
+formatrice : étape de pipe, argument d'une primitive d'ordre supérieur
+(`map filter fold group_by any all sort_by find_first`),
 valeur d'affectation/retour, appel en étape de pipe. `((_+1)*2)` →
 `x->(x+1)*2` et `(_+(_*2))` → `x->x+(x*2)` : parenthèses internes de
 regroupement. `a|(_+sum(b|(_*2)))` → `map(x->x+sum(map(y->y*2,b)), a)` :

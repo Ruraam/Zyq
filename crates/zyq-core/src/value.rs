@@ -177,6 +177,16 @@ pub enum SeqKind {
         source: Value,
         count: i64,
     },
+    Flatten {
+        source: Value,
+    },
+    Zip {
+        left: Value,
+        right: Value,
+    },
+    Enumerate {
+        source: Value,
+    },
 }
 
 #[derive(Debug)]
@@ -211,6 +221,19 @@ pub enum StreamKind {
         source: Value,
         remaining: i64,
         dropped: bool,
+    },
+    Flatten {
+        source: Value,
+        pending: Vec<Value>,
+        index: usize,
+    },
+    Zip {
+        left: Value,
+        right: Value,
+    },
+    Enumerate {
+        source: Value,
+        index: i64,
     },
     Closed,
 }
