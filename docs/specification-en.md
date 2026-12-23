@@ -386,7 +386,10 @@ descendants are not signalled and may keep pipes open (documented limit).
 SIGINT and broken-pipe behavior are unchanged. In the REPL, `--fuel` and
 `--deadline` are re-applied before each entry: the budget is per entry,
 not per session. The `--run-timeout` deadline is computed before the
-direct child is spawned, so spawn time is inside the timeout budget.
+direct child is spawned, so spawn time is inside the timeout budget;
+expiry is checked before a finished child status is accepted, so a
+`--run-timeout 0` (already expired at spawn) times out even an
+immediately finished child.
 
 `--json` renders diagnostics as JSON on stderr: `code`, `message`,
 `phase`, `span` (UTF-8 offsets plus 1-based line and code-point columns)

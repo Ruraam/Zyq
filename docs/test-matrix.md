@@ -151,3 +151,4 @@ pas un plafond.
 | D6-02 | échéance `run` avant spawn | `--run-timeout` sur enfant direct (`d4_run_timeout_releases_resources`, `d4_bis_timeout_returns_without_joining_descendant_pipes`) | échéance calculée avant lancement, enfant tué/récupéré, `E_TIMEOUT` |
 | D6-03 | script `.zyq` mordant | `d4_bis_limits_apply_to_script_files` : script `count(1..1000000)` sous `--fuel 4` / `--deadline 1`, puis sans limite | `E_FUEL`/`E_DEADLINE` code 1 avec limites, `1000000` sans limite |
 | D6-04 | découpage `interp` | suite complète | 311 tests inchangés, aucun supprimé ni affaibli |
+| D6-05 | échéance expirée dès le retour du lancement (D6-bis) | `--run-timeout 0` sur `run(["true"])` dans `d4_run_timeout_releases_resources` | `E_TIMEOUT` déterministe (statut de fin non accepté après expiration), récupérable par `??` |

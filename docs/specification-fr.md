@@ -189,7 +189,9 @@ pipe fermé inchangés. Dans le REPL, `--fuel` et `--deadline` sont
 réappliqués avant chaque entrée : le budget est par entrée, pas par
 session. L'échéance de `--run-timeout` est calculée avant le lancement de
 l'enfant direct, de sorte que le temps de lancement est inclus dans le
-budget de délai.
+budget de délai ; l'expiration est vérifiée avant l'acceptation d'un
+statut de fin, si bien qu'un `--run-timeout 0` (déjà expiré au lancement)
+rend `E_TIMEOUT` même pour un enfant terminé immédiatement.
 
 `--json` rend les diagnostics en JSON sur stderr (`code`, `message`,
 `phase`, `span` en offsets UTF-8 avec ligne et colonne en points de code base

@@ -225,9 +225,8 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
                     return Err(usage_error(json, "zyq: --run-timeout requires a value"));
                 };
                 let millis = parse_u64(value, "--run-timeout", json)?;
-                if millis == 0 {
-                    return Err(usage_error(json, "zyq: --run-timeout must be positive"));
-                }
+                // 0 is accepted: the deadline expires at spawn time, so
+                // every run() call times out (see wait_with_timeout).
                 limits.run_timeout = Some(std::time::Duration::from_millis(millis));
                 index += 2;
             }
@@ -951,11 +950,23 @@ impl Host for CliHost {
     }
 }
 
+fn timeout_diagnostic(limit: std::time::Duration) -> Diagnostic {
+    Diagnostic::runtime(
+        codes::TIMEOUT,
+        format!("process timed out after {} ms", limit.as_millis()),
+        Span::default(),
+    )
+    .recoverable()
+}
+
 /// Waits for the direct child until `deadline` (computed by the caller
 /// before spawn, so spawn time counts), killing and reaping it on
-/// expiry. Only the direct child is signalled: descendants that keep
-/// the pipes open are a documented limit. With no deadline it simply
-/// waits; `limit` is only used for the timeout message.
+/// expiry. The deadline is checked before a finished status is
+/// accepted: if it expires during spawn or reader setup, an already
+/// finished child still times out. Only the direct child is signalled:
+/// descendants that keep the pipes open are a documented limit. With
+/// no deadline it simply waits; `limit` is only used for the timeout
+/// message.
 fn wait_with_timeout(
     child: &mut std::process::Child,
     deadline: Option<std::time::Instant>,
@@ -969,17 +980,17 @@ fn wait_with_timeout(
     };
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
+            Ok(Some(status)) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(timeout_diagnostic(limit));
+                }
+                return Ok(status);
+            }
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(Diagnostic::runtime(
-                        codes::TIMEOUT,
-                        format!("process timed out after {} ms", limit.as_millis()),
-                        Span::default(),
-                    )
-                    .recoverable());
+                    return Err(timeout_diagnostic(limit));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
