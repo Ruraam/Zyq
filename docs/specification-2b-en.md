@@ -1,0 +1,144 @@
+# ZYQ — Phase 2B specification: JSON and standard library extension
+
+Status: normative proposal, validated scope by Rom on 2026-12-23.
+English is normative; the French translation is synchronized.
+No implementation before joint audit and Rom's explicit validation.
+The 204 phase-1 tests, backward compatibility, and the independence of
+other Ruraam projects are preserved. Only real ZYQ syntax is used
+(`and`, never `&&`).
+
+## Decisions and exclusions
+
+Decisions: 22 new functions in five sub-lots (B1–B5); strict refusals
+instead of silent conversions; `find_first` returns the value or
+`none` (ambiguity documented); `sign(NaN)` is `E_DOMAIN`; `min`/`max`
+keep collection signatures only; `bool` and `range` postponed.
+Exclusions: CSV, HTTP, network, regex, modules, dates, cryptography,
+concurrency, new syntax, advanced error handling, VM, performance
+optimizations. No `to_upper`/`to_lower` aliases.
+
+Every primitive documents: signature, accepted and returned types,
+empty-input behavior, errors and positions, time/memory complexity,
+lazy or materializing character, required capabilities, respect of
+fuel/deadline/memory limits, compatibility with `expand`, `check`,
+and JSON diagnostics. Errors are structured diagnostics with spans;
+operational errors are recoverable by `??`, programming errors and
+capability refusals are not.
+
+## B1 — Native JSON
+
+`from_json(str)`, `to_json(value)`, `to_json_pretty(value)`.
+Rust stable, no external dependency. RFC 8259 conformance.
+
+- Mapping: JSON `null` ↔ ZYQ `none`; `true/false` ↔ bool; strings ↔
+  str; arrays ↔ list; objects ↔ dict with insertion order preserved.
+- Numbers: integers representable in i64 are preserved exactly, even
+  beyond 2^53 (JavaScript interoperability limits documented);
+  integers outside i64 are an explicit error, never a silent rounding;
+  non-integer numbers become float; non-finite results are refused.
+- `to_json`: non-string dict keys are refused explicitly, never
+  converted; cycles are a structured error; NaN and infinities are
+  refused, never replaced by `null`; depth, memory, fuel, and deadline
+  limits are respected; output is compact, keys in insertion order.
+- `to_json_pretty`: two-space indentation by default, same refusals.
+- `from_json`: duplicate keys are refused; invalid JSON is an
+  operational error recoverable by `??`, with position; Unicode and
+  escapes per RFC 8259, including surrogate pairs; trailing content
+  after the top-level value is an error.
+- Round-trip: `from_json(to_json(v))` equals `v` for every accepted
+  value; `to_json(from_json(s))` is canonical compact form.
+- Complexity: O(n) time, O(n) memory for the produced value; no
+  capability required (pure functions on strings/values).
+
+## B2 — Strings
+
+Existing functions kept: `split join trim contains starts_with
+ends_with replace upper lower len`.
+
+- `trim_start(str)`, `trim_end(str)`: remove leading/trailing
+  whitespace (same definition as `trim`). O(n).
+- `find(str, substring)`: first position as a 0-based index in Unicode
+  code points, consistent with `len(str)` and indexing; `none` if
+  absent; empty substring returns 0. O(n·m) worst case, documented.
+- `repeat(str, n)`: `n` integer; `repeat(str,0)` is `""`; negative
+  `n` is `E_RANGE`; size and memory budget are checked before
+  allocation; overflow of the resulting size is `E_OVERFLOW` or
+  `E_MEMORY`, never a partial allocation.
+
+## B3 — Collections
+
+Existing primitives kept, including `sort unique reverse group_by
+take drop first last len count map filter fold keys values items get
+copy`.
+
+- `sort_by(coll, fn)`: stable sort; the key function is evaluated
+  exactly once per element; keys must be mutually comparable under the
+  same rules as `sort`, otherwise a structured type error; input is
+  not mutated; materializing, O(n log n) comparisons, O(n) memory.
+- `flatten(coll)`: one level only; elements that are not collections
+  are a structured type error; lazy on `seq`/stream inputs where the
+  representation allows it, otherwise materializing — the exact
+  behavior per input kind is stated in the test matrix.
+- `zip(a, b)`: pairs `[x, y]` element by element; `E_LENGTH` as soon
+  as a length difference is observed — immediately for collections of
+  known length, deferred for streams; consumption of one extra
+  element from the longer side, when it happens, is documented.
+  Lazy on streams/sequences; no unjustified materialization.
+- `enumerate(coll)`: pairs `[index, value]`, 0-based; lazy on
+  streams and sequences.
+- `find_first(coll, predicate)`: first matching element, stopping
+  immediately; `none` if none matches; predicate must return bool,
+  otherwise a structured type error. **Documented ambiguity**: a match
+  whose value is `none` is indistinguishable from no match; exclude
+  `none` in the predicate when that distinction matters. No extra
+  structure is introduced for this case.
+
+## B4 — Files and paths
+
+- `append_file(path, text)`: appends text at end of file, creating it
+  if absent; requires `fs.write`; non-atomic like `write`, documented.
+- `exists(path)`, `is_file(path)`, `is_dir(path)`: require `fs.read`;
+  absent path returns `false`; operational errors (permission, I/O)
+  are distinguished from absence and from capability refusal
+  (`E_CAPABILITY`, never recoverable).
+- `basename(path)`, `dirname(path)`, `join_path(parts)`: purely
+  lexical, no filesystem access, no capability. `join_path` takes a
+  list of strings. Absolute components, empty paths, separators, and
+  relative paths are specified in the corpus; behavior follows the
+  host path rules of the platform, documented per platform.
+- No deletion, renaming, permission change, or recursive writing in
+  this lot.
+
+## B5 — Mathematics
+
+Existing functions kept: `abs floor ceil round sqrt sum product
+is_nan is_inf`. No silent change of return types or numeric rules.
+`min([a,b])` / `max([a,b])` are kept; no redundant binary overload.
+
+- `clamp(value, min, max)`: `E_RANGE` if `min > max`, no automatic
+  inversion; numeric types follow existing promotion rules.
+- `sign(n)`: -1, 0, or 1; `sign(-0.0)` and `sign(0.0)` return 0;
+  infinities return -1 and 1; `sign(NaN)` is `E_DOMAIN` (the numeric
+  type is valid, the value is outside the domain).
+- `mean(coll)`: float result; `E_EMPTY` on empty collection; single
+  pass, O(1) auxiliary memory; consumes streams without
+  materializing; overflow behavior follows float promotion, documented.
+- `gcd(a, b)`: integers only; result non-negative; `gcd(0,0)=0`;
+  widened intermediate computation; `E_OVERFLOW` if the result
+  exceeds i64.
+- `lcm(a, b)`: integers only; result non-negative; zero if either
+  argument is zero; widened intermediates; `E_OVERFLOW` beyond i64.
+
+## Transversal rules
+
+- Fuel, deadline, and memory limits apply inside every new primitive,
+  including internal traversals and materializations, as hardened in
+  lot 4-ter. Host native functions remain trusted code outside
+  preemption, documented.
+- `expand` states the real complexity and lazy/materializing character
+  of each new primitive, including value-dependent cases; `check`
+  knows the new names, arities, and declared capabilities; JSON
+  diagnostics carry the same codes and spans as text diagnostics.
+- Portability: Linux ARM64 under Termux/PRoot and native Android
+  ARM64 (Bionic) are distinct qualifications; one does not imply the
+  other. ARMv7 remains explicitly unqualified until measured.
