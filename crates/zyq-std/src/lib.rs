@@ -468,7 +468,7 @@ fn map(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 out.push(engine.call_value(func, vec![item], span)?);
-                if out.len().is_multiple_of(256) {
+                if out.len() % 256 == 0 {
                     engine
                         .check_memory_hint(out.capacity() * std::mem::size_of::<Value>(), span)?;
                 }
@@ -499,7 +499,7 @@ fn filter(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
                 let keep = engine.call_value(func, vec![item.clone()], span)?;
                 if bool_arg(&keep, span)? {
                     out.push(item);
-                    if out.len().is_multiple_of(256) {
+                    if out.len() % 256 == 0 {
                         engine.check_memory_hint(
                             out.capacity() * std::mem::size_of::<Value>(),
                             span,
@@ -611,7 +611,7 @@ fn items(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
             let entries = obj.entries.borrow().clone();
             let mut out = Vec::with_capacity(entries.len());
             for (index, (key, value)) in entries.into_iter().enumerate() {
-                if index > 0 && index.is_multiple_of(256) {
+                if index > 0 && index % 256 == 0 {
                     engine.checkpoint(span)?;
                 }
                 out.push(engine.make_list(vec![key, value]));
@@ -843,7 +843,7 @@ fn split(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
     let mut parts = Vec::new();
     for part in text.split(separator) {
         parts.push(Value::str(part));
-        if parts.len().is_multiple_of(256) {
+        if parts.len() % 256 == 0 {
             engine.checkpoint(span)?;
             engine.check_memory_hint(parts.capacity() * std::mem::size_of::<Value>(), span)?;
         }
@@ -918,7 +918,7 @@ fn copy_result(engine: &mut Engine, text: &str, span: Span) -> Result<Value, Dia
     for c in text.chars() {
         out.push(c);
         copied += 1;
-        if copied.is_multiple_of(WORK_QUANTUM) {
+        if copied % WORK_QUANTUM == 0 {
             engine.checkpoint(span)?;
         }
     }
@@ -931,7 +931,7 @@ fn trim_start(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, 
     let mut scanned = 0usize;
     for (index, c) in text.char_indices() {
         scanned += 1;
-        if scanned.is_multiple_of(WORK_QUANTUM) {
+        if scanned % WORK_QUANTUM == 0 {
             engine.checkpoint(span)?;
         }
         if !c.is_whitespace() {
@@ -948,7 +948,7 @@ fn trim_end(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     let mut scanned = 0usize;
     for (index, c) in text.char_indices().rev() {
         scanned += 1;
-        if scanned.is_multiple_of(WORK_QUANTUM) {
+        if scanned % WORK_QUANTUM == 0 {
             engine.checkpoint(span)?;
         }
         if !c.is_whitespace() {
@@ -1125,7 +1125,7 @@ fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
         let mut matches = true;
         for offset in 0..limit {
             work += 1;
-            if work.is_multiple_of(WORK_QUANTUM) {
+            if work % WORK_QUANTUM == 0 {
                 engine.checkpoint(span)?;
             }
             if text_bytes[byte_index + offset] != needle_bytes[offset] {
@@ -1245,7 +1245,7 @@ fn replace(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
             index += c.len_utf8();
         }
         work += 1;
-        if work.is_multiple_of(WORK_QUANTUM) {
+        if work % WORK_QUANTUM == 0 {
             engine.checkpoint(span)?;
         }
     }
@@ -1410,7 +1410,7 @@ fn mean(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
         count = count
             .checked_add(1)
             .ok_or_else(|| err(codes::OVERFLOW, "mean element count overflow", span))?;
-        if count.is_multiple_of(256) {
+        if count % 256 == 0 {
             engine.checkpoint(span)?;
         }
     }

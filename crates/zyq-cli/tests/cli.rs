@@ -2129,10 +2129,11 @@ fn d2_deep_inputs_are_structured_in_every_mode() {
         }
     }
 
-    let session: String = deep_cases(200)
-        .into_iter()
-        .map(|(_, source)| format!("{source}\n"))
-        .collect();
+    let mut session = String::new();
+    for (_, source) in deep_cases(200) {
+        session.push_str(&source);
+        session.push('\n');
+    }
     let output = run_with_stdin(&["--repl"], &session);
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(err.contains("nesting is too deep"), "{err}");

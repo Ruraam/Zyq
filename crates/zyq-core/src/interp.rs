@@ -700,11 +700,11 @@ impl Engine {
             *fuel -= 1;
         }
         if let Some(deadline) = self.deadline {
-            if (self.steps == 1 || self.steps.is_multiple_of(1024)) && Instant::now() >= deadline {
+            if (self.steps == 1 || self.steps % 1024 == 0) && Instant::now() >= deadline {
                 return Err(runtime_error(codes::DEADLINE, "deadline exceeded", span));
             }
         }
-        if self.memory_limit.is_some() && self.steps.is_multiple_of(32) {
+        if self.memory_limit.is_some() && self.steps % 32 == 0 {
             self.check_memory(span)?;
         }
         Ok(())
@@ -1553,7 +1553,7 @@ impl Engine {
                 let mut work = 0usize;
                 for index in 0..common {
                     work += 1;
-                    if work.is_multiple_of(256) {
+                    if work % 256 == 0 {
                         self.checkpoint(span)?;
                     }
                     match left[index].cmp(&right[index]) {
@@ -2058,7 +2058,7 @@ impl Engine {
             };
             out.push(item);
             index += 1;
-            if index.is_multiple_of(256) {
+            if index % 256 == 0 {
                 self.checkpoint(span)?;
                 self.check_memory_hint(out.capacity() * std::mem::size_of::<Value>(), span)?;
             }
@@ -2079,7 +2079,7 @@ impl Engine {
         while let Some(item) = self.next_item(&mut iter)? {
             let key = self.call_value(key, vec![item.clone()], span)?;
             pairs.push((key, item));
-            if pairs.len().is_multiple_of(256) {
+            if pairs.len() % 256 == 0 {
                 self.check_memory_hint(
                     pairs.capacity() * std::mem::size_of::<(Value, Value)>(),
                     span,
@@ -2138,7 +2138,7 @@ impl Engine {
                     i += 1;
                     k += 1;
                     copied += 1;
-                    if copied.is_multiple_of(256) {
+                    if copied % 256 == 0 {
                         self.checkpoint(span)?;
                     }
                 }
@@ -2147,7 +2147,7 @@ impl Engine {
                     j += 1;
                     k += 1;
                     copied += 1;
-                    if copied.is_multiple_of(256) {
+                    if copied % 256 == 0 {
                         self.checkpoint(span)?;
                     }
                 }
@@ -2172,7 +2172,7 @@ impl Engine {
                             // must not escape the cooperative budget.
                             for value in self.snapshot_budgeted(&inner, span)? {
                                 out.push(value);
-                                if out.len().is_multiple_of(256) {
+                                if out.len() % 256 == 0 {
                                     self.checkpoint(span)?;
                                     self.check_memory_hint(
                                         out.capacity() * std::mem::size_of::<Value>(),
@@ -2183,7 +2183,7 @@ impl Engine {
                         }
                         other => {
                             out.push(other);
-                            if out.len().is_multiple_of(256) {
+                            if out.len() % 256 == 0 {
                                 self.checkpoint(span)?;
                                 self.check_memory_hint(
                                     out.capacity() * std::mem::size_of::<Value>(),
@@ -2245,7 +2245,7 @@ impl Engine {
                 let mut out = Vec::with_capacity(left_items.len());
                 for (a, b) in left_items.into_iter().zip(right_items) {
                     out.push(self.alloc_list(vec![a, b]));
-                    if out.len().is_multiple_of(256) {
+                    if out.len() % 256 == 0 {
                         self.checkpoint(span)?;
                         self.check_memory_hint(
                             out.capacity() * std::mem::size_of::<Value>(),
@@ -2286,7 +2286,7 @@ impl Engine {
                         runtime_error(codes::OVERFLOW, "enumerate index overflow", span)
                     })?;
                     out.push(self.alloc_list(vec![Value::Int(index), item]));
-                    if out.len().is_multiple_of(256) {
+                    if out.len() % 256 == 0 {
                         self.checkpoint(span)?;
                         self.check_memory_hint(
                             out.capacity() * std::mem::size_of::<Value>(),
@@ -2990,16 +2990,18 @@ impl Engine {
     /// callable values are opaque; cyclic collections become `Cycle`.
     pub fn to_host_value(&mut self, value: &Value) -> Result<HostValue, Diagnostic> {
         let mut seen = Vec::new();
-        self.host_value_inner(value, &mut seen, 0)
+        self.host_value_inner(value, &mut seen)
     }
 
+    // Clippy 1.85 false positive: `seen` is read, pushed and popped here,
+    // not only forwarded to the recursive call.
+    #[allow(clippy::only_used_in_recursion)]
     fn host_value_inner(
         &mut self,
         value: &Value,
         seen: &mut Vec<usize>,
-        depth: usize,
     ) -> Result<HostValue, Diagnostic> {
-        if depth > MAX_VALUE_DEPTH {
+        if seen.len() > MAX_VALUE_DEPTH {
             return Err(runtime_error(
                 codes::DEPTH,
                 "value nesting is too deep",
@@ -3021,7 +3023,7 @@ impl Engine {
                     let items = list_snapshot(obj);
                     let mut out = Vec::with_capacity(items.len());
                     for item in &items {
-                        out.push(self.host_value_inner(item, seen, depth + 1)?);
+                        out.push(self.host_value_inner(item, seen)?);
                     }
                     seen.pop();
                     HostValue::List(out)
@@ -3037,8 +3039,8 @@ impl Engine {
                     let mut out = Vec::with_capacity(entries.len());
                     for (key, item) in &entries {
                         out.push((
-                            self.host_value_inner(key, seen, depth + 1)?,
-                            self.host_value_inner(item, seen, depth + 1)?,
+                            self.host_value_inner(key, seen)?,
+                            self.host_value_inner(item, seen)?,
                         ));
                     }
                     seen.pop();
