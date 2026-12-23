@@ -124,3 +124,66 @@ Sous `qemu-x86_64` (cible musl) : 91 core, 25 capacités, 13 collections,
   exige une autorisation distincte.
 - Audits indépendants Muse et ChatGPT requis sur ce commit ; fusion après
   validation explicite de Rom.
+
+## B5-bis — réserves d'audit
+
+Corrections strictement correctives du 2026-12-23.
+
+- Base vérifiée : head `e9ee78ee04b9f19551b9e15876c06585206995f1`.
+- SHA du commit de correction : `47f2de4785a85aeb08dba2a989cf82e1dd32932b`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### B5-R01 — compteur de mean
+
+Le compteur d'éléments utilise une addition vérifiée
+(`checked_add`) : tout dépassement rend `E_OVERFLOW`, jamais un bouclage
+silencieux.
+
+### B5-R02 — sémantique IEEE documentée
+
+La table R02 des spécifications EN/FR ajoute le cas : accumulation finie
+débordant en un infini, puis infini de signe opposé → NaN
+(`inf + (-inf)`). Test : `>mean([1e308,1e308,-1e308*10])` → `nan`.
+
+### B5-R03 — corpus et échéance
+
+- Ligne M03j corrigée : `>mean(stdin|num), count(stdin)` sur `1\n2\n3\n`
+  → `2.0 0` (matrice alignée sur le test réel).
+- `first` sur un flux épuisé rend `E_EMPTY`, jamais `none` (ligne M03k,
+  corpus et test dédié).
+- Échéance pendant le calcul de `mean` vérifiée par test dédié
+  (`mean(1..5000000)` sous échéance de 1 ms → `E_DEADLINE`).
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 290/290
+cargo test --workspace --release → 290/290
+cargo build --release            → OK
+```
+
+Détail ARM64 : 78 CLI, 91 core, 26 capacités, 13 collections, 16 JSON,
+7 math, 48 sémantique, 11 chaînes. Les 288 tests précédents sont
+conservés ; 2 nouveaux, aucun supprimé, ignoré ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 91 core, 26 capacités, 13 collections,
+16 JSON, 7 math, 48 sémantique, 11 chaînes, soit **212 tests x86-64** sans
+échec. ARMv7 explicitement non qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 470 248` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `00cf0b77a1e6767253c5008e7d44a772dd933e61b75c3375292a2d4889d63b01`.
+
+### Limites restantes
+
+Inchangées : débordement d'accumulation `mean` documenté, `E_OVERFLOW`
+gcd/lcm au-delà de i64, Bionic natif et ARMv7 non qualifiés, consolidation
+D1–D6 non engagée (autorisation distincte). Audits indépendants Muse et
+ChatGPT requis sur ce commit ; fusion après validation de Rom.
