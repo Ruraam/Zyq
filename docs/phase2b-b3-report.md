@@ -191,3 +191,79 @@ différé, `flatten`/`enumerate` hors types spécifiés = `E_TYPE`, recherche
 de clé linéaire, mémoire approximative, Bionic natif et ARMv7 non
 qualifiés, B4–B5 non engagés. Audits indépendants Muse et ChatGPT requis
 sur ce commit ; fusion et B4 après validation de Rom.
+
+## B3-ter — résidus des collections
+
+Corrections strictement résiduelles du 2026-12-23.
+
+- Base vérifiée : head `3f81a910e12836569737fdaac9fd40ac7ed054fe`.
+- SHA du commit de correction : `f0a5f8c799ed28c17d00292190c7656f22aabb7a`.
+- Head final : le commit qui contient cette mise à jour du rapport.
+
+### B3-R01 — mémoire persistante des collections
+
+`StreamCore::heap_size` inclut désormais le tampon persistant de `flatten`
+sur flux (`pending`), pour toute sa durée de vie : il entre dans le calcul
+mémoire de l'instance (`arena_live_bytes`) et pas seulement dans un hint
+ponctuel. Test unitaire : un flux `Flatten` avec 1000 valeurs en attente
+augmente la mémoire vivante d'au moins `1000 × taille(Value)`.
+
+### B3-R02 — budgets des copies du tri
+
+Toutes les boucles de copie du tri fusion (gauche, droite et restes)
+consomment le budget coopératif, en plus de la boucle de comparaison.
+Une erreur de budget interrompt le tri comme les erreurs de comparaison.
+
+### B3-R03 — index d'enumerate
+
+L'index est stocké en `i128` pour les séquences comme pour les flux :
+
+- `i64::MAX` est un index valide et est rendu ;
+- l'épuisement de la source ne provoque aucun faux dépassement ;
+- `E_OVERFLOW` seulement lorsqu'un élément supplémentaire exigerait un
+  index non représentable.
+
+Test : flux d'un élément à l'index `i64::MAX` → `[9223372036854775807, "a"]`
+puis fin sans erreur ; flux de deux éléments → deuxième tirage
+`E_OVERFLOW`.
+
+### Documentation
+
+Matrice synchronisée avec `zip` généralisé (C05g liste+flux, C05h
+flux+liste, C05i plage+flux) ; `expand` annonce déjà le comportement réel.
+Spécifications EN/FR et corpus à jour depuis le commit précédent.
+
+### Validation finale (sorties réelles)
+
+```
+cargo fmt --all -- --check        → exit 0
+cargo clippy --workspace --all-targets -- -D warnings → propre
+cargo test --workspace           → 260/260
+cargo test --workspace --release → 260/260
+cargo build --release            → OK
+```
+
+Détail ARM64 : 73 CLI, 86 core, 21 capacités, 11 collections, 16 JSON,
+42 sémantique, 11 chaînes. Les 259 tests précédents sont conservés ;
+1 nouveau, aucun supprimé, ignoré ni affaibli.
+
+### Qualification x86-64
+
+Sous `qemu-x86_64` (musl) : 86 core, 21 capacités, 11 collections, 16 JSON,
+42 sémantique, 11 chaînes, soit **187 tests x86-64** sans échec. ARMv7
+explicitement non qualifié.
+
+### Binaire ARM64
+
+- Taille : `1 464 776` octets.
+- Dépendances : `libc`, `libm`, `libgcc_s` ; aucune crate externe, aucun
+  `unsafe`.
+- SHA-256 : `23aa71c575bc59d91d67966ed72b226147089e1564057cfc6eb7b1a55af38515`.
+
+### Limites restantes
+
+Inchangées : un élément supplémentaire peut être consommé avant `E_LENGTH`
+différé, `flatten`/`enumerate` hors types spécifiés = `E_TYPE`, recherche
+de clé linéaire, mémoire approximative, Bionic natif et ARMv7 non
+qualifiés, B4–B5 non engagés. Audits indépendants Muse et ChatGPT requis
+sur ce commit ; fusion et B4 après validation de Rom.
