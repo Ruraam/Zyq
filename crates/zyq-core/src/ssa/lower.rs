@@ -14,12 +14,23 @@ use super::verify::verify;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LowerError {
     pub message: String,
+    deferred: bool,
 }
 impl LowerError {
     fn new(msg: impl Into<String>) -> Self {
         Self {
             message: msg.into(),
+            deferred: false,
         }
+    }
+    fn deferred(msg: impl Into<String>) -> Self {
+        Self {
+            message: msg.into(),
+            deferred: true,
+        }
+    }
+    fn is_deferred(&self) -> bool {
+        self.deferred
     }
 }
 impl std::fmt::Display for LowerError {
@@ -109,42 +120,88 @@ fn collect_signatures(program: &Program) -> Result<BTreeMap<String, FuncSig>, Lo
         }
     }
 
-    for _ in 0..8 {
+    let limit = decls
+        .len()
+        .saturating_mul(decls.len())
+        .saturating_add(decls.len())
+        .saturating_add(8);
+    let mut converged = false;
+    for _ in 0..limit {
         let mut changed = false;
+        let mut had_deferred = false;
         let sigs_snapshot = make_sigs(&param_types, &ret_types);
         for (name, (params, body)) in &decls {
-            let (new_params, new_ret) = {
-                let mut inf = Infer::new(
-                    name,
-                    params,
-                    param_types.get(name).unwrap().clone(),
-                    *ret_types.get(name).unwrap(),
-                    &names,
-                    &sigs_snapshot,
-                    &ret_types,
-                );
+            let mut inf = Infer::new(
+                name,
+                params,
+                param_types.get(name).unwrap().clone(),
+                *ret_types.get(name).unwrap(),
+                &names,
+                &sigs_snapshot,
+                &ret_types,
+            );
+            let body_result = (|| {
                 let falls = inf.func_body(body)?;
                 if let Some(t) = falls {
                     inf.note_ret(t)?;
                 }
-                (inf.param_types.clone(), inf.ret)
-            };
+                Ok::<(), LowerError>(())
+            })();
+            // Merge any parameter constraints learned even on deferred failure.
+            let new_params = inf.param_types.clone();
+            let new_ret = inf.ret;
             let p = param_types.get_mut(name).unwrap();
             for (i, t) in new_params.iter().enumerate() {
-                if p[i] != *t && t.is_some() {
+                if p[i].is_none() && t.is_some() {
                     p[i] = *t;
                     changed = true;
                 }
             }
             let r = ret_types.get_mut(name).unwrap();
-            if *r != new_ret {
-                *r = new_ret;
-                changed = true;
+            match body_result {
+                Ok(()) => {
+                    if *r != new_ret && new_ret.is_some() {
+                        *r = new_ret;
+                        changed = true;
+                    }
+                }
+                Err(e) if e.is_deferred() => {
+                    // unresolved dependency; keep partial info and retry
+                    had_deferred = true;
+                    if *r != new_ret && new_ret.is_some() {
+                        *r = new_ret;
+                        changed = true;
+                    }
+                }
+                Err(e) => return Err(e),
             }
         }
         if !changed {
+            converged = !had_deferred;
             break;
         }
+    }
+    if !converged {
+        // One last strict pass to surface the most relevant unresolved error.
+        let sigs_snapshot = make_sigs(&param_types, &ret_types);
+        for (name, (params, body)) in &decls {
+            let mut inf = Infer::new(
+                name,
+                params,
+                param_types.get(name).unwrap().clone(),
+                *ret_types.get(name).unwrap(),
+                &names,
+                &sigs_snapshot,
+                &ret_types,
+            );
+            let falls = inf.func_body(body)?;
+            if let Some(t) = falls {
+                inf.note_ret(t)?;
+            }
+        }
+        return Err(LowerError::new(
+            "type inference did not converge; recursive or cyclic type dependencies are not supported in M1",
+        ));
     }
 
     let mut sigs = BTreeMap::new();
@@ -555,7 +612,14 @@ impl<'a> Infer<'a> {
             )));
         }
         for (arg, pty) in args.iter().zip(sig.params.iter()) {
-            self.expr(arg, Some(*pty))?;
+            let got = self.expr(arg, Some(*pty))?;
+            if got != *pty {
+                return Err(LowerError::new(format!(
+                    "call argument type mismatch for `{name}`: expected {}, got {}",
+                    pty.as_str(),
+                    got.as_str()
+                )));
+            }
         }
         Ok(())
     }
@@ -569,9 +633,11 @@ impl<'a> Infer<'a> {
             ExprKind::StrLit(_) => Err(LowerError::new("string literals are not supported in M1")),
             ExprKind::Ident(name) => {
                 if let Some(ty) = self.lookup(name) {
-                    let ty = ty
-                        .or(expected)
-                        .ok_or_else(|| LowerError::new(format!("cannot infer type of `{name}`")))?;
+                    let ty = ty.or(expected).ok_or_else(|| {
+                        LowerError::deferred(format!(
+                            "cannot infer type of `{name}`; type is not constrained by M1 context"
+                        ))
+                    })?;
                     self.set_type(name, ty)?;
                     Ok(ty)
                 } else if self.all_funcs.contains(name) {
@@ -608,7 +674,24 @@ impl<'a> Infer<'a> {
                     Ok(Type::I1)
                 }
                 BinOp::Eq | BinOp::Ne => {
-                    let lt = self.expr(lhs, None)?;
+                    let lt = match self.expr(lhs, None) {
+                        Ok(t) => t,
+                        Err(e) if e.is_deferred() => {
+                            // Symmetric inference: if LHS type is not resolved yet, try RHS first.
+                            let rt = self.expr(rhs, None)?;
+                            let lt = self.expr(lhs, Some(rt))?;
+                            if lt != rt {
+                                return Err(LowerError::new(
+                                    "equality operands must have same type",
+                                ));
+                            }
+                            if lt == Type::Unit {
+                                return Err(LowerError::new("unit cannot be compared"));
+                            }
+                            return Ok(Type::I1);
+                        }
+                        Err(e) => return Err(e),
+                    };
                     let rt = self.expr(rhs, Some(lt))?;
                     if lt != rt {
                         return Err(LowerError::new("equality operands must have same type"));
@@ -647,7 +730,14 @@ impl<'a> Infer<'a> {
                     )));
                 }
                 for (arg, pty) in args.iter().zip(sig.params.iter()) {
-                    self.expr(arg, Some(*pty))?;
+                    let got = self.expr(arg, Some(*pty))?;
+                    if got != *pty {
+                        return Err(LowerError::new(format!(
+                            "call argument type mismatch for `{name}`: expected {}, got {}",
+                            pty.as_str(),
+                            got.as_str()
+                        )));
+                    }
                 }
                 let ret = self.known_ret_types.get(&name).copied().flatten();
                 match ret {
@@ -656,8 +746,15 @@ impl<'a> Infer<'a> {
                     ))),
                     Some(t) => Ok(t),
                     None => {
-                        // unknown yet; assume i64 provisionally unless context says otherwise
-                        Ok(expected.unwrap_or(Type::I64))
+                        if let Some(expected) = expected {
+                            // Use the contextual expected type as a provisional constraint.
+                            // The fixed-point iteration will validate once the callee return type is known.
+                            Ok(expected)
+                        } else {
+                            Err(LowerError::deferred(format!(
+                                "cannot infer return type of `{name}`; add type context or reorder definitions"
+                            )))
+                        }
                     }
                 }
             }
