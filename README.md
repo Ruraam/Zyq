@@ -4,6 +4,15 @@
 
 ### Write less. Run fast.
 
+[![CI](https://github.com/Ruraam/Zyq/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruraam/Zyq/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Ruraam/Zyq?display_name=tag)](https://github.com/Ruraam/Zyq/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Ruraam/Zyq/v0.1.0/total)](https://github.com/Ruraam/Zyq/releases/tag/v0.1.0)
+[![License](https://img.shields.io/github/license/Ruraam/Zyq)](LICENSE)
+[![MSRV](https://img.shields.io/badge/MSRV-1.85.1-orange)](https://github.com/Ruraam/Zyq#platforms-and-qualification)
+[![Rust](https://img.shields.io/badge/language-Rust-orange?logo=rust)](https://www.rust-lang.org/)
+[![GitHub stars](https://img.shields.io/github/stars/Ruraam/Zyq?style=social)](https://github.com/Ruraam/Zyq/stargazers)
+
+
 ZYQ (pronounced "Zik") is an ultra-concise interpreted language for computation, data processing, and Unix automation. It combines vector operations, lazy streams, and a strict deterministic semantics in a single small binary — no Python, Bash, Node.js, JVM, or LLVM required.
 
 ```sh
