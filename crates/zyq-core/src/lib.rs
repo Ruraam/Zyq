@@ -12,6 +12,7 @@ pub mod interp;
 pub mod lexer;
 pub mod parser;
 pub mod span;
+pub mod ssa;
 pub mod value;
 
 pub use check::{check_program, CheckOptions};
