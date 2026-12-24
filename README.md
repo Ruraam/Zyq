@@ -111,9 +111,37 @@ zyq --repl               # interactive session, last result in `ans`
 
 ## Installation
 
-ZYQ is pre-release. The first public release (v0.1) is coming soon.
+**ZYQ v0.1.0 is released.** Prebuilt Linux binaries are available from the
+[GitHub release page](https://github.com/Ruraam/Zyq/releases/tag/v0.1.0).
 
-To build from source today, with a stable Rust toolchain:
+### Prebuilt binaries
+
+Choose the binary matching your operating system, architecture, and C library:
+
+| Asset | Target | Size |
+|---|---|---:|
+| [zyq-v0.1.0-aarch64-unknown-linux-gnu](https://github.com/Ruraam/Zyq/releases/download/v0.1.0/zyq-v0.1.0-aarch64-unknown-linux-gnu) | ARM64 Linux, GNU/glibc | 1,476,408 bytes |
+| [zyq-v0.1.0-aarch64-unknown-linux-musl](https://github.com/Ruraam/Zyq/releases/download/v0.1.0/zyq-v0.1.0-aarch64-unknown-linux-musl) | ARM64 Linux, musl (static) | 1,574,152 bytes |
+| [zyq-v0.1.0-x86_64-unknown-linux-musl](https://github.com/Ruraam/Zyq/releases/download/v0.1.0/zyq-v0.1.0-x86_64-unknown-linux-musl) | x86-64 Linux, musl (static PIE) | 1,658,688 bytes |
+
+Download the asset for your target, verify its SHA-256 against the values published
+in the release, then install it in a directory on your `PATH`. For a user-local
+installation:
+
+```sh
+mkdir -p "$HOME/.local/bin"
+install -m 755 ./zyq-v0.1.0-aarch64-unknown-linux-musl "$HOME/.local/bin/zyq"
+"$HOME/.local/bin/zyq" -e '2+3*4'
+# 14
+```
+
+The example uses the ARM64 musl binary; replace the filename with the asset you
+downloaded. The GNU build is dynamically linked and requires a compatible glibc
+runtime. The musl builds are statically linked.
+
+### Build from source
+
+A stable Rust toolchain is required. The minimum supported Rust version is 1.85.1.
 
 ```sh
 git clone https://github.com/Ruraam/Zyq
@@ -136,18 +164,42 @@ cargo build --release
 - `expand` and `check` tooling, an interactive REPL, shebang scripts
 - Embeddable architecture: `zyq-core` (no implicit I/O), `zyq-std`, `zyq-cli`
 
-## Platforms
+## Platforms and qualification
 
-MSRV: Rust 1.85.1 (edition 2021). Qualified: Linux ARM64 (Termux/PRoot-style
-userspace, and native static-musl), Linux x86-64 under QEMU emulation.
-Not qualified: Bionic-native Android, ARMv7, Windows (not announced).
-Static musl links libc statically; it does not remove libc.
+- **ARM64 Linux (GNU/glibc):** binary provided; 311/311 tests on native ARM64.
+- **ARM64 Linux (musl):** static binary provided; 311/311 tests on native ARM64.
+- **ARM64 Debian 13 PRoot:** distributed musl binary validated in 7/7 functional
+  scenarios. This is a Linux userspace qualification, not native Android/Bionic.
+- **ARM64 UML:** compilation validated; functional qualification is partial (5/7
+  documented scenarios).
+- **x86-64 Linux (musl):** static-PIE binary exercised under QEMU; 216 core/std
+  tests passed. This is emulated, not a native x86-64 hardware qualification.
+
+**Not qualified:** native Android/Bionic, ARMv7, Windows, and native x86-64
+hardware. Testing on the i7-860 is pending.
+
+MSRV: Rust 1.85.1 (edition 2021). Static musl links libc statically; it does not
+remove libc. See the [Android/UML qualification report](docs/ZYQ-ANDROID-QUALIFICATION.md)
+for the detailed scope and limitations.
 
 ## Status
 
-Phase 1 is complete. Lots 1–4 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public embeddable API with hardened fuel, deadline, memory, and depth limits — covered by 311 automated tests, audited independently, with zero external dependencies and no `unsafe`.
+**Latest release: [v0.1.0](https://github.com/Ruraam/Zyq/releases/tag/v0.1.0).**
+The v0.1.0 scope is stabilized and published. The release contains three verified
+Linux binaries (ARM64 GNU, ARM64 musl, and x86-64 musl); their SHA-256 digests,
+installation guidance, provenance, and qualification limits are recorded on the
+[release page](https://github.com/Ruraam/Zyq/releases/tag/v0.1.0).
 
-Phase 2B is complete: all 24 standard-library functions (JSON, strings, collections, files/paths, mathematics) are implemented and merged, specified in [docs/specification-2b-en.md](docs/specification-2b-en.md), roadmap in [docs/phase-2-roadmap.md](docs/phase-2-roadmap.md). A consolidation lot (capabilities, parser robustness, resources, CLI/process, portability/MSRV, maintenance) is required before the first public v0.1 release. Benchmarks come after correctness: ZYQ makes no performance claim it has not measured.
+The implementation includes the core interpreter, lazy streams and capabilities,
+dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public
+embeddable API with fuel, deadline, memory, and depth limits. The project has 311
+automated tests, zero external dependencies, and no `unsafe` in the three crates.
+
+Phase 2B provides 24 standard-library functions for JSON, strings, collections,
+files/paths, and mathematics, specified in
+[docs/specification-2b-en.md](docs/specification-2b-en.md). See the
+[phase 2 roadmap](docs/phase-2-roadmap.md). Zyq makes no performance claim it has
+not measured; benchmarks are not part of the v0.1.0 qualification.
 
 ## Documentation
 
