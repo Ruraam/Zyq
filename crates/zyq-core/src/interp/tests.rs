@@ -66,7 +66,7 @@ fn teardown_breaks_collection_cycles() {
     let list = engine.alloc_list(vec![]);
     let weak = match &list {
         Value::List(obj) => {
-            obj.items.borrow_mut().push(list.clone());
+            obj.items().borrow_mut().push(list.clone());
             Rc::downgrade(obj)
         }
         _ => unreachable!(),

@@ -36,15 +36,63 @@ impl Clearable for StrVal {
 
 #[derive(Debug, Default)]
 pub struct ListObj {
-    pub items: RefCell<Vec<Value>>,
+    items: RefCell<Vec<Value>>,
     /// Number of active iterations over this list (mutation guard).
-    pub iterating: Cell<usize>,
+    iterating: Cell<usize>,
+}
+
+impl ListObj {
+    pub fn new(items: Vec<Value>) -> Self {
+        Self {
+            items: RefCell::new(items),
+            iterating: Cell::new(0),
+        }
+    }
+    pub fn items(&self) -> &RefCell<Vec<Value>> {
+        &self.items
+    }
+    pub fn iterating(&self) -> &Cell<usize> {
+        &self.iterating
+    }
+    pub fn len(&self) -> usize {
+        self.items().borrow().len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn snapshot(&self) -> Vec<Value> {
+        self.items().borrow().clone()
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct DictObj {
-    pub entries: RefCell<Vec<(Value, Value)>>,
-    pub iterating: Cell<usize>,
+    entries: RefCell<Vec<(Value, Value)>>,
+    iterating: Cell<usize>,
+}
+
+impl DictObj {
+    pub fn new(entries: Vec<(Value, Value)>) -> Self {
+        Self {
+            entries: RefCell::new(entries),
+            iterating: Cell::new(0),
+        }
+    }
+    pub fn entries(&self) -> &RefCell<Vec<(Value, Value)>> {
+        &self.entries
+    }
+    pub fn iterating(&self) -> &Cell<usize> {
+        &self.iterating
+    }
+    pub fn len(&self) -> usize {
+        self.entries().borrow().len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn snapshot(&self) -> Vec<(Value, Value)> {
+        self.entries().borrow().clone()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,13 +110,26 @@ impl RangeVal {
         if step == 0 {
             return None;
         }
-        Some(Self { start, end, step, ascending })
+        Some(Self {
+            start,
+            end,
+            step,
+            ascending,
+        })
     }
 
-    pub fn start(&self) -> i64 { self.start }
-    pub fn end(&self) -> i64 { self.end }
-    pub fn step(&self) -> u64 { self.step }
-    pub fn ascending(&self) -> bool { self.ascending }
+    pub fn start(&self) -> i64 {
+        self.start
+    }
+    pub fn end(&self) -> i64 {
+        self.end
+    }
+    pub fn step(&self) -> u64 {
+        self.step
+    }
+    pub fn ascending(&self) -> bool {
+        self.ascending
+    }
 
     pub fn len_u128(&self) -> u128 {
         if self.step == 0 {
@@ -224,10 +285,10 @@ pub struct SeqVal {
 
 /// One-shot shared stream handle. Every alias advances the same source.
 pub struct StreamCore {
-    pub kind: RefCell<StreamKind>,
-    pub pulling: Cell<bool>,
-    pub failed: Cell<bool>,
-    pub span: Span,
+    kind: RefCell<StreamKind>,
+    pulling: Cell<bool>,
+    failed: Cell<bool>,
+    span: Span,
 }
 
 pub enum StreamKind {
@@ -277,6 +338,19 @@ impl StreamCore {
             failed: Cell::new(false),
             span,
         })
+    }
+
+    pub fn span(&self) -> Span {
+        self.span
+    }
+    pub(crate) fn kind(&self) -> &RefCell<StreamKind> {
+        &self.kind
+    }
+    pub(crate) fn pulling(&self) -> &Cell<bool> {
+        &self.pulling
+    }
+    pub(crate) fn failed(&self) -> &Cell<bool> {
+        &self.failed
     }
 }
 
@@ -420,7 +494,7 @@ impl Value {
 
 impl Clearable for ListObj {
     fn clear_contents(&self) {
-        if let Ok(mut items) = self.items.try_borrow_mut() {
+        if let Ok(mut items) = self.items().try_borrow_mut() {
             items.clear();
         }
     }
@@ -435,7 +509,7 @@ impl Clearable for ListObj {
 
 impl Clearable for DictObj {
     fn clear_contents(&self) {
-        if let Ok(mut entries) = self.entries.try_borrow_mut() {
+        if let Ok(mut entries) = self.entries().try_borrow_mut() {
             entries.clear();
         }
     }
@@ -511,5 +585,15 @@ mod tests {
     fn range_new_rejects_zero_step() {
         assert!(RangeVal::new(1, 10, 0, true).is_none());
         assert!(RangeVal::new(1, 10, 1, true).is_some());
+    }
+
+    #[test]
+    fn list_dict_constructors_preserve_contents() {
+        let list = super::ListObj::new(vec![super::Value::Int(1), super::Value::Int(2)]);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.snapshot().len(), 2);
+        let dict = super::DictObj::new(vec![(super::Value::str("a"), super::Value::Int(1))]);
+        assert_eq!(dict.len(), 1);
+        assert_eq!(dict.snapshot().len(), 1);
     }
 }

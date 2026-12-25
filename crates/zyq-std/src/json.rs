@@ -507,7 +507,7 @@ impl JsonWriter {
                 }
                 self.seen.push(id);
                 let items = {
-                    let borrowed = obj.items.borrow();
+                    let borrowed = obj.items().borrow();
                     engine.check_memory_hint(
                         borrowed.len() * std::mem::size_of::<Value>(),
                         self.span,
@@ -552,7 +552,7 @@ impl JsonWriter {
                 }
                 self.seen.push(id);
                 let entries = {
-                    let borrowed = obj.entries.borrow();
+                    let borrowed = obj.entries().borrow();
                     engine.check_memory_hint(
                         borrowed.len() * std::mem::size_of::<(Value, Value)>(),
                         self.span,

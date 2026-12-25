@@ -270,10 +270,10 @@ impl Drop for Iter {
     fn drop(&mut self) {
         match &self.inner {
             IterInner::List { obj, .. } => {
-                obj.iterating.set(obj.iterating.get().saturating_sub(1));
+                obj.iterating().set(obj.iterating().get().saturating_sub(1));
             }
             IterInner::Dict { obj, .. } => {
-                obj.iterating.set(obj.iterating.get().saturating_sub(1));
+                obj.iterating().set(obj.iterating().get().saturating_sub(1));
             }
             _ => {}
         }

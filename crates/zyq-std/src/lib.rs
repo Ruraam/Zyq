@@ -172,8 +172,8 @@ fn overflow(span: Span) -> Diagnostic {
 
 fn len(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let length = match &args[0] {
-        Value::List(obj) => obj.items.borrow().len() as i64,
-        Value::Dict(obj) => obj.entries.borrow().len() as i64,
+        Value::List(obj) => obj.items().borrow().len() as i64,
+        Value::Dict(obj) => obj.entries().borrow().len() as i64,
         Value::Str(text) => text.chars as i64,
         Value::Range(range) => range.len_i64().ok_or_else(|| overflow(span))?,
         other => {
@@ -214,7 +214,7 @@ fn first(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
             .map(Value::Int)
             .ok_or_else(|| empty_error(span)),
         Value::List(obj) => obj
-            .items
+            .items()
             .borrow()
             .first()
             .cloned()
@@ -241,7 +241,7 @@ fn last(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
             .map(Value::Int)
             .ok_or_else(|| empty_error(span)),
         Value::List(obj) => obj
-            .items
+            .items()
             .borrow()
             .last()
             .cloned()
@@ -266,7 +266,7 @@ fn take(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     }
     match &args[1] {
         Value::List(obj) => {
-            let mut items = obj.items.borrow().clone();
+            let mut items = obj.items().borrow().clone();
             items.truncate(count_to_usize(n));
             Ok(engine.make_list(items))
         }
@@ -295,7 +295,7 @@ fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     }
     match &args[1] {
         Value::List(obj) => {
-            let items = obj.items.borrow().clone();
+            let items = obj.items().borrow().clone();
             let skip = count_to_usize(n).min(items.len());
             Ok(engine.make_list(items[skip..].to_vec()))
         }
@@ -344,7 +344,7 @@ fn sort(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
 fn reverse(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::List(obj) => {
-            let mut items = obj.items.borrow().clone();
+            let mut items = obj.items().borrow().clone();
             items.reverse();
             Ok(engine.make_list(items))
         }
@@ -470,7 +470,7 @@ fn map(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
     let func = &args[0];
     match &args[1] {
         Value::List(obj) => {
-            let items = obj.items.borrow().clone();
+            let items = obj.items().borrow().clone();
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 out.push(engine.call_value(func, vec![item], span)?);
@@ -499,7 +499,7 @@ fn filter(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
     let func = &args[0];
     match &args[1] {
         Value::List(obj) => {
-            let items = obj.items.borrow().clone();
+            let items = obj.items().borrow().clone();
             let mut out = Vec::new();
             for item in items {
                 let keep = engine.call_value(func, vec![item.clone()], span)?;
@@ -583,7 +583,7 @@ fn keys(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     match &args[0] {
         Value::Dict(obj) => {
             let keys: Vec<Value> = obj
-                .entries
+                .entries()
                 .borrow()
                 .iter()
                 .map(|(key, _)| key.clone())
@@ -599,7 +599,7 @@ fn values(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
     match &args[0] {
         Value::Dict(obj) => {
             let values: Vec<Value> = obj
-                .entries
+                .entries()
                 .borrow()
                 .iter()
                 .map(|(_, value)| value.clone())
@@ -614,7 +614,7 @@ fn values(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
 fn items(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::Dict(obj) => {
-            let entries = obj.entries.borrow().clone();
+            let entries = obj.entries().borrow().clone();
             let mut out = Vec::with_capacity(entries.len());
             for (index, (key, value)) in entries.into_iter().enumerate() {
                 if index > 0 && index % 256 == 0 {
@@ -648,7 +648,7 @@ fn copy(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     match &args[0] {
         Value::List(obj) => {
             let new = engine.make_list(Vec::new());
-            let items = obj.items.borrow().clone();
+            let items = obj.items().borrow().clone();
             let copied: Vec<Value> = items
                 .into_iter()
                 .map(|item| {
@@ -660,13 +660,13 @@ fn copy(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
                 })
                 .collect();
             if let Value::List(new_obj) = &new {
-                *new_obj.items.borrow_mut() = copied;
+                *new_obj.items().borrow_mut() = copied;
             }
             Ok(new)
         }
         Value::Dict(obj) => {
             let new = engine.make_dict(Vec::new())?;
-            let entries = obj.entries.borrow().clone();
+            let entries = obj.entries().borrow().clone();
             let mut copied = Vec::with_capacity(entries.len());
             for (key, value) in entries {
                 let key = if key.ptr_id() == root && matches!(key, Value::Dict(_)) {
@@ -682,7 +682,7 @@ fn copy(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
                 copied.push((key, value));
             }
             if let Value::Dict(new_obj) = &new {
-                *new_obj.entries.borrow_mut() = copied;
+                *new_obj.entries().borrow_mut() = copied;
             }
             Ok(new)
         }
@@ -702,8 +702,8 @@ fn append(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
 fn concat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match (&args[0], &args[1]) {
         (Value::List(a), Value::List(b)) => {
-            let mut items = a.items.borrow().clone();
-            items.extend(b.items.borrow().iter().cloned());
+            let mut items = a.items().borrow().clone();
+            items.extend(b.items().borrow().iter().cloned());
             Ok(engine.make_list(items))
         }
         (Value::Str(a), Value::Str(b)) => {
@@ -911,7 +911,7 @@ fn contains(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
             Ok(Value::Bool(text.text.contains(needle)))
         }
         Value::List(obj) => {
-            let items = obj.items.borrow().clone();
+            let items = obj.items().borrow().clone();
             for item in items {
                 if engine.values_equal(&args[1], &item, span)? {
                     return Ok(Value::Bool(true));

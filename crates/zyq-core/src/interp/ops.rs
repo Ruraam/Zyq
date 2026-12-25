@@ -155,7 +155,7 @@ impl Engine {
 
     pub(crate) fn known_len(&self, value: &Value) -> Option<u128> {
         match value {
-            Value::List(obj) => Some(obj.items.borrow().len() as u128),
+            Value::List(obj) => Some(obj.items().borrow().len() as u128),
             Value::Range(range) => Some(range.len_u128()),
             _ => None,
         }
@@ -374,8 +374,8 @@ impl Engine {
                 if seen.contains(&pair) {
                     return Ok(true);
                 }
-                let left_entries = a.entries.borrow().clone();
-                let right_entries = b.entries.borrow().clone();
+                let left_entries = a.entries().borrow().clone();
+                let right_entries = b.entries().borrow().clone();
                 if left_entries.len() != right_entries.len() {
                     return Ok(false);
                 }
@@ -454,8 +454,8 @@ impl Engine {
     ) -> Result<Value, Diagnostic> {
         match list {
             Value::List(obj) => {
-                guard_mutation(obj.iterating.get() > 0, span)?;
-                obj.items.borrow_mut().push(item);
+                guard_mutation(obj.iterating().get() > 0, span)?;
+                obj.items().borrow_mut().push(item);
                 Ok(list.clone())
             }
             other => Err(type_error(span, "a list", other.type_name())),

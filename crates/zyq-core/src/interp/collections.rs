@@ -58,7 +58,7 @@ impl Engine {
         match &base {
             Value::List(obj) => match &index {
                 Value::Int(i) => {
-                    let items = obj.items.borrow();
+                    let items = obj.items().borrow();
                     let len = items.len();
                     match resolve_index(*i, len) {
                         Some(index) => Ok(items[index].clone()),
@@ -181,10 +181,10 @@ impl Engine {
     ) -> Result<(), Diagnostic> {
         match &base {
             Value::List(obj) => {
-                guard_mutation(obj.iterating.get() > 0, span)?;
+                guard_mutation(obj.iterating().get() > 0, span)?;
                 match index {
                     Value::Int(i) => {
-                        let mut items = obj.items.borrow_mut();
+                        let mut items = obj.items().borrow_mut();
                         let len = items.len();
                         match resolve_index(i, len) {
                             Some(index) => {
@@ -198,9 +198,9 @@ impl Engine {
                 }
             }
             Value::Dict(obj) => {
-                guard_mutation(obj.iterating.get() > 0, span)?;
+                guard_mutation(obj.iterating().get() > 0, span)?;
                 self.validate_key(&index, span)?;
-                let entries = obj.entries.borrow().clone();
+                let entries = obj.entries().borrow().clone();
                 let mut position = None;
                 for (i, (key, _)) in entries.iter().enumerate() {
                     if key_identical(&index, key) {
@@ -210,9 +210,9 @@ impl Engine {
                 }
                 match position {
                     Some(i) => {
-                        obj.entries.borrow_mut()[i].1 = value;
+                        obj.entries().borrow_mut()[i].1 = value;
                     }
-                    None => obj.entries.borrow_mut().push((index, value)),
+                    None => obj.entries().borrow_mut().push((index, value)),
                 }
                 Ok(())
             }
@@ -221,7 +221,7 @@ impl Engine {
     }
 
     pub fn dict_lookup(&self, dict: &DictObj, key: &Value) -> Option<Value> {
-        let entries = dict.entries.borrow();
+        let entries = dict.entries().borrow();
         entries
             .iter()
             .find(|(candidate, _)| key_identical(key, candidate))
@@ -283,7 +283,7 @@ impl Engine {
         obj: &ListObj,
         span: Span,
     ) -> Result<Vec<Value>, Diagnostic> {
-        let len = obj.items.borrow().len();
+        let len = obj.items().borrow().len();
         self.check_memory_hint(len.saturating_mul(std::mem::size_of::<Value>()), span)?;
         let mut out: Vec<Value> = Vec::new();
         out.try_reserve_exact(len).map_err(|_| {
@@ -292,7 +292,7 @@ impl Engine {
         let mut index = 0usize;
         loop {
             let item = {
-                let items = obj.items.borrow();
+                let items = obj.items().borrow();
                 items.get(index).cloned()
             };
             let Some(item) = item else {

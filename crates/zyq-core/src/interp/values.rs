@@ -56,7 +56,7 @@ impl Engine {
                     HostValue::Cycle
                 } else {
                     seen.push(id);
-                    let entries = obj.entries.borrow().clone();
+                    let entries = obj.entries().borrow().clone();
                     let mut out = Vec::with_capacity(entries.len());
                     for (key, item) in &entries {
                         out.push((
@@ -126,7 +126,7 @@ impl Engine {
                     return Ok("{...}".to_string());
                 }
                 seen.push(id);
-                let entries = obj.entries.borrow().clone();
+                let entries = obj.entries().borrow().clone();
                 let mut parts = Vec::with_capacity(entries.len());
                 for (key, item) in &entries {
                     parts.push(format!(

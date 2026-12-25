@@ -84,7 +84,7 @@ pub(crate) fn quote_string(text: &str) -> String {
 }
 
 pub(crate) fn list_snapshot(obj: &ListObj) -> Vec<Value> {
-    obj.items.borrow().clone()
+    obj.items().borrow().clone()
 }
 
 pub(crate) fn slice_indices(
@@ -146,7 +146,7 @@ pub(crate) enum PullPlan {
 /// Inspects the shared stream state and reserves one pull. The borrow is
 /// released before any host read or user function call.
 pub(crate) fn stream_plan(core: &StreamCore) -> PullPlan {
-    let mut kind = core.kind.borrow_mut();
+    let mut kind = core.kind().borrow_mut();
     match &mut *kind {
         StreamKind::Host(_) => PullPlan::Host,
         StreamKind::Map { source, func } => PullPlan::Map {

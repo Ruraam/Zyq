@@ -9,14 +9,14 @@ impl Engine {
     pub(crate) fn make_iter(&mut self, value: &Value) -> Result<Iter, Diagnostic> {
         let inner = match value {
             Value::List(obj) => {
-                obj.iterating.set(obj.iterating.get() + 1);
+                obj.iterating().set(obj.iterating().get() + 1);
                 IterInner::List {
                     obj: obj.clone(),
                     index: 0,
                 }
             }
             Value::Dict(obj) => {
-                obj.iterating.set(obj.iterating.get() + 1);
+                obj.iterating().set(obj.iterating().get() + 1);
                 IterInner::Dict {
                     obj: obj.clone(),
                     index: 0,
@@ -80,7 +80,7 @@ impl Engine {
                 Ok(Some(Value::Int(value)))
             }
             IterInner::List { obj, index } => {
-                let item = obj.items.borrow().get(*index).cloned();
+                let item = obj.items().borrow().get(*index).cloned();
                 match item {
                     Some(item) => {
                         *index += 1;
@@ -90,7 +90,11 @@ impl Engine {
                 }
             }
             IterInner::Dict { obj, index } => {
-                let item = obj.entries.borrow().get(*index).map(|(key, _)| key.clone());
+                let item = obj
+                    .entries()
+                    .borrow()
+                    .get(*index)
+                    .map(|(key, _)| key.clone());
                 match item {
                     Some(item) => {
                         *index += 1;
@@ -279,15 +283,15 @@ impl Engine {
         &mut self,
         core: &Rc<StreamCore>,
     ) -> Result<Option<Value>, Diagnostic> {
-        if core.failed.get() {
-            return Err(stream_closed_error(core.span));
+        if core.failed().get() {
+            return Err(stream_closed_error(core.span()));
         }
-        self.tick(core.span)?;
+        self.tick(core.span())?;
         match self.stream_next_inner(core) {
             Ok(Some(value)) => Ok(Some(value)),
             Ok(None) => {
                 // Exhausted: release the source chain.
-                if let Ok(mut kind) = core.kind.try_borrow_mut() {
+                if let Ok(mut kind) = core.kind().try_borrow_mut() {
                     *kind = StreamKind::Closed;
                 }
                 Ok(None)
@@ -296,11 +300,11 @@ impl Engine {
                 // Any error poisons the derived stream and releases its
                 // resources; later pulls are E_STREAM_CLOSED. Never
                 // overwrite an existing span.
-                core.failed.set(true);
-                if let Ok(mut kind) = core.kind.try_borrow_mut() {
+                core.failed().set(true);
+                if let Ok(mut kind) = core.kind().try_borrow_mut() {
                     *kind = StreamKind::Closed;
                 }
-                Err(diagnostic.localize(core.span))
+                Err(diagnostic.localize(core.span()))
             }
         }
     }
@@ -313,18 +317,18 @@ impl Engine {
             PullPlan::Done => Ok(None),
             PullPlan::Host => self.stream_next_host(core),
             PullPlan::Map { source, func } => match self.next_stream_value(&source)? {
-                Some(value) => self.call_value(&func, vec![value], core.span).map(Some),
+                Some(value) => self.call_value(&func, vec![value], core.span()).map(Some),
                 None => Ok(None),
             },
             PullPlan::Filter { source, func } => loop {
                 let Some(value) = self.next_stream_value(&source)? else {
                     return Ok(None);
                 };
-                match self.call_value(&func, vec![value.clone()], core.span)? {
+                match self.call_value(&func, vec![value.clone()], core.span())? {
                     Value::Bool(true) => return Ok(Some(value)),
                     Value::Bool(false) => {}
                     other => {
-                        return Err(type_error(core.span, "a bool", other.type_name()));
+                        return Err(type_error(core.span(), "a bool", other.type_name()));
                     }
                 }
             },
@@ -343,8 +347,8 @@ impl Engine {
                     PullPlan::Value(value) => return Ok(Some(value)),
                     PullPlan::Flatten { source } => match self.next_stream_value(&source)? {
                         Some(Value::List(obj)) => {
-                            let items = self.snapshot_budgeted(&obj, core.span)?;
-                            if let Ok(mut kind) = core.kind.try_borrow_mut() {
+                            let items = self.snapshot_budgeted(&obj, core.span())?;
+                            if let Ok(mut kind) = core.kind().try_borrow_mut() {
                                 if let StreamKind::Flatten { pending, index, .. } = &mut *kind {
                                     *pending = items;
                                     *index = 0;
@@ -358,7 +362,7 @@ impl Engine {
                         return Err(runtime_error(
                             codes::INTERNAL,
                             "inconsistent flatten plan",
-                            core.span,
+                            core.span(),
                         ));
                     }
                 }
@@ -372,7 +376,7 @@ impl Engine {
                     _ => Err(runtime_error(
                         codes::LENGTH,
                         "length mismatch between zip operands",
-                        core.span,
+                        core.span(),
                     )),
                 }
             }
@@ -382,7 +386,7 @@ impl Engine {
                         Err(runtime_error(
                             codes::OVERFLOW,
                             "enumerate index overflow",
-                            core.span,
+                            core.span(),
                         ))
                     } else {
                         Ok(Some(self.alloc_list(vec![Value::Int(index as i64), item])))
@@ -391,15 +395,15 @@ impl Engine {
                 None => Ok(None),
             },
             PullPlan::Iter => {
-                if core.pulling.replace(true) {
+                if core.pulling().replace(true) {
                     return Err(runtime_error(
                         codes::REENTRANT,
                         "stream is already being pulled",
-                        core.span,
+                        core.span(),
                     ));
                 }
                 let mut taken = {
-                    let mut kind = core.kind.borrow_mut();
+                    let mut kind = core.kind().borrow_mut();
                     match &mut *kind {
                         StreamKind::Iter { iter } => iter.take(),
                         _ => None,
@@ -410,13 +414,13 @@ impl Engine {
                     None => Ok(None),
                 };
                 if let Ok(Some(_)) = &result {
-                    if let Ok(mut kind) = core.kind.try_borrow_mut() {
+                    if let Ok(mut kind) = core.kind().try_borrow_mut() {
                         if let StreamKind::Iter { iter } = &mut *kind {
                             *iter = taken;
                         }
                     }
                 }
-                core.pulling.set(false);
+                core.pulling().set(false);
                 result
             }
         }
@@ -437,36 +441,36 @@ impl Engine {
         &mut self,
         core: &Rc<StreamCore>,
     ) -> Result<Option<Value>, Diagnostic> {
-        if core.pulling.replace(true) {
+        if core.pulling().replace(true) {
             return Err(runtime_error(
                 codes::REENTRANT,
                 "stream is already being pulled",
-                core.span,
+                core.span(),
             ));
         }
-        let kind = core.kind.replace(StreamKind::Closed);
+        let kind = core.kind().replace(StreamKind::Closed);
         let result = match kind {
             StreamKind::Host(mut source) => match source.next_line() {
                 Ok(Some(line)) => {
-                    core.kind.replace(StreamKind::Host(source));
+                    core.kind().replace(StreamKind::Host(source));
                     Ok(Some(Value::str(line)))
                 }
                 Ok(None) => Ok(None),
                 Err(diagnostic) => {
-                    core.failed.set(true);
-                    Err(diagnostic.localize(core.span))
+                    core.failed().set(true);
+                    Err(diagnostic.localize(core.span()))
                 }
             },
             other => {
-                core.kind.replace(other);
+                core.kind().replace(other);
                 Err(runtime_error(
                     codes::INTERNAL,
                     "stream chain is inconsistent",
-                    core.span,
+                    core.span(),
                 ))
             }
         };
-        core.pulling.set(false);
+        core.pulling().set(false);
         result
     }
 
