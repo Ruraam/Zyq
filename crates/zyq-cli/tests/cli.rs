@@ -2332,3 +2332,163 @@ fn d4_bis_limits_apply_to_script_files() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "1000000\n");
 }
+
+// ---------------------------------------------------------------------------
+// Bash compatibility mode
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bash_command_executes_and_returns_run_shape() {
+    let out = zyq(&[
+        "--allow-all",
+        "-e",
+        r#"r=bash("printf out; printf err 1>&2; exit 7"); >r["code"], r["out"], r["err"]"#,
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "7 out err\n");
+}
+
+#[test]
+fn bash_file_executes_script_with_separated_args() {
+    let dir = std::env::temp_dir().join(format!("zyq-bash-mainline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("legacy.sh");
+    std::fs::write(&script, "printf '%s|' \"$1\" \"$2\" \"$3\"\n").unwrap();
+    let prog = format!(
+        r#"r=bash_file("{}", ["a b", "$HOME;echo pwn", "-n"]); >r["code"], r["out"]"#,
+        script.display()
+    );
+    let out = zyq(&["--allow-all", "-e", &prog]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "0 a b|$HOME;echo pwn|-n|\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bash_file_handles_path_starting_with_dash() {
+    let dir = std::env::temp_dir().join(format!("zyq-bash-dash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("-script.sh");
+    std::fs::write(&script, "printf ok\n").unwrap();
+    let prog = format!(r#"r=bash_file("{}"); >r["out"]"#, script.display());
+    let out = zyq(&["--allow-all", "-e", &prog]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bash_available_true_when_bash_present() {
+    let out = zyq(&["--allow-all", "-e", r#">bash_available()"#]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n");
+}
+
+#[test]
+fn bash_requires_process_run_permission() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", r#"bash("echo hi")"#])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+}
+
+#[test]
+fn bash_available_does_not_bypass_permission_policy() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", r#"bash_available()"#])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+}
+
+#[test]
+fn bash_denied_by_manifest_restriction() {
+    let dir = std::env::temp_dir().join(format!("zyq-bash-manifest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("prog.manifest");
+    std::fs::write(&manifest, "fs.read\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--allow-all",
+            "-e",
+            r#"bash("echo hi")"#,
+        ])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bash_deny_flag_has_priority() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--deny",
+            "process.run",
+            "-e",
+            r#"bash("echo hi")"#,
+        ])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+}
+
+#[test]
+fn bash_missing_interpreter_reports_launch_error() {
+    let dir = std::env::temp_dir().join(format!("zyq-bash-missing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Run with a PATH that has no bash
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--allow-all", "-e", r#"r=bash("echo hi"); >r["code"]"#])
+        .env("PATH", dir.to_str().unwrap())
+        .output()
+        .expect("run zyq");
+    // either cannot run bash => IO error, or bash_available false case tested separately;
+    // we assert it's a clean runtime error (no panic/crash)
+    let err = String::from_utf8_lossy(&out.stderr);
+    let ok = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.code() == Some(1) || out.status.code() == Some(0),
+        "stderr: {err} stdout: {ok}"
+    );
+    assert!(
+        err.contains("E_IO") || err.contains("cannot run"),
+        "stderr: {err} stdout: {ok}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

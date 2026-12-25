@@ -723,3 +723,143 @@ fn d3_materializations_are_accounted() {
         codes::MEMORY
     );
 }
+
+// ---------------------------------------------------------------------------
+// Bash compatibility mode
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bash_requires_process_capability() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &[]);
+    let error = eval(engine, r#"bash("echo hi")"#).unwrap_err();
+    assert_eq!(error.code, codes::CAPABILITY);
+}
+
+#[test]
+fn bash_file_requires_process_capability() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &[]);
+    let error = eval(engine, r#"bash_file("script.sh", [])"#).unwrap_err();
+    assert_eq!(error.code, codes::CAPABILITY);
+}
+
+#[test]
+fn bash_available_requires_process_capability() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &[]);
+    let error = eval(engine, r#"bash_available()"#).unwrap_err();
+    assert_eq!(error.code, codes::CAPABILITY);
+}
+
+#[test]
+fn bash_returns_run_shaped_output() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &[Capability::Process]);
+    assert_eq!(
+        eval(
+            engine,
+            r#"r=bash("echo hi"); >r["out"], r["err"], r["code"], r["truncated"]"#
+        )
+        .unwrap(),
+        "bash|-c|echo hi err 3 true"
+    );
+}
+
+#[test]
+fn bash_file_passes_args_without_shell_interpolation() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &[Capability::Process]);
+    assert_eq!(
+        eval(
+            engine,
+            r#"r=bash_file("legacy script.sh", ["a b", "$HOME", "semi;colon", "--flag"]); >r["out"]"#
+        )
+        .unwrap(),
+        "bash|--|legacy script.sh|a b|$HOME|semi;colon|--flag"
+    );
+}
+
+#[test]
+fn bash_file_defaults_to_no_args() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &[Capability::Process]);
+    assert_eq!(
+        eval(engine, r#"r=bash_file("script.sh"); >r["out"]"#).unwrap(),
+        "bash|--|script.sh"
+    );
+}
+
+struct NoBashHost;
+impl Host for NoBashHost {
+    fn stdin_lines(&mut self) -> Result<Box<dyn LineSource>, Diagnostic> {
+        unimplemented!()
+    }
+    fn open_lines(&mut self, _path: &str) -> Result<Box<dyn LineSource>, Diagnostic> {
+        unimplemented!()
+    }
+    fn read_file(&mut self, _path: &str) -> Result<String, Diagnostic> {
+        unimplemented!()
+    }
+    fn write_file(&mut self, _path: &str, _data: &str) -> Result<(), Diagnostic> {
+        unimplemented!()
+    }
+    fn append_file(&mut self, _path: &str, _data: &str) -> Result<(), Diagnostic> {
+        unimplemented!()
+    }
+    fn list_dir(&mut self, _path: &str) -> Result<Vec<String>, Diagnostic> {
+        unimplemented!()
+    }
+    fn env_var(&mut self, _name: &str) -> Result<Option<String>, Diagnostic> {
+        unimplemented!()
+    }
+    fn path_exists(&mut self, _path: &str) -> Result<bool, Diagnostic> {
+        unimplemented!()
+    }
+    fn path_is_file(&mut self, _path: &str) -> Result<bool, Diagnostic> {
+        unimplemented!()
+    }
+    fn path_is_dir(&mut self, _path: &str) -> Result<bool, Diagnostic> {
+        unimplemented!()
+    }
+    fn run_process(&mut self, argv: &[String]) -> Result<ProcessOutput, Diagnostic> {
+        if argv.first().map(String::as_str) == Some("bash") {
+            return Err(Diagnostic::runtime(
+                codes::IO,
+                "cannot run `bash`: No such file or directory",
+                Span::default(),
+            )
+            .recoverable());
+        }
+        Ok(ProcessOutput {
+            code: Some(0),
+            signal: None,
+            out: String::new(),
+            err: String::new(),
+            truncated: false,
+        })
+    }
+}
+
+#[test]
+fn bash_available_false_when_bash_missing() {
+    let mut engine = Engine::new();
+    install(&mut engine);
+    engine.grant_capabilities([Capability::Process]);
+    engine.set_host(Box::new(NoBashHost));
+    let outcome = engine.run(r#">bash_available()"#).unwrap();
+    let mut lines = engine.emitted_lines();
+    if let Some(value) = outcome.last_value {
+        if !matches!(value, Value::None) {
+            lines.push(engine.format_value(&value).unwrap());
+        }
+    }
+    assert_eq!(lines.join("\n"), "false");
+}
+
+#[test]
+fn bash_available_true_when_bash_runs() {
+    let state = Rc::new(RefCell::new(MemoryState::default()));
+    let engine = make_engine(&state, &[Capability::Process]);
+    assert_eq!(eval(engine, r#">bash_available()"#).unwrap(), "true");
+}

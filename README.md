@@ -204,6 +204,26 @@ cargo build --release
 # 14
 ```
 
+## Bash compatibility mode
+
+Zyq stays the main language. For legacy scripts or Bash-only operations, Zyq can call an external Bash interpreter explicitly (`process.run` capability required, no dangerous argument concatenation for `bash_file`):
+
+```zyq
+r = bash("echo Hello")
+>r["out"]
+
+r = bash_file("legacy-script.sh", ["arg1", "arg2"])
+>r["code"]
+
+>bash_available()
+```
+
+- `bash(command)` runs `bash -c <command>` (explicit shell execution).
+- `bash_file(path, args)` runs `bash -- <path> <args...>` (args passed as argv, no shell interpolation).
+- `bash_available()` reports whether `bash` can be launched.
+- All three require `process.run` and return the same shape as `run()` (`code`, `out`, `err`, and `signal`/`truncated` when applicable).
+- Bash is an external interpreter and may not be available on every platform.
+
 ## Features
 
 - Scalars, strings, lists, dictionaries, ranges, lazy sequences, and one-shot streams

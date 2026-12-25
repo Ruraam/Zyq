@@ -152,3 +152,16 @@ pas un plafond.
 | D6-03 | script `.zyq` mordant | `d4_bis_limits_apply_to_script_files` : script `count(1..1000000)` sous `--fuel 4` / `--deadline 1`, puis sans limite | `E_FUEL`/`E_DEADLINE` code 1 avec limites, `1000000` sans limite |
 | D6-04 | découpage `interp` | suite complète | 311 tests inchangés, aucun supprimé ni affaibli |
 | D6-05 | échéance expirée dès le retour du lancement (D6-bis) | `--run-timeout 0` sur `run(["true"])` dans `d4_run_timeout_releases_resources` | `E_TIMEOUT` déterministe (statut de fin non accepté après expiration), récupérable par `??` |
+
+## Bash compatibility mode (process.run)
+
+- [x] `bash(command)` executes via `bash -c` and returns run()-shaped output (`code/out/err`, plus `signal`/`truncated` when applicable).
+- [x] `bash_file(path,args)` executes via `bash -- <path> <args...>` (args passed separately, no shell interpolation).
+- [x] `bash_available()` reports Bash launchability.
+- [x] All three require `process.run` capability (denied without permission).
+- [x] `bash_available()` does not bypass permission policy.
+- [x] Manifest restriction denies bash when `process.run` is not granted.
+- [x] `--deny process.run` takes priority over allow-all.
+- [x] Arguments with spaces/special chars preserved; path starting with `-` handled (`bash --`).
+- [x] Non-zero exit code and stderr are preserved.
+- [x] Missing Bash interpreter yields clean launch error (`E_IO`); `bash_available()` returns false in that case.
