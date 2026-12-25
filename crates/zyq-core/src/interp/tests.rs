@@ -1023,3 +1023,42 @@ mod lot4_tests {
         assert_eq!(engine.temporary_bytes(), 0);
     }
 }
+
+#[test]
+fn format_depth_limit_reports_error() {
+    // Build nested lists deeper than MAX_VALUE_DEPTH.
+    let mut value = Value::Int(1);
+    let mut engine = Engine::new();
+    for _ in 0..140 {
+        value = engine.make_list(vec![value]);
+    }
+    let err = engine.format_value(&value).unwrap_err();
+    assert_eq!(err.code, codes::DEPTH);
+}
+
+#[test]
+fn engine_usable_after_memory_error_during_format() {
+    let mut engine = Engine::new();
+    // Force memory failure during formatting by setting a tiny limit.
+    engine.set_memory_limit(Some(64));
+    let big = engine.make_list((0..200).map(Value::Int).collect());
+    let err = engine.format_value(&big).unwrap_err();
+    assert_eq!(err.code, codes::MEMORY);
+    // Engine should still answer simple requests after the error.
+    engine.set_memory_limit(None);
+    let out = engine.eval_source("1+1").unwrap();
+    assert!(matches!(out, EvalOutcome::Value(Value::Int(2))));
+}
+
+#[test]
+fn engine_usable_after_fuel_error_during_format() {
+    let mut engine = Engine::new();
+    let big = engine.make_list((0..5000).map(Value::Int).collect());
+    engine.set_fuel(10);
+    let err = engine.format_value(&big).unwrap_err();
+    assert_eq!(err.code, codes::FUEL);
+    // Reset fuel and ensure engine is usable.
+    engine.set_fuel(u64::MAX);
+    let out = engine.eval_source("2+2").unwrap();
+    assert!(matches!(out, EvalOutcome::Value(Value::Int(4))));
+}

@@ -2822,3 +2822,22 @@ fn fuel_limits_formatting_work() {
         "stderr: {err}"
     );
 }
+
+#[test]
+fn deadline_interrupts_formatting_work() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--deadline",
+            "1",
+            "-e",
+            "a=split(repeat(\"a\",5000),\"a\")\n>str(a)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_DEADLINE") || err.to_lowercase().contains("deadline"),
+        "stderr: {err}"
+    );
+}

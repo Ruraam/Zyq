@@ -130,9 +130,11 @@ impl Engine {
                     seen.push(id);
                     let items = list_snapshot(obj);
                     let mut out = String::from("[");
+                    *estimated = estimated.saturating_add(1);
                     for (i, item) in items.iter().enumerate() {
                         if i > 0 {
                             out.push_str(", ");
+                            *estimated = estimated.saturating_add(2);
                         }
                         if i % 64 == 0 {
                             self.checkpoint(Span::default())?;
@@ -145,6 +147,7 @@ impl Engine {
                     }
                     seen.pop();
                     out.push(']');
+                    *estimated = estimated.saturating_add(1);
                     out
                 }
             }
@@ -156,9 +159,11 @@ impl Engine {
                     seen.push(id);
                     let entries = obj.entries().borrow().clone();
                     let mut out = String::from("{");
+                    *estimated = estimated.saturating_add(1);
                     for (i, (key, item)) in entries.iter().enumerate() {
                         if i > 0 {
                             out.push_str(", ");
+                            *estimated = estimated.saturating_add(2);
                         }
                         if i % 64 == 0 {
                             self.checkpoint(Span::default())?;
@@ -170,11 +175,15 @@ impl Engine {
                         let v =
                             self.format_inner_budgeted(item, seen, true, depth + 1, estimated)?;
                         out.push_str(&k);
+                        *estimated = estimated.saturating_add(k.len());
                         out.push_str(": ");
+                        *estimated = estimated.saturating_add(2);
                         out.push_str(&v);
+                        *estimated = estimated.saturating_add(v.len());
                     }
                     seen.pop();
                     out.push('}');
+                    *estimated = estimated.saturating_add(1);
                     out
                 }
             }
@@ -188,10 +197,12 @@ impl Engine {
                     seen.push(id);
                     let mut iter = self.make_iter(value)?;
                     let mut out = String::from("[");
+                    *estimated = estimated.saturating_add(1);
                     let mut i = 0usize;
                     while let Some(item) = self.next_item(&mut iter)? {
                         if i > 0 {
                             out.push_str(", ");
+                            *estimated = estimated.saturating_add(2);
                         }
                         if i % 64 == 0 {
                             self.checkpoint(Span::default())?;
@@ -205,6 +216,7 @@ impl Engine {
                     }
                     seen.pop();
                     out.push(']');
+                    *estimated = estimated.saturating_add(1);
                     out
                 }
             }
