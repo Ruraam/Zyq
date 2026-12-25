@@ -1401,12 +1401,23 @@ impl Host for CliHost {
             .spawn()
             .map_err(|error| io_error("cannot run", program, &error))?;
         let child_pid = child.id();
-        let stdout = child.stdout.take().ok_or_else(|| {
-            Diagnostic::runtime(codes::INTERNAL, "child stdout unavailable", Span::default())
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            Diagnostic::runtime(codes::INTERNAL, "child stderr unavailable", Span::default())
-        })?;
+        let Some(stdout) = child.stdout.take() else {
+            let _reap = cleanup_child(&mut child, child_pid, true);
+            return Err(Diagnostic::runtime(
+                codes::INTERNAL,
+                "child stdout unavailable",
+                Span::default(),
+            ));
+        };
+        let Some(stderr) = child.stderr.take() else {
+            drop(stdout);
+            let _reap = cleanup_child(&mut child, child_pid, true);
+            return Err(Diagnostic::runtime(
+                codes::INTERNAL,
+                "child stderr unavailable",
+                Span::default(),
+            ));
+        };
         let (out_tx, out_rx) = std::sync::mpsc::channel();
         let (err_tx, err_rx) = std::sync::mpsc::channel();
         let out_handle = std::thread::Builder::new()
@@ -1617,7 +1628,7 @@ fn recv_reader(
 /// `limit` is only used for the timeout message.
 fn wait_with_timeout(
     child: &mut std::process::Child,
-    child_pid: u32,
+    _child_pid: u32,
     deadline: Option<std::time::Instant>,
     limit: std::time::Duration,
     program: &str,
@@ -1625,12 +1636,10 @@ fn wait_with_timeout(
 ) -> Result<std::process::ExitStatus, Diagnostic> {
     loop {
         if let Some(diag) = cancel() {
-            let _reap = cleanup_child(child, child_pid, false);
             return Err(diag);
         }
         if let Some(deadline) = deadline {
             if std::time::Instant::now() >= deadline {
-                let _reap = cleanup_child(child, child_pid, false);
                 return Err(timeout_diagnostic(limit));
             }
         }
@@ -1644,7 +1653,6 @@ fn wait_with_timeout(
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             Err(error) => {
-                let _reap = cleanup_child(child, child_pid, false);
                 return Err(io_error("cannot wait for", program, &error));
             }
         }
