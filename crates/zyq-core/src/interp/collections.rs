@@ -116,7 +116,7 @@ impl Engine {
                     match resolve_index(*i, len) {
                         Some(index) => {
                             let c = text.text.chars().nth(index).unwrap_or_default();
-                            Ok(Value::str(c.to_string()))
+                            self.make_str_checked(c.to_string(), span)
                         }
                         None => Err(index_error(span, *i, len as u128)),
                     }
@@ -128,7 +128,7 @@ impl Engine {
                     for i in selected {
                         out.push(chars[i]);
                     }
-                    Ok(Value::str(out))
+                    self.make_str_checked(out, span)
                 }
                 other => Err(type_error(span, "an int or range", other.type_name())),
             },

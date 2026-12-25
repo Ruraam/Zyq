@@ -638,7 +638,7 @@ fn serialize(
     let mut out = String::new();
     let mut writer = JsonWriter::new(span);
     writer.write_value(engine, &args[0], &mut out, 0, pretty, 0)?;
-    Ok(Value::str(out))
+    engine.make_str_checked(out, span)
 }
 
 fn to_json(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

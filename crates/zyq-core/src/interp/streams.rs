@@ -108,7 +108,8 @@ impl Engine {
                 match rest.chars().next() {
                     Some(c) => {
                         *offset += c.len_utf8();
-                        Ok(Some(Value::str(c.to_string())))
+                        let v = self.make_str_checked(c.to_string(), Span::default())?;
+                        Ok(Some(v))
                     }
                     None => Ok(None),
                 }

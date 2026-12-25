@@ -219,12 +219,10 @@ fn first(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
             .first()
             .cloned()
             .ok_or_else(|| empty_error(span)),
-        Value::Str(text) => text
-            .text
-            .chars()
-            .next()
-            .map(|c| Value::str(c.to_string()))
-            .ok_or_else(|| empty_error(span)),
+        Value::Str(text) => {
+            let c = text.text.chars().next().ok_or_else(|| empty_error(span))?;
+            engine.make_str_checked(c.to_string(), span)
+        }
         other => {
             let mut iter = engine.iterate(other)?;
             engine
@@ -246,12 +244,14 @@ fn last(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
             .last()
             .cloned()
             .ok_or_else(|| empty_error(span)),
-        Value::Str(text) => text
-            .text
-            .chars()
-            .next_back()
-            .map(|c| Value::str(c.to_string()))
-            .ok_or_else(|| empty_error(span)),
+        Value::Str(text) => {
+            let c = text
+                .text
+                .chars()
+                .next_back()
+                .ok_or_else(|| empty_error(span))?;
+            engine.make_str_checked(c.to_string(), span)
+        }
         other => {
             let items = collect(engine, other, span)?;
             items.into_iter().last().ok_or_else(|| empty_error(span))
@@ -270,12 +270,11 @@ fn take(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
             items.truncate(count_to_usize(n));
             Ok(engine.make_list(items))
         }
-        Value::Str(text) => Ok(Value::str(
-            text.text
-                .chars()
-                .take(count_to_usize(n))
-                .collect::<String>(),
-        )),
+        Value::Str(text) => {
+            let out: String = text.text.chars().take(count_to_usize(n)).collect();
+            engine.check_memory_hint(out.len(), span)?;
+            engine.make_str_checked(out, span)
+        }
         source @ Value::Stream(_) => Ok(engine.stream_take(source.clone(), n, span)),
         source @ (Value::Range(_) | Value::Seq(_)) => Ok(engine.make_seq(
             SeqKind::Take {
@@ -299,12 +298,11 @@ fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
             let skip = count_to_usize(n).min(items.len());
             Ok(engine.make_list(items[skip..].to_vec()))
         }
-        Value::Str(text) => Ok(Value::str(
-            text.text
-                .chars()
-                .skip(count_to_usize(n))
-                .collect::<String>(),
-        )),
+        Value::Str(text) => {
+            let out: String = text.text.chars().skip(count_to_usize(n)).collect();
+            engine.check_memory_hint(out.len(), span)?;
+            engine.make_str_checked(out, span)
+        }
         source @ Value::Stream(_) => Ok(engine.stream_drop(source.clone(), n, span)),
         source @ (Value::Range(_) | Value::Seq(_)) => Ok(engine.make_seq(
             SeqKind::Drop {
@@ -702,8 +700,12 @@ fn append(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
 fn concat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match (&args[0], &args[1]) {
         (Value::List(a), Value::List(b)) => {
-            let mut items = a.items().borrow().clone();
-            items.extend(b.items().borrow().iter().cloned());
+            let a_items = a.items().borrow().clone();
+            let b_items = b.items().borrow();
+            let total = a_items.len().saturating_add(b_items.len());
+            engine.check_memory_hint(total.saturating_mul(std::mem::size_of::<Value>()), span)?;
+            let mut items = a_items;
+            items.extend(b_items.iter().cloned());
             Ok(engine.make_list(items))
         }
         (Value::Str(a), Value::Str(b)) => {
@@ -727,8 +729,9 @@ fn type_of(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
     engine.make_str_checked(args[0].type_name(), span)
 }
 
-fn str_of(engine: &mut Engine, args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(engine.format_value(&args[0])?))
+fn str_of(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let s = engine.format_value(&args[0])?;
+    engine.make_str_checked(s, span)
 }
 
 fn truncate_float(value: f64, span: Span) -> Result<i64, Diagnostic> {
@@ -941,7 +944,7 @@ fn copy_result(engine: &mut Engine, text: &str, span: Span) -> Result<Value, Dia
             engine.checkpoint(span)?;
         }
     }
-    Ok(Value::str(out))
+    engine.make_str_checked(out, span)
 }
 
 fn trim_start(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -1045,7 +1048,7 @@ fn basename(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
 fn dirname(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let text = string_arg(&args[0], span)?;
     if text.is_empty() {
-        return Ok(Value::str("."));
+        return engine.make_str_checked(".", span);
     }
     let bytes = text.as_bytes();
     let mut work = 0usize;
@@ -1122,7 +1125,7 @@ fn join_path(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, D
             charge(engine, &mut work, c.len_utf8(), span)?;
         }
     }
-    Ok(Value::str(out))
+    engine.make_str_checked(out, span)
 }
 
 fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

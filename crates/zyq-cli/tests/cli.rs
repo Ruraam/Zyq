@@ -2749,3 +2749,37 @@ fn deadline_interrupts_expensive_native_work() {
         "stderr: {err}"
     );
 }
+
+#[test]
+fn memory_limit_catches_large_string_concat() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--memory",
+            "20000",
+            "-e",
+            "a=repeat(\"a\",20000)\nb=repeat(\"b\",20000)\nc=a+b\n>len(c)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.to_lowercase().contains("memory"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn memory_error_is_reported_cleanly() {
+    let script = "big = repeat(\"a\", 200000)\n> len(big)";
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--memory", "5000", "-e", script])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.to_lowercase().contains("memory"),
+        "stderr: {err}"
+    );
+}

@@ -252,7 +252,8 @@ impl Engine {
                         }
                     }
                 }
-                Ok(Value::str(text))
+                self.make_str_checked(text, expr.span)
+                    .map_err(Signal::Error)
             }
             ExprKind::Ident(name) => match lookup(env, name) {
                 Some(value) => Ok(value),
