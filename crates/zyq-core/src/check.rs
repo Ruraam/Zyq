@@ -34,7 +34,11 @@ struct Checker<'a> {
     function_depth: usize,
     loop_depth: usize,
     diagnostics: Vec<Diagnostic>,
-    deferred_captures: Vec<(String, Span)>,
+    /// Unresolved captures per nested function (lexical). Top-level deferred
+    /// captures (forward refs to names declared later at top level) live in
+    /// `pending_top_level`.
+    capture_stack: Vec<Vec<(String, Span)>>,
+    pending_top_level: Vec<(String, Span)>,
     all_declared: HashSet<String>,
     globals: &'a HashSet<String>,
     capabilities: Option<&'a HashSet<Capability>>,
@@ -49,7 +53,8 @@ pub fn check_program(program: &Program, options: &CheckOptions<'_>) -> Vec<Diagn
         function_depth: 0,
         loop_depth: 0,
         diagnostics: Vec::new(),
-        deferred_captures: Vec::new(),
+        capture_stack: Vec::new(),
+        pending_top_level: Vec::new(),
         all_declared: HashSet::new(),
         globals: options.globals,
         capabilities: options.capabilities,
@@ -60,11 +65,15 @@ pub fn check_program(program: &Program, options: &CheckOptions<'_>) -> Vec<Diagn
     for stmt in &program.stmts {
         checker.check_stmt(stmt);
     }
-    // A function body may capture a name declared later (closures capture by
-    // reference); only names declared nowhere are errors.
-    let deferred = std::mem::take(&mut checker.deferred_captures);
+    // Top-level deferred captures may refer to names declared later at top level.
+    let top_level: HashSet<String> = checker
+        .scopes
+        .first()
+        .map(|s| s.keys().cloned().collect())
+        .unwrap_or_default();
+    let deferred = std::mem::take(&mut checker.pending_top_level);
     for (name, span) in deferred {
-        if !checker.all_declared.contains(&name) && !checker.globals.contains(&name) {
+        if !top_level.contains(&name) && !checker.globals.contains(&name) {
             checker.diagnostics.push(Diagnostic::runtime(
                 codes::UNDEFINED,
                 format!("undefined name `{name}`"),
@@ -126,7 +135,11 @@ impl Checker<'_> {
             return;
         }
         if self.function_depth > 0 {
-            self.deferred_captures.push((name.to_string(), span));
+            if let Some(frame) = self.capture_stack.last_mut() {
+                frame.push((name.to_string(), span));
+            } else {
+                self.pending_top_level.push((name.to_string(), span));
+            }
             return;
         }
         self.diagnostics.push(Diagnostic::runtime(
@@ -173,11 +186,28 @@ impl Checker<'_> {
                     self.declare(param, false);
                 }
                 self.function_depth += 1;
+                self.capture_stack.push(Vec::new());
                 let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
                 self.check_body(body);
                 self.loop_depth = saved_loop_depth;
+                let captures = self.capture_stack.pop().unwrap_or_default();
                 self.function_depth -= 1;
                 self.scopes.pop();
+                for (name, span) in captures {
+                    if self.lookup(&name).is_some() || self.globals.contains(&name) {
+                        continue;
+                    }
+                    if self.function_depth > 0 {
+                        if let Some(parent) = self.capture_stack.last_mut() {
+                            parent.push((name, span));
+                        } else {
+                            self.pending_top_level.push((name, span));
+                        }
+                    } else {
+                        // Defer to end of program: may be a forward ref to top-level name.
+                        self.pending_top_level.push((name, span));
+                    }
+                }
             }
             StmtKind::If {
                 cond,
@@ -292,11 +322,27 @@ impl Checker<'_> {
                     self.declare(param, false);
                 }
                 self.function_depth += 1;
+                self.capture_stack.push(Vec::new());
                 let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
                 self.check_body(body);
                 self.loop_depth = saved_loop_depth;
+                let captures = self.capture_stack.pop().unwrap_or_default();
                 self.function_depth -= 1;
                 self.scopes.pop();
+                for (name, span) in captures {
+                    if self.lookup(&name).is_some() || self.globals.contains(&name) {
+                        continue;
+                    }
+                    if self.function_depth > 0 {
+                        if let Some(parent) = self.capture_stack.last_mut() {
+                            parent.push((name, span));
+                        } else {
+                            self.pending_top_level.push((name, span));
+                        }
+                    } else {
+                        self.pending_top_level.push((name, span));
+                    }
+                }
             }
             ExprKind::Unary { operand, .. } => self.check_expr(operand),
             ExprKind::Binary { lhs, rhs, .. } => {

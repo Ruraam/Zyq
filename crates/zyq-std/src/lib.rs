@@ -825,16 +825,25 @@ fn string_arg(value: &Value, span: Span) -> Result<&str, Diagnostic> {
     }
 }
 
-fn upper(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(string_arg(&args[0], span)?.to_uppercase()))
+fn upper(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let s = string_arg(&args[0], span)?;
+    engine.checkpoint(span)?;
+    engine.check_memory_hint(s.len(), span)?;
+    Ok(Value::str(s.to_uppercase()))
 }
 
-fn lower(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(string_arg(&args[0], span)?.to_lowercase()))
+fn lower(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let s = string_arg(&args[0], span)?;
+    engine.checkpoint(span)?;
+    engine.check_memory_hint(s.len(), span)?;
+    Ok(Value::str(s.to_lowercase()))
 }
 
-fn trim(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(string_arg(&args[0], span)?.trim()))
+fn trim(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let s = string_arg(&args[0], span)?;
+    engine.checkpoint(span)?;
+    engine.check_memory_hint(s.len(), span)?;
+    Ok(Value::str(s.trim()))
 }
 
 fn split(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -892,6 +901,7 @@ fn contains(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     match &args[0] {
         Value::Str(text) => {
             let needle = string_arg(&args[1], span)?;
+            engine.checkpoint(span)?;
             Ok(Value::Bool(text.text.contains(needle)))
         }
         Value::List(obj) => {

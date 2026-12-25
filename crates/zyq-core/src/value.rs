@@ -122,6 +122,9 @@ impl RangeVal {
     }
 
     pub fn contains(&self, value: i64) -> bool {
+        if self.step == 0 {
+            return false;
+        }
         let diff = value as i128 - self.start as i128;
         if self.ascending {
             if diff < 0 {
@@ -130,12 +133,13 @@ impl RangeVal {
         } else if diff > 0 {
             return false;
         }
-        let diff = diff.abs();
-        if diff % self.step as i128 != 0 {
+        let diff = diff.unsigned_abs();
+        let step = self.step as u128;
+        if diff % step != 0 {
             return false;
         }
-        let index = diff / self.step as i128;
-        index < self.len_u128() as i128
+        let index = diff / step;
+        index < self.len_u128()
     }
 
     pub fn display(&self) -> String {
@@ -461,5 +465,22 @@ impl Clearable for StreamCore {
             }
         }
         size
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RangeVal;
+
+    #[test]
+    fn range_contains_step_zero_is_safe() {
+        let r = RangeVal {
+            start: 1,
+            end: 10,
+            step: 0,
+            ascending: true,
+        };
+        assert!(!r.contains(1));
+        assert!(!r.contains(0));
     }
 }

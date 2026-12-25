@@ -2628,3 +2628,23 @@ fn run_timeout_kills_descendant_holding_pipes() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("E_TIMEOUT"), "stderr: {err}");
 }
+
+#[test]
+fn check_detects_undefined_capture_not_masked_by_other_scope() {
+    let out = zyq(&["check", "-e", "f()=x\ng()={ x=1 }\n>f()"]);
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_UNDEFINED"), "stderr: {err}");
+    assert!(err.contains("undefined name `x`"), "stderr: {err}");
+}
+
+#[test]
+fn check_allows_forward_top_level_reference() {
+    let out = zyq(&["check", "-e", "f()=x\nx=1\n>f()"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

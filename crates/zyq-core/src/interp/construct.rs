@@ -28,14 +28,12 @@ impl Engine {
         self.arena.register(&obj);
         for (key, value) in entries {
             self.validate_key(&key, span)?;
-            let snapshot = obj.entries.borrow().clone();
-            let mut position = None;
-            for (i, (candidate, _)) in snapshot.iter().enumerate() {
-                if key_identical(&key, candidate) {
-                    position = Some(i);
-                    break;
-                }
-            }
+            let position = {
+                let entries_ref = obj.entries.borrow();
+                entries_ref
+                    .iter()
+                    .position(|(candidate, _)| key_identical(&key, candidate))
+            };
             match position {
                 Some(i) => {
                     obj.entries.borrow_mut()[i].1 = value;
