@@ -214,3 +214,87 @@ fn map_filter_memory_hint_precedes_output_allocation() {
     let err = engine.eval_source("filter(t, xs)").unwrap_err();
     assert_eq!(err.code, zyq_core::diagnostic::codes::MEMORY);
 }
+
+#[test]
+fn group_by_preserves_order_and_propagates_errors() {
+    let mut engine = Engine::new();
+    zyq_std::install(&mut engine);
+
+    let out = engine
+        .eval_source("key(x) = x % 2\nxs = [1,2,3,4]\ng = group_by(xs, key)\n[g[1], g[0]]")
+        .unwrap();
+    if let EvalOutcome::Value(Value::List(obj)) = out {
+        let groups = obj.items().borrow().clone();
+        assert_eq!(groups.len(), 2);
+        if let Value::List(g1) = &groups[0] {
+            assert!(matches!(
+                g1.items().borrow().as_slice(),
+                [Value::Int(1), Value::Int(3)]
+            ));
+        } else {
+            panic!("expected list");
+        }
+        if let Value::List(g0) = &groups[1] {
+            assert!(matches!(
+                g0.items().borrow().as_slice(),
+                [Value::Int(2), Value::Int(4)]
+            ));
+        } else {
+            panic!("expected list");
+        }
+    } else {
+        panic!("expected list");
+    }
+
+    let err = engine
+        .eval_source("boom(x) = x / 0\ngroup_by([1], boom)")
+        .unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::DIVZERO);
+}
+
+#[test]
+fn group_by_budget_fuel_deadline_and_reuse() {
+    let mut engine = Engine::new();
+    zyq_std::install(&mut engine);
+    let _ = engine
+        .eval_source("id(x) = x\nxs = list(0..4000)\nlen(xs)")
+        .unwrap();
+
+    // Many unique keys => quadratic inner scans; fuel should interrupt.
+    engine.set_fuel(200);
+    let err = engine.eval_source("group_by(xs, id)").unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::FUEL);
+
+    // Engine reusable after budget error.
+    engine.set_fuel(u64::MAX);
+    let out = engine
+        .eval_source("id2(x) = x\ngroup_by([1,1,2], id2)[1]")
+        .unwrap();
+    if let EvalOutcome::Value(Value::List(obj)) = out {
+        assert!(matches!(
+            obj.items().borrow().as_slice(),
+            [Value::Int(1), Value::Int(1)]
+        ));
+    } else {
+        panic!("expected list");
+    }
+
+    // Deadline: large unique-key input, short future deadline.
+    let _ = engine.eval_source("ys = list(0..20000)\nlen(ys)").unwrap();
+    engine.set_deadline(std::time::Instant::now() + std::time::Duration::from_millis(1));
+    let err = engine.eval_source("group_by(ys, id)").unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::DEADLINE);
+}
+
+#[test]
+fn group_by_memory_limit_is_enforced() {
+    let mut engine = Engine::new();
+    zyq_std::install(&mut engine);
+    engine.set_memory_limit(Some(8 * 1024 * 1024));
+    let _ = engine
+        .eval_source("id(x) = x\nxs = list(0..20000)\nlen(xs)")
+        .unwrap();
+    engine.set_memory_limit(Some(64 * 1024));
+    let err = engine.eval_source("group_by(xs, id)").unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::MEMORY);
+}

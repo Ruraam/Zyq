@@ -677,25 +677,53 @@ fn group_by(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     let mut iter = engine.iterate(&args[0])?;
     let func = &args[1];
     let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
+    let mut groups_bytes = 0usize;
     while let Some(item) = engine.next_item(&mut iter)? {
         engine.checkpoint(span)?;
         let key = engine.call_value(func, vec![item.clone()], span)?;
         let mut found = false;
-        for (existing, bucket) in groups.iter_mut() {
+        for (gi, (existing, bucket)) in groups.iter_mut().enumerate() {
+            if gi % 256 == 0 {
+                engine.checkpoint(span)?;
+            }
             if engine.key_identical(&key, existing) {
                 bucket.push(item.clone());
+                let bucket_bytes = bucket
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Value>());
+                if bucket.len() % 256 == 0 {
+                    engine.check_memory_hint(groups_bytes.saturating_add(bucket_bytes), span)?;
+                }
                 found = true;
                 break;
             }
         }
         if !found {
             groups.push((key, vec![item]));
+            let new_bytes = groups
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(Value, Vec<Value>)>());
+            if new_bytes > groups_bytes {
+                groups_bytes = new_bytes;
+                engine.check_memory_hint(groups_bytes, span)?;
+            }
         }
     }
     let mut entries = Vec::with_capacity(groups.len());
-    for (key, bucket) in groups {
+    engine.check_memory_hint(
+        groups
+            .len()
+            .saturating_mul(std::mem::size_of::<(Value, Value)>()),
+        span,
+    )?;
+    for (index, (key, bucket)) in groups.into_iter().enumerate() {
+        if index % 256 == 0 {
+            engine.checkpoint(span)?;
+        }
         entries.push((key, engine.make_list(bucket)));
     }
+    // Keys are already distinct by construction above; make_dict_at validates keys and
+    // re-scans for duplicates (quadratic). This is a known residual scan on this path.
     engine.make_dict_at(entries, span)
 }
 
