@@ -159,6 +159,8 @@ zyq --repl               # interactive session, last result in `ans`
 ### From source (this repo)
 
 ```sh
+git clone https://github.com/Ruraam/Zyq
+cd Zyq
 ./install.sh
 # or: PREFIX="$HOME/.local" ./install.sh
 ```
