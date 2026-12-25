@@ -41,7 +41,7 @@ fn write_stdout(text: &str) -> Result<(), Diagnostic> {
 }
 
 fn usage() -> &'static str {
-    "usage: zyq [--json] [--manifest <file>] -e <program> [args...]\n       zyq [--json] [--manifest <file>] <file.zyq> [args...]\n       zyq [--json] [--manifest <file>] - [args...]   (program on stdin)\n       zyq [--json] [--manifest <file>] expand|check (<file.zyq> | -e <program> | -)\n       zyq [--json] [--repl] [args...]"
+    "usage: zyq [--json] [--manifest <file>] -e <program> [args...]\n       zyq [--json] [--manifest <file>] <file.zyq> [args...]\n       zyq [--json] [--manifest <file>] - [args...]   (program on stdin)\n       zyq [--json] [--manifest <file>] expand|check (<file.zyq> | -e <program> | -)\n       zyq [--json] [--repl] [args...]\n       zyq install <script.zyq> [name] [--allow ...] [--manifest <file>]"
 }
 
 fn main() -> ExitCode {
@@ -55,6 +55,7 @@ enum Mode {
     Expand,
     Check,
     Repl,
+    Install,
 }
 
 #[derive(Clone, Default)]
@@ -78,6 +79,7 @@ struct Cli {
     program_from_stdin: bool,
     script_path: Option<String>,
     mode: Mode,
+    install_name: Option<String>,
 }
 
 fn run() -> i32 {
@@ -86,6 +88,10 @@ fn run() -> i32 {
         Ok(cli) => cli,
         Err(code) => return code,
     };
+
+    if cli.mode == Mode::Install {
+        return run_install(&cli);
+    }
 
     let policy = match capability_policy(&cli) {
         Ok(policy) => policy,
@@ -261,6 +267,70 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
             program_from_stdin: false,
             script_path: None,
             mode: Mode::Repl,
+            install_name: None,
+        });
+    }
+
+    if rest.first().map(String::as_str) == Some("install") {
+        let mut iargs = rest[1..].to_vec();
+        let mut script: Option<String> = None;
+        let mut name: Option<String> = None;
+        let mut j = 0;
+        while j < iargs.len() {
+            match iargs[j].as_str() {
+                "--allow" => {
+                    j += 1;
+                    if j >= iargs.len() {
+                        return Err(usage_error(json, "zyq: --allow requires a capability list"));
+                    }
+                    allow.extend(parse_capability_list(&iargs[j], json, "--allow")?);
+                }
+                "--deny" => {
+                    j += 1;
+                    if j >= iargs.len() {
+                        return Err(usage_error(json, "zyq: --deny requires a capability list"));
+                    }
+                    deny.extend(parse_capability_list(&iargs[j], json, "--deny")?);
+                }
+                "--allow-all" => {
+                    allow_all = true;
+                }
+                "--manifest" => {
+                    j += 1;
+                    if j >= iargs.len() {
+                        return Err(usage_error(json, "zyq: --manifest requires a file"));
+                    }
+                    manifest = Some(iargs[j].clone());
+                }
+                a if a.starts_with('-') => {
+                    return Err(usage_error(json, &format!("zyq: unknown option `{a}`")))
+                }
+                _ => {
+                    if script.is_none() {
+                        script = Some(iargs[j].clone());
+                    } else if name.is_none() {
+                        name = Some(iargs[j].clone());
+                    }
+                }
+            }
+            j += 1;
+        }
+        let script =
+            script.ok_or_else(|| usage_error(json, "zyq: install requires a script path"))?;
+        return Ok(Cli {
+            json,
+            manifest,
+            allow,
+            deny,
+            allow_all,
+            limits,
+            source: String::new(),
+            args: vec![],
+            implicit_print: false,
+            program_from_stdin: false,
+            script_path: Some(script),
+            mode: Mode::Install,
+            install_name: name,
         });
     }
 
@@ -284,6 +354,7 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
                 program_from_stdin: false,
                 script_path: None,
                 mode: Mode::Repl,
+                install_name: None,
             });
         }
         return Err(usage_error(json, "zyq: missing program"));
@@ -306,13 +377,25 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
             .recoverable();
             return Err(diagnose(diagnostic, "", json));
         }
-        (source, program_args(&rest[1..]), false, true, None)
+        (
+            strip_shebang(source),
+            program_args(&rest[1..]),
+            false,
+            true,
+            None,
+        )
     } else if first.starts_with('-') {
         return Err(usage_error(json, &format!("zyq: unknown option `{first}`")));
     } else {
         let path = first.clone();
         match std::fs::read_to_string(&path) {
-            Ok(source) => (source, program_args(&rest[1..]), false, false, Some(path)),
+            Ok(source) => (
+                strip_shebang(source),
+                program_args(&rest[1..]),
+                false,
+                false,
+                Some(path),
+            ),
             Err(error) => {
                 let diagnostic = Diagnostic::runtime(
                     codes::IO,
@@ -324,7 +407,7 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
             }
         }
     };
-    Ok(Cli {
+    let mut cli = Cli {
         json,
         manifest,
         allow,
@@ -337,7 +420,118 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
         program_from_stdin,
         script_path,
         mode,
-    })
+        install_name: None,
+    };
+    if cli.script_path.is_some() {
+        let meta = parse_script_meta(&cli.source);
+        apply_script_meta(&mut cli, meta, json)?;
+    }
+    Ok(cli)
+}
+
+fn strip_shebang(source: String) -> String {
+    if source.starts_with("#!") {
+        match source.find('\n') {
+            Some(i) => format!("\n{}", &source[i + 1..]),
+            None => String::new(),
+        }
+    } else {
+        source
+    }
+}
+
+#[derive(Clone, Default)]
+struct ScriptMeta {
+    allow: Vec<String>,
+    deny: Vec<String>,
+    allow_all: bool,
+    manifest: Option<String>,
+}
+
+fn parse_script_meta(source: &str) -> ScriptMeta {
+    let mut meta = ScriptMeta::default();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("#!") {
+            continue;
+        }
+        if !trimmed.starts_with('#') {
+            break;
+        }
+        let text = trimmed.trim_start_matches('#').trim();
+        let text = if let Some(t) = text.strip_prefix("zyq:") {
+            t.trim()
+        } else {
+            continue;
+        };
+        let parts: Vec<String> = text.split_whitespace().map(|s| s.to_string()).collect();
+        let mut i = 0;
+        while i < parts.len() {
+            match parts[i].as_str() {
+                "--allow" | "allow" => {
+                    i += 1;
+                    if i < parts.len() {
+                        meta.allow.extend(
+                            parts[i]
+                                .split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                        );
+                    }
+                }
+                "--deny" | "deny" => {
+                    i += 1;
+                    if i < parts.len() {
+                        meta.deny.extend(
+                            parts[i]
+                                .split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                        );
+                    }
+                }
+                "--allow-all" | "allow-all" => {
+                    meta.allow_all = true;
+                }
+                "--manifest" | "manifest" => {
+                    i += 1;
+                    if i < parts.len() {
+                        meta.manifest = Some(parts[i].clone());
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    meta
+}
+
+fn apply_script_meta(cli: &mut Cli, meta: ScriptMeta, json: bool) -> Result<(), i32> {
+    if meta.allow_all {
+        cli.allow_all = true;
+    }
+    if !meta.allow.is_empty() {
+        cli.allow.extend(parse_capability_list(
+            &meta.allow.join(","),
+            json,
+            "script header --allow",
+        )?);
+    }
+    if !meta.deny.is_empty() {
+        cli.deny.extend(parse_capability_list(
+            &meta.deny.join(","),
+            json,
+            "script header --deny",
+        )?);
+    }
+    if cli.manifest.is_none() {
+        cli.manifest = meta.manifest;
+    }
+    Ok(())
 }
 
 fn parse_u64(value: &str, option: &str, json: bool) -> Result<u64, i32> {
@@ -367,6 +561,141 @@ fn usage_error(json: bool, message: &str) -> i32 {
         eprintln!("{}", usage());
     }
     2
+}
+
+fn run_install(cli: &Cli) -> i32 {
+    let script_path = match &cli.script_path {
+        Some(p) => p.clone(),
+        None => {
+            eprintln!("zyq: install requires a script path");
+            return 2;
+        }
+    };
+    let source = match std::fs::read_to_string(&script_path) {
+        Ok(s) => s,
+        Err(error) => {
+            eprintln!("zyq: cannot read `{script_path}`: {error}");
+            return 1;
+        }
+    };
+    let meta = parse_script_meta(&source);
+
+    // resolve command name
+    let name = cli.install_name.clone().unwrap_or_else(|| {
+        std::path::Path::new(&script_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("zyq-app")
+            .to_string()
+    });
+
+    // collect capabilities: CLI --allow/--allow-all plus script header
+    let allow_all = cli.allow_all || meta.allow_all;
+    let mut allow: Vec<String> = cli.allow.iter().map(|c| c.name().to_string()).collect();
+    // header allows
+    if !meta.allow.is_empty() {
+        // validate names
+        for a in &meta.allow {
+            if Capability::parse(a).is_none() {
+                eprintln!("zyq: unknown capability `{a}` in script header");
+                return 2;
+            }
+            if !allow.iter().any(|x| x == a) {
+                allow.push(a.clone());
+            }
+        }
+    }
+    // header deny
+    let mut deny: Vec<String> = cli.deny.iter().map(|c| c.name().to_string()).collect();
+    for d in &meta.deny {
+        if Capability::parse(d).is_none() {
+            eprintln!("zyq: unknown capability `{d}` in script header");
+            return 2;
+        }
+        if !deny.iter().any(|x| x == d) {
+            deny.push(d.clone());
+        }
+    }
+    let manifest = cli.manifest.clone().or(meta.manifest.clone());
+
+    let apps_dir = "/usr/local/share/zyq/apps";
+    let bin_dir = "/usr/local/bin";
+    if let Err(e) = std::fs::create_dir_all(apps_dir) {
+        eprintln!("zyq: cannot create {apps_dir}: {e}");
+        return 1;
+    }
+    if let Err(e) = std::fs::create_dir_all(bin_dir) {
+        eprintln!("zyq: cannot create {bin_dir}: {e}");
+        return 1;
+    }
+
+    let installed_script = format!("{apps_dir}/{name}.zyq");
+    if let Err(e) = std::fs::write(&installed_script, &source) {
+        eprintln!("zyq: cannot write {installed_script}: {e}");
+        return 1;
+    }
+
+    // build executable Zyq script in /usr/local/bin (written in Zyq)
+    // Keep original source but ensure shebang + caps header are present.
+    let mut wrapper = String::new();
+    let body = if source.starts_with("#!") {
+        // replace original shebang line with ours
+        match source.find('\n') {
+            Some(i) => source[i + 1..].to_string(),
+            None => String::new(),
+        }
+    } else {
+        source.clone()
+    };
+    wrapper.push_str("#!/usr/bin/env zyq\n");
+    if allow_all {
+        wrapper.push_str("# zyq: --allow-all\n");
+    } else if !allow.is_empty() {
+        wrapper.push_str(&format!("# zyq: --allow {}\n", allow.join(",")));
+    }
+    if !deny.is_empty() {
+        wrapper.push_str(&format!("# zyq: --deny {}\n", deny.join(",")));
+    }
+    if let Some(m) = &manifest {
+        wrapper.push_str(&format!("# zyq: --manifest {}\n", m));
+    }
+    // avoid duplicating an existing zyq header line from body
+    let body = {
+        let mut lines: Vec<&str> = body.lines().collect();
+        while lines.first().map(|l| l.trim().is_empty()).unwrap_or(false) {
+            lines.remove(0);
+        }
+        if lines
+            .first()
+            .map(|l| l.trim().starts_with("# zyq:"))
+            .unwrap_or(false)
+        {
+            lines.remove(0);
+        }
+        let mut out = lines.join("\n");
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out
+    };
+    wrapper.push_str(&body);
+
+    let wrapper_path = format!("{bin_dir}/{name}");
+    if let Err(e) = std::fs::write(&wrapper_path, &wrapper) {
+        eprintln!("zyq: cannot write {wrapper_path}: {e}");
+        return 1;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&wrapper_path, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::set_permissions(&installed_script, std::fs::Permissions::from_mode(0o644));
+    }
+
+    println!("Installed {name}");
+    println!("  script:  {installed_script}");
+    println!("  command: {wrapper_path}");
+    0
 }
 
 fn run_tool(cli: &Cli, capabilities: &HashSet<Capability>, restricted: bool) -> i32 {

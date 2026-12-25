@@ -33,6 +33,39 @@ zyq -e '+/(1..100)^2'
 
 ZYQ is not a jq clone, a shell replacement, or a Python competitor. It is a compact general-purpose language for the space between one-liners and full programs: calculations, pipelines, data shaping, and automation that should take one process and a few characters — not a framework.
 
+## Install a Zyq program
+
+Install any `.zyq` script as a command in your PATH (one command):
+
+```sh
+zyq install mytool.zyq            # installs as `mytool`
+zyq install mytool.zyq mytool     # explicit command name
+zyq install mytool.zyq --allow fs.read,process.run,args
+```
+
+This copies the script to `/usr/local/share/zyq/apps/<name>.zyq` and generates an executable Zyq command in `/usr/local/bin/<name>`.
+
+### Shebang (direct execution)
+
+Add a shebang and (optionally) declare capabilities in the script header:
+
+```zyq
+#!/usr/bin/env zyq
+# zyq: --allow args,fs.read
+
+>"hello"
+>args()
+```
+
+Then:
+
+```sh
+chmod +x mytool.zyq
+./mytool.zyq foo bar
+```
+
+Capabilities declared with `# zyq: --allow ...` (also `--deny`, `--allow-all`, `--manifest`) are applied automatically when the script is run.
+
 ## Quick examples
 
 Sum of squares, as a lazy range and a reduction:
