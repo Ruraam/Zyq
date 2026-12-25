@@ -2841,3 +2841,155 @@ fn deadline_interrupts_formatting_work() {
         "stderr: {err}"
     );
 }
+
+#[test]
+fn fuel_exhausted_before_process_spawn_returns_e_fuel_no_side_effect() {
+    let dir = std::env::temp_dir().join(format!("zyq-fuel-spawn-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let marker = dir.join("marker.txt");
+    let script = format!(
+        "run([\"sh\",\"-c\",\"echo hi > {}\"])\n>\"ok\"",
+        marker.to_string_lossy()
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--allow-all", "--fuel", "0", "-e", &script])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_FUEL"), "stderr: {err}");
+    assert!(!marker.exists(), "process should not have been spawned");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fuel_positive_does_not_decrease_during_process_wait() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--fuel",
+            "10",
+            "-e",
+            "run([\"sleep\",\"1\"])\n>\"ok\"",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
+}
+
+#[test]
+fn deadline_interrupts_process_wait_with_e_deadline() {
+    let start = std::time::Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--deadline",
+            "1",
+            "-e",
+            "run([\"sleep\",\"2\"])",
+        ])
+        .output()
+        .expect("run zyq");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "hung: {:?}",
+        elapsed
+    );
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_DEADLINE"), "stderr: {err}");
+}
+
+#[test]
+fn run_timeout_still_returns_e_timeout() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--run-timeout",
+            "100",
+            "-e",
+            "run([\"sleep\",\"2\"])",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_TIMEOUT"), "stderr: {err}");
+}
+
+#[test]
+fn deadline_has_priority_over_run_timeout_when_both_expired() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--deadline",
+            "1",
+            "--run-timeout",
+            "1",
+            "-e",
+            "run([\"sleep\",\"2\"])",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_DEADLINE"), "stderr: {err}");
+}
+
+#[test]
+fn deadline_interrupts_bash_and_bash_file() {
+    let dir = std::env::temp_dir().join(format!("zyq-deadline-bash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("s.sh");
+    std::fs::write(&script, "sleep 2\n").unwrap();
+    for args in [
+        vec!["--allow-all", "--deadline", "1", "-e", "bash(\"sleep 2\")"],
+        vec![
+            "--allow-all",
+            "--deadline",
+            "1",
+            "-e",
+            &format!("bash_file(\"{}\")", script.display()),
+        ],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+            .args(&args)
+            .output()
+            .expect("run zyq");
+        assert_ne!(out.status.code(), Some(0));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("E_DEADLINE"), "args={args:?} stderr: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deadline_kills_descendant_holding_pipes() {
+    let start = std::time::Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--deadline",
+            "50",
+            "-e",
+            r#"bash("sleep 999 >&1 & exit 0")"#,
+        ])
+        .output()
+        .expect("run zyq");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "zyq hung: {:?}",
+        elapsed
+    );
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_DEADLINE"), "stderr: {err}");
+}

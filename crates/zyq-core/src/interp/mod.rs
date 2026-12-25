@@ -595,8 +595,33 @@ impl Engine {
         span: Span,
     ) -> Result<ProcessOutput, Diagnostic> {
         self.require_capability(Capability::Process, span)?;
+        if let Some(diag) = self.budget_interrupt() {
+            return Err(diag.localize(span));
+        }
+        let fuel = self.fuel;
+        let deadline = self.deadline;
+        let mut cancel = || {
+            if matches!(fuel, Some(0)) {
+                return Some(runtime_error(
+                    codes::FUEL,
+                    "fuel exhausted",
+                    Span::default(),
+                ));
+            }
+            if let Some(deadline) = deadline {
+                if Instant::now() >= deadline {
+                    return Some(runtime_error(
+                        codes::DEADLINE,
+                        "deadline exceeded",
+                        Span::default(),
+                    ));
+                }
+            }
+            None
+        };
         let host = self.host_mut(span)?;
-        host.run_process(argv).map_err(|d| d.localize(span))
+        host.run_process_cancellable(argv, &mut cancel)
+            .map_err(|d| d.localize(span))
     }
 
     pub fn register_native(
@@ -748,6 +773,27 @@ impl Engine {
     /// Cooperative budget checkpoint for native library loops.
     pub fn checkpoint(&mut self, span: Span) -> Result<(), Diagnostic> {
         self.tick(span)
+    }
+
+    /// Read-only budget probe (no fuel consumption). Used for cancellable host calls.
+    pub fn budget_interrupt(&self) -> Option<Diagnostic> {
+        if matches!(self.fuel, Some(0)) {
+            return Some(runtime_error(
+                codes::FUEL,
+                "fuel exhausted",
+                Span::default(),
+            ));
+        }
+        if let Some(deadline) = self.deadline {
+            if Instant::now() >= deadline {
+                return Some(runtime_error(
+                    codes::DEADLINE,
+                    "deadline exceeded",
+                    Span::default(),
+                ));
+            }
+        }
+        None
     }
 
     /// Cooperative budget check. Blocking native calls are not preempted.

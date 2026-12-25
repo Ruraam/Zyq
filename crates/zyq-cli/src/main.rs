@@ -1354,6 +1354,15 @@ impl Host for CliHost {
     }
 
     fn run_process(&mut self, argv: &[String]) -> Result<ProcessOutput, Diagnostic> {
+        let mut no_cancel = || None;
+        self.run_process_cancellable(argv, &mut no_cancel)
+    }
+
+    fn run_process_cancellable(
+        &mut self,
+        argv: &[String],
+        cancel: &mut dyn FnMut() -> Option<Diagnostic>,
+    ) -> Result<ProcessOutput, Diagnostic> {
         let Some(program) = argv.first() else {
             return Err(io_error(
                 "cannot run",
@@ -1361,6 +1370,9 @@ impl Host for CliHost {
                 &std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty argv"),
             ));
         };
+        if let Some(diag) = cancel() {
+            return Err(diag);
+        }
         let deadline =
             match self.run_timeout {
                 Some(limit) => Some(std::time::Instant::now().checked_add(limit).ok_or_else(
@@ -1428,23 +1440,31 @@ impl Host for CliHost {
                 )
             })?;
 
-        let status = match wait_with_timeout(&mut child, deadline, limit, program) {
-            Ok(status) => status,
-            Err(diagnostic) => {
-                kill_process_group(child_pid);
-                let _ = child.kill();
-                let _ = child.wait();
-                // readers may still be draining/blocked on descendants; do not join forever
-                return Err(diagnostic);
-            }
-        };
+        let (status, initial_diag): (Option<std::process::ExitStatus>, Option<Diagnostic>) =
+            match wait_with_timeout(&mut child, deadline, limit, program, cancel) {
+                Ok(status) => (Some(status), None),
+                Err(diagnostic) => {
+                    kill_process_group(child_pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    (None, Some(diagnostic))
+                }
+            };
 
-        // Child exited. Readers should finish once all pipe writers close.
-        // If a descendant keeps pipes open past the deadline, kill the group.
+        // If interrupted (budget/timeout), do not join readers forever.
+        // If child exited, we still must drain pipes; if descendant keeps pipe open,
+        // honor deadline/cancel via recv_reader.
+        if let Some(diag) = initial_diag {
+            // best-effort: readers may end after group kill; no blocking join.
+            return Err(diag);
+        }
+        let status = status.expect("status present when no initial diag");
+
         let (out, out_truncated, out_error) =
-            recv_reader(out_rx, deadline, limit, child_pid, &mut child)?;
+            recv_reader(out_rx, deadline, limit, child_pid, &mut child, cancel)?;
         let (err, err_truncated, err_error) =
-            recv_reader(err_rx, deadline, limit, child_pid, &mut child)?;
+            recv_reader(err_rx, deadline, limit, child_pid, &mut child, cancel)?;
+        // EOF received for both readers here.
         if let Some(error) = out_error {
             return Err(io_error("cannot read stdout of", program, &error));
         }
@@ -1497,37 +1517,56 @@ fn recv_reader(
     limit: std::time::Duration,
     child_pid: u32,
     child: &mut std::process::Child,
+    cancel: &mut dyn FnMut() -> Option<Diagnostic>,
 ) -> Result<(Vec<u8>, bool, Option<std::io::Error>), Diagnostic> {
-    match deadline {
-        Some(deadline) => loop {
-            let now = std::time::Instant::now();
-            if now >= deadline {
+    loop {
+        // Prefer completed data (EOF drained) over budget/timeout interruption.
+        match rx.try_recv() {
+            Ok(v) => return Ok(v),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                return Err(Diagnostic::runtime(
+                    codes::INTERNAL,
+                    "process reader disconnected",
+                    Span::default(),
+                ))
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+
+        // Engine budget first (E_DEADLINE/E_FUEL), then run-timeout.
+        if let Some(diag) = cancel() {
+            kill_process_group(child_pid);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(diag);
+        }
+        if let Some(deadline) = deadline {
+            if std::time::Instant::now() >= deadline {
                 kill_process_group(child_pid);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(timeout_diagnostic(limit));
             }
-            let remaining = deadline.saturating_duration_since(now);
-            let wait = std::cmp::min(remaining, std::time::Duration::from_millis(25));
-            match rx.recv_timeout(wait) {
-                Ok(v) => return Ok(v),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(Diagnostic::runtime(
-                        codes::INTERNAL,
-                        "process reader disconnected",
-                        Span::default(),
-                    ))
-                }
+        }
+
+        let wait = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                std::cmp::min(remaining, std::time::Duration::from_millis(25))
             }
-        },
-        None => rx.recv().map_err(|_| {
-            Diagnostic::runtime(
-                codes::INTERNAL,
-                "process reader disconnected",
-                Span::default(),
-            )
-        }),
+            None => std::time::Duration::from_millis(25),
+        };
+        match rx.recv_timeout(wait) {
+            Ok(v) => return Ok(v),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Diagnostic::runtime(
+                    codes::INTERNAL,
+                    "process reader disconnected",
+                    Span::default(),
+                ))
+            }
+        }
     }
 }
 
@@ -1542,26 +1581,28 @@ fn wait_with_timeout(
     deadline: Option<std::time::Instant>,
     limit: std::time::Duration,
     program: &str,
+    cancel: &mut dyn FnMut() -> Option<Diagnostic>,
 ) -> Result<std::process::ExitStatus, Diagnostic> {
-    let Some(deadline) = deadline else {
-        return child
-            .wait()
-            .map_err(|error| io_error("cannot wait for", program, &error));
-    };
     loop {
+        if let Some(diag) = cancel() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(diag);
+        }
+        if let Some(deadline) = deadline {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(timeout_diagnostic(limit));
+            }
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(timeout_diagnostic(limit));
-                }
+                // Child exited; do not declare success until stdout/stderr EOF are drained.
+                // Reader draining enforces cancel/run-timeout when descendants keep pipes open.
                 return Ok(status);
             }
             Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(timeout_diagnostic(limit));
-                }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             Err(error) => return Err(io_error("cannot wait for", program, &error)),
