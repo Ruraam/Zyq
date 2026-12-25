@@ -2648,3 +2648,71 @@ fn check_allows_forward_top_level_reference() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn memory_limit_catches_large_read() {
+    let dir = std::env::temp_dir().join(format!("zyq-mem-read-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let big = dir.join("big.txt");
+    std::fs::write(&big, "a".repeat(200_000)).unwrap();
+    let script = dir.join("t.zyq");
+    std::fs::write(
+        &script,
+        format!("r=read({:?})\n>len(r)\n", big.to_string_lossy()),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--max-memory",
+            "50000",
+            script.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.contains("memory"),
+        "stderr: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn memory_limit_catches_large_json_parse() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--memory",
+            "20000",
+            "-e",
+            "x=from_json(\"[\" + join((0..5000) | str, \",\") + \"]\")\n>len(x)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.to_lowercase().contains("memory"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn fuel_limits_expensive_native_loop() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--fuel",
+            "1000",
+            "-e",
+            "s=join((0..100000) | str, \",\")\n>len(s)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_FUEL") || err.contains("fuel"),
+        "stderr: {err}"
+    );
+}

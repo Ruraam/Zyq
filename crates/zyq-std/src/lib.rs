@@ -1498,8 +1498,7 @@ fn lines(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
 fn read(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let path = string_arg(&args[0], span)?;
     let text = engine.host_read_file(path, span)?;
-    engine.check_memory_hint(text.len(), span)?;
-    Ok(Value::str(text))
+    engine.make_str_checked(text, span)
 }
 
 fn write(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -1517,17 +1516,21 @@ fn list_dir(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
         .map(|entry| entry.len().saturating_add(std::mem::size_of::<String>()))
         .sum::<usize>();
     engine.check_memory_hint(total, span)?;
-    let values = entries.into_iter().map(Value::str).collect();
+    let mut values = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.into_iter().enumerate() {
+        if i % 256 == 0 {
+            engine.checkpoint(span)?;
+            engine.check_temporary_memory(span)?;
+        }
+        values.push(engine.make_str_checked(entry, span)?);
+    }
     Ok(engine.make_list(values))
 }
 
 fn env(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let name = string_arg(&args[0], span)?;
     match engine.host_env_var(name, span)? {
-        Some(value) => {
-            engine.check_memory_hint(value.len(), span)?;
-            Ok(Value::str(value))
-        }
+        Some(value) => engine.make_str_checked(value, span),
         None => Err(err(
             codes::ENV,
             format!("environment variable `{name}` is not set"),
@@ -1544,17 +1547,26 @@ fn process_output_to_value(
     engine.check_memory_hint(output.out.len().saturating_add(output.err.len()), span)?;
     let mut entries = Vec::new();
     match (output.code, output.signal) {
-        (Some(code), _) => entries.push((Value::str("code"), Value::Int(code))),
+        (Some(code), _) => entries.push((engine.make_str_checked("code", span)?, Value::Int(code))),
         (None, Some(signal)) => {
-            entries.push((Value::str("code"), Value::None));
-            entries.push((Value::str("signal"), Value::Int(signal)));
+            entries.push((engine.make_str_checked("code", span)?, Value::None));
+            entries.push((engine.make_str_checked("signal", span)?, Value::Int(signal)));
         }
-        (None, None) => entries.push((Value::str("code"), Value::None)),
+        (None, None) => entries.push((engine.make_str_checked("code", span)?, Value::None)),
     }
-    entries.push((Value::str("out"), Value::str(output.out)));
-    entries.push((Value::str("err"), Value::str(output.err)));
+    entries.push((
+        engine.make_str_checked("out", span)?,
+        engine.make_str_checked(output.out, span)?,
+    ));
+    entries.push((
+        engine.make_str_checked("err", span)?,
+        engine.make_str_checked(output.err, span)?,
+    ));
     if output.truncated {
-        entries.push((Value::str("truncated"), Value::Bool(true)));
+        entries.push((
+            engine.make_str_checked("truncated", span)?,
+            Value::Bool(true),
+        ));
     }
     engine.make_dict(entries)
 }
@@ -1562,9 +1574,17 @@ fn process_output_to_value(
 fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let argv_values = collect(engine, &args[0], span)?;
     let mut argv = Vec::with_capacity(argv_values.len());
+    let mut total = 0usize;
     for value in argv_values {
         match value {
-            Value::Str(text) => argv.push(text.text.clone()),
+            Value::Str(text) => {
+                total = total.saturating_add(text.text.len());
+                if argv.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(total, span)?;
+                }
+                argv.push(text.text.clone());
+            }
             other => {
                 return Err(type_error(span, "a list of strings", other.type_name()));
             }
@@ -1573,6 +1593,7 @@ fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
     if argv.is_empty() {
         return Err(err(codes::TYPE, "run requires a non-empty argv", span));
     }
+    engine.check_memory_hint(total, span)?;
     let output = engine.host_run_process(&argv, span)?;
     process_output_to_value(engine, output, span)
 }

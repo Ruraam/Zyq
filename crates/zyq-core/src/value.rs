@@ -24,6 +24,16 @@ impl StrVal {
     }
 }
 
+impl Clearable for StrVal {
+    fn clear_contents(&self) {
+        // String contents are immutable; dropping references releases them.
+    }
+
+    fn heap_size(&self) -> usize {
+        std::mem::size_of::<StrVal>() + self.text.capacity()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ListObj {
     pub items: RefCell<Vec<Value>>,

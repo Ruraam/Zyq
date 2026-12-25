@@ -8,7 +8,6 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use zyq_core::ast::format_float;
-use zyq_core::diagnostic::push_json_string;
 use zyq_core::{codes, Diagnostic, Engine, Span, Value};
 
 use crate::string_arg;
@@ -127,7 +126,8 @@ impl<'a> JsonParser<'a> {
             Some(b'"') => {
                 let text = self.parse_string(engine)?;
                 self.account(engine, text.len() + 24)?;
-                Ok(Value::str(text))
+                let v = engine.make_str_checked(text, self.span)?;
+                Ok(v)
             }
             Some(b'[') => self.parse_array(engine),
             Some(b'{') => self.parse_object(engine),
@@ -208,7 +208,8 @@ impl<'a> JsonParser<'a> {
             }
             self.skip_ws();
             let value = self.parse_value(engine)?;
-            entries.push((Value::str(key), value));
+            let key_val = engine.make_str_checked(key, self.span)?;
+            entries.push((key_val, value));
             self.account(engine, std::mem::size_of::<(Value, Value)>())?;
             self.skip_ws();
             let separator = self.pos;
@@ -238,6 +239,7 @@ impl<'a> JsonParser<'a> {
             match byte {
                 b'"' => {
                     self.pos += 1;
+                    engine.check_memory_hint(out.len(), self.span)?;
                     return Ok(out);
                 }
                 b'\\' => {
@@ -278,6 +280,7 @@ impl<'a> JsonParser<'a> {
             if since_check >= 256 {
                 since_check = 0;
                 engine.checkpoint(self.span)?;
+                engine.check_memory_hint(out.len(), self.span)?;
             }
         }
     }
@@ -423,8 +426,42 @@ impl JsonWriter {
     fn account(&mut self, engine: &mut Engine, out: &str) -> Result<(), Diagnostic> {
         if out.len() >= self.next_check {
             self.next_check = out.len().saturating_add(256);
+            engine.checkpoint(self.span)?;
             engine.check_memory_hint(out.len(), self.span)?;
         }
+        Ok(())
+    }
+
+    fn push_string(
+        &mut self,
+        engine: &mut Engine,
+        out: &mut String,
+        text: &str,
+    ) -> Result<(), Diagnostic> {
+        out.push('"');
+        let mut since = 0usize;
+        for ch in text.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if c < ' ' => {
+                    let code = c as u32;
+                    out.push_str(&format!("\\u{:04x}", code));
+                }
+                c => out.push(c),
+            }
+            since += 1;
+            if since >= 256 {
+                since = 0;
+                engine.checkpoint(self.span)?;
+                engine.check_memory_hint(out.len(), self.span)?;
+            }
+        }
+        out.push('"');
+        self.account(engine, out)?;
         Ok(())
     }
 
@@ -459,7 +496,7 @@ impl JsonWriter {
                 }
                 out.push_str(&format_float(*f));
             }
-            Value::Str(text) => push_json_string(out, &text.text),
+            Value::Str(text) => self.push_string(engine, out, &text.text)?,
             Value::List(obj) => {
                 let id = Rc::as_ptr(obj) as usize;
                 if self.seen.contains(&id) {
@@ -469,7 +506,14 @@ impl JsonWriter {
                     ));
                 }
                 self.seen.push(id);
-                let items = obj.items.borrow().clone();
+                let items = {
+                    let borrowed = obj.items.borrow();
+                    engine.check_memory_hint(
+                        borrowed.len() * std::mem::size_of::<Value>(),
+                        self.span,
+                    )?;
+                    borrowed.clone()
+                };
                 if items.is_empty() {
                     out.push_str("[]");
                 } else if pretty {
@@ -507,7 +551,14 @@ impl JsonWriter {
                     ));
                 }
                 self.seen.push(id);
-                let entries = obj.entries.borrow().clone();
+                let entries = {
+                    let borrowed = obj.entries.borrow();
+                    engine.check_memory_hint(
+                        borrowed.len() * std::mem::size_of::<(Value, Value)>(),
+                        self.span,
+                    )?;
+                    borrowed.clone()
+                };
                 if entries.is_empty() {
                     out.push_str("{}");
                 } else if pretty {
@@ -526,7 +577,7 @@ impl JsonWriter {
                             ));
                         };
                         push_indent(out, indent + 1);
-                        push_json_string(out, &key.text);
+                        self.push_string(engine, out, &key.text)?;
                         out.push_str(": ");
                         self.write_value(engine, item, out, depth + 1, pretty, indent + 1)?;
                         self.account(engine, out)?;
@@ -549,7 +600,7 @@ impl JsonWriter {
                                 ),
                             ));
                         };
-                        push_json_string(out, &key.text);
+                        self.push_string(engine, out, &key.text)?;
                         out.push(':');
                         self.write_value(engine, item, out, depth + 1, pretty, indent)?;
                         self.account(engine, out)?;

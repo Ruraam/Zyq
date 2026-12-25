@@ -15,6 +15,26 @@ impl Engine {
         self.alloc_list(items)
     }
 
+    pub fn make_str(&mut self, text: impl Into<String>) -> Value {
+        let text = text.into();
+        let s = Rc::new(StrVal::new(text));
+        self.arena.register(&s);
+        Value::Str(s)
+    }
+
+    pub fn make_str_checked(
+        &mut self,
+        text: impl Into<String>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let text = text.into();
+        self.check_memory_hint(text.len(), span)?;
+        let s = Rc::new(StrVal::new(text));
+        self.arena.register(&s);
+        self.check_memory(span)?;
+        Ok(Value::Str(s))
+    }
+
     pub fn make_dict(&mut self, entries: Vec<(Value, Value)>) -> Result<Value, Diagnostic> {
         self.make_dict_at(entries, Span::default())
     }

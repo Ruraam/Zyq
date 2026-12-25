@@ -109,16 +109,23 @@ impl Engine {
         match &stmt.kind {
             StmtKind::Emit(exprs) => {
                 let mut rendered = Vec::with_capacity(exprs.len());
+                let mut total = 0usize;
                 for expr in exprs {
                     let value = self.eval(expr, env)?;
-                    rendered.push(
-                        self.format_value(&value)
-                            .map_err(|diagnostic| Signal::Error(diagnostic.localize(expr.span)))?,
-                    );
+                    let text = self
+                        .format_value(&value)
+                        .map_err(|diagnostic| Signal::Error(diagnostic.localize(expr.span)))?;
+                    total = total.saturating_add(text.len());
+                    if rendered.len() % 64 == 0 {
+                        self.check_memory_hint(total, expr.span)
+                            .map_err(Signal::Error)?;
+                    }
+                    rendered.push(text);
                 }
-                self.output
-                    .line(&rendered.join(" "))
+                let line = rendered.join(" ");
+                self.check_memory_hint(line.len(), stmt.span)
                     .map_err(Signal::Error)?;
+                self.output.line(&line).map_err(Signal::Error)?;
                 Ok(Value::None)
             }
             StmtKind::Const { name, value } => {

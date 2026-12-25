@@ -56,10 +56,33 @@ pub trait Output {
 #[derive(Default)]
 pub struct BufferOutput {
     pub lines: Rc<RefCell<Vec<String>>>,
+    pub bytes: usize,
+    pub limit: Option<usize>,
+}
+
+impl BufferOutput {
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            lines: Rc::new(RefCell::new(Vec::new())),
+            bytes: 0,
+            limit: Some(limit),
+        }
+    }
 }
 
 impl Output for BufferOutput {
     fn line(&mut self, text: &str) -> Result<(), Diagnostic> {
+        let next = self.bytes.saturating_add(text.len()).saturating_add(1);
+        if let Some(limit) = self.limit {
+            if next > limit {
+                return Err(runtime_error(
+                    crate::diagnostic::codes::MEMORY,
+                    format!("output buffer limit exceeded (approximate): {next} > {limit} bytes"),
+                    crate::span::Span::default(),
+                ));
+            }
+        }
+        self.bytes = next;
         self.lines.borrow_mut().push(text.to_string());
         Ok(())
     }
@@ -300,6 +323,8 @@ impl Engine {
             arena: Arena::new(),
             output: Box::new(BufferOutput {
                 lines: buffer.clone(),
+                bytes: 0,
+                limit: None,
             }),
             buffer,
             call_depth: 0,
