@@ -129,6 +129,25 @@ cargo build --release
 - `expand` and `check` tooling, an interactive REPL, shebang scripts
 - Embeddable architecture: `zyq-core` (no implicit I/O), `zyq-std`, `zyq-cli`
 
+## Bash compatibility mode
+
+Zyq remains the main language. For legacy scripts or Bash-only operations, Zyq can call an external Bash interpreter explicitly (`process.run` capability required, no shell built from untrusted args):
+
+```zyq
+r = bash("echo Hello")
+>r["out"]
+
+r = bash_file("legacy-script.sh", ["arg1", "arg2"])
+>r["code"]
+
+>bash_available()
+```
+
+- `bash(command)` runs `bash -c <command>`.
+- `bash_file(path, args)` runs `bash -- <path> <args...>` (args passed as argv, no shell interpolation).
+- `bash_available()` reports whether `bash` can be launched.
+- Bash is an external interpreter and may not be available on every platform.
+
 ## Status
 
 Phase 1 is complete. Lots 1–4 are implemented and merged: the core interpreter, lazy streams and capabilities, dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public embeddable API with hardened fuel, deadline, memory, and depth limits — covered by 224 automated tests, audited independently, with zero external dependencies and no `unsafe`.

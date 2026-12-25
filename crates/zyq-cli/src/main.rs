@@ -484,6 +484,110 @@ fn repl_incomplete(source: &str, diagnostic: &Diagnostic) -> bool {
     diagnostic.span.start >= source.trim_end_matches('\n').len()
 }
 
+fn parse_header_capabilities(source: &str) -> Result<Option<HashSet<Capability>>, Diagnostic> {
+    let mut declared = false;
+    let mut allow_all = false;
+    let mut allowed: HashSet<Capability> = HashSet::new();
+    let mut denied: HashSet<Capability> = HashSet::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !(trimmed.starts_with("#!") || trimmed.starts_with('#')) {
+            break;
+        }
+        let body = if trimmed.starts_with("#!") {
+            continue;
+        } else {
+            trimmed.trim_start_matches('#').trim()
+        };
+        let body = match body.strip_prefix("zyq:") {
+            Some(rest) => rest.trim(),
+            None => continue,
+        };
+        if body.is_empty() {
+            continue;
+        }
+        // tokenize simple space/comma separated flags
+        let tokens: Vec<String> = body
+            .split_whitespace()
+            .flat_map(|t| t.split(','))
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let mut i = 0;
+        while i < tokens.len() {
+            match tokens[i].as_str() {
+                "--allow-all" => {
+                    declared = true;
+                    allow_all = true;
+                    i += 1;
+                }
+                "--allow" => {
+                    declared = true;
+                    i += 1;
+                    while i < tokens.len() && !tokens[i].starts_with("--") {
+                        if let Some(cap) = Capability::parse(&tokens[i]) {
+                            allowed.insert(cap);
+                        } else {
+                            return Err(Diagnostic::syntax(
+                                codes::SYNTAX,
+                                format!("unknown capability `{}` in script header", tokens[i]),
+                                Span::default(),
+                            ));
+                        }
+                        i += 1;
+                    }
+                }
+                "--deny" => {
+                    declared = true;
+                    i += 1;
+                    while i < tokens.len() && !tokens[i].starts_with("--") {
+                        if let Some(cap) = Capability::parse(&tokens[i]) {
+                            denied.insert(cap);
+                        } else {
+                            return Err(Diagnostic::syntax(
+                                codes::SYNTAX,
+                                format!("unknown capability `{}` in script header", tokens[i]),
+                                Span::default(),
+                            ));
+                        }
+                        i += 1;
+                    }
+                }
+                "--manifest" => {
+                    // handled via file manifest mechanism; ignore here
+                    declared = true;
+                    i += 1;
+                    if i < tokens.len() && !tokens[i].starts_with("--") {
+                        i += 1; // consume path
+                    }
+                }
+                other => {
+                    return Err(Diagnostic::syntax(
+                        codes::SYNTAX,
+                        format!("unknown directive `{other}` in script header"),
+                        Span::default(),
+                    ));
+                }
+            }
+        }
+    }
+    if !declared {
+        return Ok(None);
+    }
+    let mut caps: HashSet<Capability> = if allow_all {
+        Capability::ALL.into_iter().collect()
+    } else {
+        allowed
+    };
+    for d in denied {
+        caps.remove(&d);
+    }
+    Ok(Some(caps))
+}
+
 fn granted_capabilities(cli: &Cli) -> Result<(HashSet<Capability>, bool), Diagnostic> {
     let manifest_path = match &cli.manifest {
         Some(path) => Some(path.clone()),
@@ -494,7 +598,6 @@ fn granted_capabilities(cli: &Cli) -> Result<(HashSet<Capability>, bool), Diagno
             .filter(|path| std::path::Path::new(path).exists()),
     };
     match manifest_path {
-        None => Ok((Capability::ALL.into_iter().collect(), false)),
         Some(path) => {
             let text = std::fs::read_to_string(&path).map_err(|error| {
                 Diagnostic::runtime(
@@ -505,6 +608,15 @@ fn granted_capabilities(cli: &Cli) -> Result<(HashSet<Capability>, bool), Diagno
                 .recoverable()
             })?;
             parse_manifest(&text, &path).map(|capabilities| (capabilities, true))
+        }
+        None => {
+            // Script header capabilities (only for file scripts).
+            if cli.script_path.is_some() {
+                if let Some(caps) = parse_header_capabilities(&cli.source)? {
+                    return Ok((caps, true));
+                }
+            }
+            Ok((Capability::ALL.into_iter().collect(), false))
         }
     }
 }

@@ -1631,3 +1631,82 @@ fn b2_strings_cli() {
     assert_case("S03a", r#">repeat("ab",3)"#, Some("ababab"), None, 0);
     assert_case("S03d", r#"repeat("ab",-1)"#, None, Some("E_RANGE"), 1);
 }
+
+#[test]
+fn bash_command_executes_with_process_capability() {
+    let out = zyq(&[
+        "-e",
+        r#"r=bash("printf 'hello'"); >r["out"]"#,
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hello\n");
+}
+
+#[test]
+fn bash_command_captures_stderr_and_exit_code() {
+    let out = zyq(&[
+        "-e",
+        r#"r=bash("printf out; printf err 1>&2; exit 7"); >r["code"], r["out"], r["err"]"#,
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "7 out err\n");
+}
+
+#[test]
+fn bash_file_executes_script_with_args() {
+    let dir = std::env::temp_dir().join(format!("zyq-bash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("legacy.sh");
+    std::fs::write(&script, "printf '%s|' \"$1\" \"$2\"\n").unwrap();
+    let out = zyq(&[
+        "-e",
+        &format!(
+            r#"r=bash_file("{}", ["a b", "$HOME"]); >r["out"]"#,
+            script.display()
+        ),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "a b|$HOME|\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bash_available_reports_true_when_present() {
+    let out = zyq(&["-e", r#">bash_available()"#]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n");
+}
+
+#[test]
+fn bash_denied_when_manifest_omits_process_run() {
+    let dir = std::env::temp_dir().join(format!("zyq-bash-deny-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("prog.manifest");
+    std::fs::write(&manifest, "fs.read\n").unwrap();
+    let out = zyq(&[
+        "--manifest",
+        manifest.to_str().unwrap(),
+        "-e",
+        r#"bash("echo hi")"#,
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn script_header_allows_bash() {
+    let dir = std::env::temp_dir().join(format!("zyq-bash-header-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("tool.zyq");
+    std::fs::write(
+        &script,
+        "#!/usr/bin/env zyq\n# zyq: --allow process.run\nr=bash(\"printf hi\")\n>r[\"out\"]\n",
+    )
+    .unwrap();
+    let out = zyq(&[script.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -19,7 +19,7 @@ pub fn capability_for(name: &str) -> Option<Capability> {
         "write" => Some(Capability::FsWrite),
         "env" => Some(Capability::Env),
         "args" => Some(Capability::Args),
-        "run" => Some(Capability::Process),
+        "run" | "bash" | "bash_file" | "bash_available" => Some(Capability::Process),
         _ => None,
     }
 }
@@ -88,6 +88,9 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("list_dir", 1, Some(1), list_dir);
     engine.register_native("env", 1, Some(1), env);
     engine.register_native("run", 1, Some(1), run);
+    engine.register_native("bash", 1, Some(1), bash);
+    engine.register_native("bash_file", 1, Some(2), bash_file);
+    engine.register_native("bash_available", 0, Some(0), bash_available);
     engine.register_native("exit", 1, Some(1), exit);
     json::install(engine);
 }
@@ -119,7 +122,7 @@ fn collect(engine: &mut Engine, value: &Value, span: Span) -> Result<Vec<Value>,
     let mut items = Vec::new();
     while let Some(item) = engine.next_item(&mut iter)? {
         items.push(item);
-        if items.len().is_multiple_of(256) {
+        if ((items.len()) % (256) == 0) {
             engine.check_memory_hint(items.capacity() * std::mem::size_of::<Value>(), span)?;
         }
     }
@@ -446,7 +449,7 @@ fn map(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 out.push(engine.call_value(func, vec![item], span)?);
-                if out.len().is_multiple_of(256) {
+                if ((out.len()) % (256) == 0) {
                     engine
                         .check_memory_hint(out.capacity() * std::mem::size_of::<Value>(), span)?;
                 }
@@ -477,7 +480,7 @@ fn filter(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
                 let keep = engine.call_value(func, vec![item.clone()], span)?;
                 if bool_arg(&keep, span)? {
                     out.push(item);
-                    if out.len().is_multiple_of(256) {
+                    if ((out.len()) % (256) == 0) {
                         engine.check_memory_hint(
                             out.capacity() * std::mem::size_of::<Value>(),
                             span,
@@ -589,7 +592,7 @@ fn items(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
             let entries = obj.entries.borrow().clone();
             let mut out = Vec::with_capacity(entries.len());
             for (index, (key, value)) in entries.into_iter().enumerate() {
-                if index > 0 && index.is_multiple_of(256) {
+                if index > 0 && (index % (256) == 0) {
                     engine.checkpoint(span)?;
                 }
                 out.push(engine.make_list(vec![key, value]));
@@ -821,7 +824,7 @@ fn split(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
     let mut parts = Vec::new();
     for part in text.split(separator) {
         parts.push(Value::str(part));
-        if parts.len().is_multiple_of(256) {
+        if ((parts.len()) % (256) == 0) {
             engine.checkpoint(span)?;
             engine.check_memory_hint(parts.capacity() * std::mem::size_of::<Value>(), span)?;
         }
@@ -875,7 +878,7 @@ fn copy_result(engine: &mut Engine, text: &str, span: Span) -> Result<Value, Dia
     for c in text.chars() {
         out.push(c);
         copied += 1;
-        if copied.is_multiple_of(WORK_QUANTUM) {
+        if (copied % (WORK_QUANTUM) == 0) {
             engine.checkpoint(span)?;
         }
     }
@@ -888,7 +891,7 @@ fn trim_start(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, 
     let mut scanned = 0usize;
     for (index, c) in text.char_indices() {
         scanned += 1;
-        if scanned.is_multiple_of(WORK_QUANTUM) {
+        if (scanned % (WORK_QUANTUM) == 0) {
             engine.checkpoint(span)?;
         }
         if !c.is_whitespace() {
@@ -905,7 +908,7 @@ fn trim_end(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     let mut scanned = 0usize;
     for (index, c) in text.char_indices().rev() {
         scanned += 1;
-        if scanned.is_multiple_of(WORK_QUANTUM) {
+        if (scanned % (WORK_QUANTUM) == 0) {
             engine.checkpoint(span)?;
         }
         if !c.is_whitespace() {
@@ -935,7 +938,7 @@ fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
         let mut matches = true;
         for offset in 0..limit {
             work += 1;
-            if work.is_multiple_of(WORK_QUANTUM) {
+            if (work % (WORK_QUANTUM) == 0) {
                 engine.checkpoint(span)?;
             }
             if text_bytes[byte_index + offset] != needle_bytes[offset] {
@@ -1156,21 +1159,10 @@ fn env(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
     }
 }
 
-fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    let argv_values = collect(engine, &args[0], span)?;
-    let mut argv = Vec::with_capacity(argv_values.len());
-    for value in argv_values {
-        match value {
-            Value::Str(text) => argv.push(text.text.clone()),
-            other => {
-                return Err(type_error(span, "a list of strings", other.type_name()));
-            }
-        }
-    }
-    if argv.is_empty() {
-        return Err(err(codes::TYPE, "run requires a non-empty argv", span));
-    }
-    let output = engine.host_run_process(&argv, span)?;
+fn process_output_to_value(
+    engine: &mut Engine,
+    output: zyq_core::host::ProcessOutput,
+) -> Result<Value, Diagnostic> {
     let mut entries = Vec::new();
     match (output.code, output.signal) {
         (Some(code), _) => entries.push((Value::str("code"), Value::Int(code))),
@@ -1186,6 +1178,67 @@ fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
         entries.push((Value::str("truncated"), Value::Bool(true)));
     }
     engine.make_dict(entries)
+}
+
+fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let argv_values = collect(engine, &args[0], span)?;
+    let mut argv = Vec::with_capacity(argv_values.len());
+    for value in argv_values {
+        match value {
+            Value::Str(text) => argv.push(text.text.clone()),
+            other => {
+                return Err(type_error(span, "a list of strings", other.type_name()));
+            }
+        }
+    }
+    if argv.is_empty() {
+        return Err(err(codes::TYPE, "run requires a non-empty argv", span));
+    }
+    let output = engine.host_run_process(&argv, span)?;
+    process_output_to_value(engine, output)
+}
+
+fn bash(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let command = string_arg(&args[0], span)?;
+    let argv = vec!["bash".to_string(), "-c".to_string(), command.to_string()];
+    let output = engine.host_run_process(&argv, span)?;
+    process_output_to_value(engine, output)
+}
+
+fn bash_file(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let path = string_arg(&args[0], span)?;
+    let mut argv = vec!["bash".to_string(), "--".to_string(), path.to_string()];
+    if args.len() > 1 {
+        let extra = collect(engine, &args[1], span)?;
+        for value in extra {
+            match value {
+                Value::Str(text) => argv.push(text.text.clone()),
+                other => {
+                    return Err(type_error(span, "a list of strings", other.type_name()));
+                }
+            }
+        }
+    }
+    let output = engine.host_run_process(&argv, span)?;
+    process_output_to_value(engine, output)
+}
+
+fn bash_available(engine: &mut Engine, _args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let argv = vec![
+        "bash".to_string(),
+        "-c".to_string(),
+        "exit 0".to_string(),
+    ];
+    match engine.host_run_process(&argv, span) {
+        Ok(_) => Ok(Value::Bool(true)),
+        Err(diagnostic) => {
+            if diagnostic.code == codes::IO && diagnostic.message.starts_with("cannot run `bash`") {
+                Ok(Value::Bool(false))
+            } else {
+                Err(diagnostic)
+            }
+        }
+    }
 }
 
 fn exit(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

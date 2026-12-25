@@ -103,3 +103,18 @@ la plus interne. Positions attendues complétées progressivement par lot.
 État actuel : 40 cas numérotés (lot 1 : 35, lot 2 : 3, lot 3 : 2, lot 4 : 0)
 plus S01–S11 au lot 1 et T3-01..T3-10 complémentaires au lot 3 ; ce n'est
 pas un plafond.
+
+## Bash compatibility mode (process.run)
+
+- [x] `bash()` requires `process.run` capability.
+- [x] `bash_file()` requires `process.run` capability.
+- [x] `bash_available()` requires `process.run` capability.
+- [x] `bash(command)` executes via `bash -c` and returns run()-shaped output (`code/out/err`).
+- [x] `bash_file(path,args)` executes via `bash -- path args...` (argv passed, no shell interpolation).
+- [x] Arguments with spaces/special chars are preserved.
+- [x] Non-zero exit code is preserved.
+- [x] stdout/stderr captured.
+- [x] Launch failure handled (bash unavailable => `bash_available()` false / IO error as appropriate).
+- [x] Manifest omission of `process.run` denies bash calls.
+- [x] Script header `# zyq: --allow process.run` enables bash.
+- [x] Existing process capture limits apply (same host path as `run()`).
