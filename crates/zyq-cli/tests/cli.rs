@@ -2993,3 +2993,200 @@ fn deadline_kills_descendant_holding_pipes() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("E_DEADLINE"), "stderr: {err}");
 }
+
+#[test]
+fn p24b1_take_drop_list_budget_and_edges() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", "a=list(0..5)\n>take(2,a)\n>drop(2,a)\n>take(0,a)\n>drop(0,a)\n>take(10,a)\n>drop(10,a)"])
+        .output().expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("[0, 1]"));
+    assert!(out.contains("[2, 3, 4, 5]"));
+    assert!(out.contains("[0, 1, 2, 3, 4, 5]"));
+    assert!(out.contains("[]"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--fuel", "5", "-e", "take(5000,list(0..10000))"])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fuel.stderr).contains("E_FUEL"));
+
+    let deadline = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--deadline", "1", "-e", "drop(1,list(0..200000))"])
+        .output()
+        .expect("run");
+    assert_ne!(deadline.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&deadline.stderr).contains("E_DEADLINE"));
+}
+
+#[test]
+fn p24b1_take_drop_string_budget_and_unicode() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "-e",
+            "s=\"héllo😀\"\n>take(2,s)\n>drop(2,s)\n>take(0,s)\n>drop(99,s)",
+        ])
+        .output()
+        .expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("hé"));
+    assert!(out.contains("llo😀"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--fuel", "5", "-e", "take(5000,repeat(\"a\",10000))"])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fuel.stderr).contains("E_FUEL"));
+}
+
+#[test]
+fn p24b1_reverse_list_string_budget_and_unicode() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", ">reverse([1,2,3])\n>reverse(\"a😀b\")\n>reverse([])"])
+        .output()
+        .expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("[3, 2, 1]"));
+    assert!(out.contains("b😀a"));
+    assert!(out.contains("[]"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--fuel", "5", "-e", "reverse(list(0..10000))"])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fuel.stderr).contains("E_FUEL"));
+
+    let deadline = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--deadline", "1", "-e", "reverse(list(0..200000))"])
+        .output()
+        .expect("run");
+    assert_ne!(deadline.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&deadline.stderr).contains("E_DEADLINE"));
+}
+
+#[test]
+fn p24b1_keys_values_budget() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", "d={\"a\":1,\"b\":2}\n>keys(d)\n>values(d)"])
+        .output()
+        .expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("[\"a\", \"b\"]"));
+    assert!(out.contains("[1, 2]"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--fuel",
+            "5",
+            "-e",
+            "d={}\ni:0..5000 { d[str(i)]=i }\nkeys(d)",
+        ])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&fuel.stderr);
+    assert!(err.contains("E_FUEL") || err.contains("E_DEADLINE"));
+
+    let deadline = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--deadline",
+            "1",
+            "-e",
+            "d={}\ni:0..200000 { d[str(i)]=i }\nvalues(d)",
+        ])
+        .output()
+        .expect("run");
+    assert_ne!(deadline.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&deadline.stderr);
+    assert!(err.contains("E_DEADLINE") || err.contains("E_FUEL"));
+}
+
+#[test]
+fn p24b1_copy_list_dict_budget_and_self_ref() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", "a=[1,2]\nb=copy(a)\nb[0]=9\n>a\n>b\nd={\"x\":1}\nd2=copy(d)\nd2[\"x\"]=2\n>d[\"x\"]\n>d2[\"x\"]"])
+        .output().expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("[1, 2]"));
+    assert!(out.contains("[9, 2]"));
+    assert!(out.contains("1\n2") || out.contains("1\r\n2"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--fuel", "5", "-e", "copy(list(0..10000))"])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fuel.stderr).contains("E_FUEL"));
+}
+
+#[test]
+fn p24b1_concat_list_budget_and_edges() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "-e",
+            ">concat([1,2],[3])\n>concat([], [1])\n>concat([1],[])",
+        ])
+        .output()
+        .expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("[1, 2, 3]"));
+    assert!(out.contains("[1]"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--fuel", "5", "-e", "concat(list(0..5000), list(0..5000))"])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fuel.stderr).contains("E_FUEL"));
+
+    let deadline = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--deadline",
+            "1",
+            "-e",
+            "concat(list(0..200000), list(0..200000))",
+        ])
+        .output()
+        .expect("run");
+    assert_ne!(deadline.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&deadline.stderr).contains("E_DEADLINE"));
+}
