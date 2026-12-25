@@ -369,12 +369,10 @@ impl Engine {
                         step_span,
                     )));
                 }
-                Ok(Value::Range(RangeVal {
-                    start: start_int,
-                    end: end_int,
-                    step: step_int.unsigned_abs(),
-                    ascending: step_int > 0,
-                }))
+                Ok(Value::Range(
+                    RangeVal::new(start_int, end_int, step_int.unsigned_abs(), step_int > 0)
+                        .expect("range step validated non-zero"),
+                ))
             }
             ExprKind::Pipe {
                 source,

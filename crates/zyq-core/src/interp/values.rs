@@ -69,10 +69,10 @@ impl Engine {
                 }
             }
             Value::Range(range) => HostValue::Range {
-                start: range.start,
-                end: range.end,
-                step: range.step,
-                ascending: range.ascending,
+                start: range.start(),
+                end: range.end(),
+                step: range.step(),
+                ascending: range.ascending(),
             },
             Value::Seq(_) | Value::Stream(_) | Value::Func(_) | Value::Native(_) => {
                 HostValue::Opaque(value.type_name())

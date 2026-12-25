@@ -49,11 +49,11 @@ pub struct DictObj {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RangeVal {
-    pub start: i64,
-    pub end: i64,
+    start: i64,
+    end: i64,
     /// Unsigned step magnitude, always > 0.
-    pub step: u64,
-    pub ascending: bool,
+    step: u64,
+    ascending: bool,
 }
 
 impl RangeVal {
@@ -62,13 +62,13 @@ impl RangeVal {
         if step == 0 {
             return None;
         }
-        Some(Self {
-            start,
-            end,
-            step,
-            ascending,
-        })
+        Some(Self { start, end, step, ascending })
     }
+
+    pub fn start(&self) -> i64 { self.start }
+    pub fn end(&self) -> i64 { self.end }
+    pub fn step(&self) -> u64 { self.step }
+    pub fn ascending(&self) -> bool { self.ascending }
 
     pub fn len_u128(&self) -> u128 {
         if self.step == 0 {

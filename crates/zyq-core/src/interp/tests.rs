@@ -3,31 +3,16 @@ use super::*;
 
 #[test]
 fn range_length_and_index_are_extreme_safe() {
-    let billion = RangeVal {
-        start: 1,
-        end: 1_000_000_000,
-        step: 1,
-        ascending: true,
-    };
+    let billion = RangeVal::new(1, 1_000_000_000, 1, true).unwrap();
     assert_eq!(billion.len_u128(), 1_000_000_000);
     assert_eq!(billion.get(500), Some(501));
 
-    let full = RangeVal {
-        start: i64::MIN,
-        end: i64::MAX,
-        step: 1,
-        ascending: true,
-    };
+    let full = RangeVal::new(i64::MIN, i64::MAX, 1, true).unwrap();
     assert_eq!(full.len_u128(), 1u128 << 64);
     assert_eq!(full.get(i64::MAX), Some(-1));
     assert_eq!(full.last(), Some(i64::MAX));
 
-    let descending = RangeVal {
-        start: 10,
-        end: 1,
-        step: 2,
-        ascending: false,
-    };
+    let descending = RangeVal::new(10, 1, 2, false).unwrap();
     assert_eq!(descending.len_u128(), 5);
     assert_eq!(descending.get(4), Some(2));
     assert_eq!(descending.reversed().get(0), Some(2));

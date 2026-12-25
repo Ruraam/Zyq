@@ -23,10 +23,10 @@ impl Engine {
                 }
             }
             Value::Range(range) => IterInner::Range {
-                current: range.start,
+                current: range.start(),
                 remaining: range.len_u128(),
-                step: range.step,
-                ascending: range.ascending,
+                step: range.step(),
+                ascending: range.ascending(),
             },
             Value::Str(text) => IterInner::Str {
                 text: text.clone(),
