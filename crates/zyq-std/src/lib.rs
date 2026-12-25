@@ -349,7 +349,10 @@ fn reverse(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
             Ok(engine.make_list(items))
         }
         Value::Range(range) => Ok(Value::Range(range.reversed())),
-        Value::Str(text) => Ok(Value::str(text.text.chars().rev().collect::<String>())),
+        Value::Str(text) => {
+            engine.check_memory_hint(text.text.len(), span)?;
+            engine.make_str_checked(text.text.chars().rev().collect::<String>(), span)
+        }
         other => Err(type_error(
             span,
             "a list, range or string",
@@ -703,7 +706,11 @@ fn concat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
             items.extend(b.items.borrow().iter().cloned());
             Ok(engine.make_list(items))
         }
-        (Value::Str(a), Value::Str(b)) => Ok(Value::str(format!("{}{}", a.text, b.text))),
+        (Value::Str(a), Value::Str(b)) => {
+            let total = a.text.len().saturating_add(b.text.len());
+            engine.check_memory_hint(total, span)?;
+            engine.make_str_checked(format!("{}{}", a.text, b.text), span)
+        }
         (a, b) => Err(type_error(
             span,
             "two lists or two strings",
@@ -716,8 +723,8 @@ fn concat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
 // Conversions and strings
 // ---------------------------------------------------------------------------
 
-fn type_of(_engine: &mut Engine, args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(args[0].type_name()))
+fn type_of(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.make_str_checked(args[0].type_name(), span)
 }
 
 fn str_of(engine: &mut Engine, args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
@@ -829,21 +836,21 @@ fn upper(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
     let s = string_arg(&args[0], span)?;
     engine.checkpoint(span)?;
     engine.check_memory_hint(s.len(), span)?;
-    Ok(Value::str(s.to_uppercase()))
+    engine.make_str_checked(s.to_uppercase(), span)
 }
 
 fn lower(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let s = string_arg(&args[0], span)?;
     engine.checkpoint(span)?;
     engine.check_memory_hint(s.len(), span)?;
-    Ok(Value::str(s.to_lowercase()))
+    engine.make_str_checked(s.to_lowercase(), span)
 }
 
 fn trim(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let s = string_arg(&args[0], span)?;
     engine.checkpoint(span)?;
     engine.check_memory_hint(s.len(), span)?;
-    Ok(Value::str(s.trim()))
+    engine.make_str_checked(s.trim(), span)
 }
 
 fn split(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -854,7 +861,7 @@ fn split(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
     }
     let mut parts = Vec::new();
     for part in text.split(separator) {
-        parts.push(Value::str(part));
+        parts.push(engine.make_str_checked(part, span)?);
         if parts.len() % 256 == 0 {
             engine.checkpoint(span)?;
             engine.check_memory_hint(parts.capacity() * std::mem::size_of::<Value>(), span)?;
@@ -893,8 +900,7 @@ fn join(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     engine.check_temporary_memory(span)?;
     let joined = parts.join(separator);
     std::mem::drop(guard);
-    engine.check_memory_hint(joined.len(), span)?;
-    Ok(Value::str(joined))
+    engine.make_str_checked(joined, span)
 }
 
 fn contains(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -1274,7 +1280,9 @@ fn replace(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
         .and_then(|size| size.checked_add(added))
         .ok_or_else(|| err(codes::OVERFLOW, "replace result size overflows", span))?;
     engine.check_memory_hint(estimated, span)?;
-    Ok(Value::str(text.replace(from, to)))
+    let out = text.replace(from, to);
+    engine.check_memory_hint(out.len(), span)?;
+    engine.make_str_checked(out, span)
 }
 
 // ---------------------------------------------------------------------------

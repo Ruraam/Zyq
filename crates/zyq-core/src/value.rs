@@ -57,6 +57,19 @@ pub struct RangeVal {
 }
 
 impl RangeVal {
+    /// Creates a validated range (`step` must be > 0).
+    pub fn new(start: i64, end: i64, step: u64, ascending: bool) -> Option<Self> {
+        if step == 0 {
+            return None;
+        }
+        Some(Self {
+            start,
+            end,
+            step,
+            ascending,
+        })
+    }
+
     pub fn len_u128(&self) -> u128 {
         if self.step == 0 {
             return 0;
@@ -492,5 +505,11 @@ mod tests {
         };
         assert!(!r.contains(1));
         assert!(!r.contains(0));
+    }
+
+    #[test]
+    fn range_new_rejects_zero_step() {
+        assert!(RangeVal::new(1, 10, 0, true).is_none());
+        assert!(RangeVal::new(1, 10, 1, true).is_some());
     }
 }
