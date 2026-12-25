@@ -291,8 +291,9 @@ fn take(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
         }
         Value::Str(text) => {
             let take_n = count_to_usize(n).min(text.chars);
-            // Upper bound by source bytes (conservative) before allocation.
-            engine.check_memory_hint(text.text.len(), span)?;
+            // Conservative upper bound for needed result bytes (no full source-size penalty when taking little).
+            let max_bytes = take_n.saturating_mul(4).min(text.text.len());
+            engine.check_memory_hint(max_bytes, span)?;
             let mut out = String::new();
             let mut taken = 0usize;
             for c in text.text.chars() {
@@ -354,14 +355,19 @@ fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
         }
         Value::Str(text) => {
             let skip_n = count_to_usize(n).min(text.chars);
-            // Conservative upper bound: source bytes.
-            engine.check_memory_hint(text.text.len(), span)?;
+            let remaining_chars = text.chars.saturating_sub(skip_n);
+            // Conservative upper bound for needed result bytes (not full source when dropping most/all).
+            let max_bytes = remaining_chars.saturating_mul(4).min(text.text.len());
+            engine.check_memory_hint(max_bytes, span)?;
             let mut out = String::new();
             let mut seen = 0usize;
             let mut written = 0usize;
             for c in text.text.chars() {
                 if seen < skip_n {
                     seen += 1;
+                    if seen % 256 == 0 {
+                        engine.checkpoint(span)?;
+                    }
                     continue;
                 }
                 out.push(c);
