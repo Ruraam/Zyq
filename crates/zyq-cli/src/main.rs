@@ -1409,62 +1409,78 @@ impl Host for CliHost {
         })?;
         let (out_tx, out_rx) = std::sync::mpsc::channel();
         let (err_tx, err_rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
+        let out_handle = std::thread::Builder::new()
             .name("zyq-stdout".to_string())
             .spawn(move || {
                 let _ = out_tx.send(read_capped(stdout));
             })
             .map_err(|e| {
-                kill_process_group(child_pid);
-                let _ = child.kill();
-                let _ = child.wait();
+                let _reap = cleanup_child(&mut child, child_pid, true);
                 Diagnostic::runtime(
                     codes::INTERNAL,
                     format!("cannot spawn stdout reader: {e}"),
                     Span::default(),
                 )
             })?;
-        std::thread::Builder::new()
+        let err_handle = match std::thread::Builder::new()
             .name("zyq-stderr".to_string())
             .spawn(move || {
                 let _ = err_tx.send(read_capped(stderr));
-            })
-            .map_err(|e| {
-                kill_process_group(child_pid);
-                let _ = child.kill();
-                let _ = child.wait();
-                Diagnostic::runtime(
+            }) {
+            Ok(h) => h,
+            Err(e) => {
+                // stdout reader already spawned; cleanup child then detach stdout reader explicitly.
+                let _reap = cleanup_child(&mut child, child_pid, true);
+                drop(out_handle); // detached: may block only if descendants keep pipe open (OS limit)
+                return Err(Diagnostic::runtime(
                     codes::INTERNAL,
                     format!("cannot spawn stderr reader: {e}"),
                     Span::default(),
-                )
-            })?;
+                ));
+            }
+        };
 
         let (status, initial_diag): (Option<std::process::ExitStatus>, Option<Diagnostic>) =
             match wait_with_timeout(&mut child, child_pid, deadline, limit, program, cancel) {
                 Ok(status) => (Some(status), None),
                 Err(diagnostic) => {
-                    kill_process_group(child_pid);
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    let _reap = cleanup_child(&mut child, child_pid, true);
                     (None, Some(diagnostic))
                 }
             };
 
         // If interrupted (budget/timeout), do not join readers forever.
-        // If child exited, we still must drain pipes; if descendant keeps pipe open,
-        // honor deadline/cancel via recv_reader.
+        // Reader threads may remain blocked only if kill-group failed and descendants keep pipes open.
+        // This is an OS/primitive limit; no join() is performed in that case.
         if let Some(diag) = initial_diag {
-            // best-effort: readers may end after group kill; no blocking join.
+            drop(out_handle);
+            drop(err_handle);
             return Err(diag);
         }
         let status = status.expect("status present when no initial diag");
 
         let (out, out_truncated, out_error) =
-            recv_reader(out_rx, deadline, limit, child_pid, &mut child, cancel)?;
+            match recv_reader(out_rx, deadline, limit, child_pid, &mut child, cancel) {
+                Ok(v) => v,
+                Err(diag) => {
+                    // recv_reader already did bounded cleanup; do not join (may block on descendant-held pipes).
+                    drop(out_handle);
+                    drop(err_handle);
+                    return Err(diag);
+                }
+            };
         let (err, err_truncated, err_error) =
-            recv_reader(err_rx, deadline, limit, child_pid, &mut child, cancel)?;
-        // EOF received for both readers here.
+            match recv_reader(err_rx, deadline, limit, child_pid, &mut child, cancel) {
+                Ok(v) => v,
+                Err(diag) => {
+                    drop(out_handle);
+                    drop(err_handle);
+                    return Err(diag);
+                }
+            };
+        // EOF received for both readers; join is safe (threads should exit).
+        let _ = out_handle.join();
+        let _ = err_handle.join();
         if let Some(error) = out_error {
             return Err(io_error("cannot read stdout of", program, &error));
         }
@@ -1549,11 +1565,12 @@ fn recv_reader(
         match rx.try_recv() {
             Ok(v) => return Ok(v),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let _reap = cleanup_child(child, child_pid, true);
                 return Err(Diagnostic::runtime(
                     codes::INTERNAL,
                     "process reader disconnected",
                     Span::default(),
-                ))
+                ));
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
@@ -1581,11 +1598,12 @@ fn recv_reader(
             Ok(v) => return Ok(v),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let _reap = cleanup_child(child, child_pid, true);
                 return Err(Diagnostic::runtime(
                     codes::INTERNAL,
                     "process reader disconnected",
                     Span::default(),
-                ))
+                ));
             }
         }
     }
