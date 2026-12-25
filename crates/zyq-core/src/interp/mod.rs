@@ -53,27 +53,33 @@ pub trait Output {
 }
 
 /// In-memory output, useful for tests and embedding.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct BufferOutput {
     pub lines: Rc<RefCell<Vec<String>>>,
-    pub bytes: usize,
-    pub limit: Option<usize>,
+    pub bytes: Rc<Cell<usize>>,
+    pub limit: Rc<Cell<Option<usize>>>,
 }
 
 impl BufferOutput {
     pub fn with_limit(limit: usize) -> Self {
-        Self {
-            lines: Rc::new(RefCell::new(Vec::new())),
-            bytes: 0,
-            limit: Some(limit),
-        }
+        let out = Self::default();
+        out.limit.set(Some(limit));
+        out
+    }
+
+    pub fn set_limit(&self, limit: Option<usize>) {
+        self.limit.set(limit);
     }
 }
 
 impl Output for BufferOutput {
     fn line(&mut self, text: &str) -> Result<(), Diagnostic> {
-        let next = self.bytes.saturating_add(text.len()).saturating_add(1);
-        if let Some(limit) = self.limit {
+        let next = self
+            .bytes
+            .get()
+            .saturating_add(text.len())
+            .saturating_add(1);
+        if let Some(limit) = self.limit.get() {
             if next > limit {
                 return Err(runtime_error(
                     crate::diagnostic::codes::MEMORY,
@@ -82,7 +88,7 @@ impl Output for BufferOutput {
                 ));
             }
         }
-        self.bytes = next;
+        self.bytes.set(next);
         self.lines.borrow_mut().push(text.to_string());
         Ok(())
     }
@@ -282,6 +288,7 @@ pub struct Engine {
     globals: EnvRef,
     arena: Arena,
     output: Box<dyn Output>,
+    buffer_output: Option<BufferOutput>,
     buffer: Rc<RefCell<Vec<String>>>,
     call_depth: usize,
     max_call_depth: usize,
@@ -317,15 +324,13 @@ impl Drop for Engine {
 
 impl Engine {
     pub fn new() -> Self {
-        let buffer = Rc::new(RefCell::new(Vec::new()));
+        let buffer_output = BufferOutput::default();
+        let buffer = buffer_output.lines.clone();
         Self {
             globals: new_env(None),
             arena: Arena::new(),
-            output: Box::new(BufferOutput {
-                lines: buffer.clone(),
-                bytes: 0,
-                limit: None,
-            }),
+            output: Box::new(buffer_output.clone()),
+            buffer_output: Some(buffer_output),
             buffer,
             call_depth: 0,
             max_call_depth: DEFAULT_MAX_CALL_DEPTH,
@@ -350,6 +355,7 @@ impl Engine {
 
     pub fn set_output(&mut self, output: Box<dyn Output>) {
         self.output = output;
+        self.buffer_output = None;
     }
 
     pub fn emitted_lines(&self) -> Vec<String> {
@@ -730,6 +736,9 @@ impl Engine {
 
     pub fn set_memory_limit(&mut self, bytes: Option<usize>) {
         self.memory_limit = bytes;
+        if let Some(out) = &self.buffer_output {
+            out.set_limit(bytes);
+        }
     }
 
     pub fn steps(&self) -> u64 {

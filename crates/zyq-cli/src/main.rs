@@ -1269,6 +1269,19 @@ impl Host for CliHost {
     }
 
     fn read_file(&mut self, path: &str) -> Result<String, Diagnostic> {
+        let meta =
+            std::fs::metadata(path).map_err(|error| io_error("cannot read", path, &error))?;
+        if meta.len() > 64 * 1024 * 1024 {
+            return Err(Diagnostic::runtime(
+                codes::MEMORY,
+                format!(
+                    "file `{path}` is too large to read into memory ({} bytes)",
+                    meta.len()
+                ),
+                Span::default(),
+            )
+            .recoverable());
+        }
         std::fs::read_to_string(path).map_err(|error| io_error("cannot read", path, &error))
     }
 

@@ -2716,3 +2716,36 @@ fn fuel_limits_expensive_native_loop() {
         "stderr: {err}"
     );
 }
+
+#[test]
+fn memory_limit_catches_large_emit() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--memory", "20", "-e", ">repeat(\"a\",100)"])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.to_lowercase().contains("memory"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn deadline_interrupts_expensive_native_work() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--deadline",
+            "1",
+            "-e",
+            "s=join((0..1000000) | str, \",\")\n>len(s)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_DEADLINE") || err.to_lowercase().contains("deadline"),
+        "stderr: {err}"
+    );
+}
