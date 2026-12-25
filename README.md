@@ -123,6 +123,15 @@ zyq --repl               # interactive session, last result in `ans`
 **ZYQ v0.1.0 is released.** Prebuilt Linux binaries are available from the
 [GitHub release page](https://github.com/Ruraam/Zyq/releases/tag/v0.1.0).
 
+### From source (this repo)
+
+```sh
+./install.sh
+# or: PREFIX="$HOME/.local" ./install.sh
+```
+
+This builds `zyq` in release mode and installs it to `/usr/local/bin/zyq` (or `$PREFIX/bin/zyq`).
+
 ### Prebuilt binaries
 
 Choose the binary matching your operating system, architecture, and C library:
