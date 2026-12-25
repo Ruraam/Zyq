@@ -52,11 +52,14 @@ fn drop_string_skip_path_respects_fuel_and_engine_reusable() {
 fn drop_string_skip_path_respects_deadline() {
     let mut engine = Engine::new();
     zyq_std::install(&mut engine);
-    let _ = engine.eval_source("s = repeat(\"a\", 200000)\n0").unwrap();
+    // Setup before deadline: build a long string so skip traversal dominates.
+    let _ = engine
+        .eval_source("s = repeat(\"a\", 4000000)\nlen(s)")
+        .unwrap();
 
-    // Expired deadline before operation: next checkpoint/tick must fail with E_DEADLINE.
-    engine.set_deadline(std::time::Instant::now() - std::time::Duration::from_secs(1));
-    let err = engine.eval_source("drop(199999, s)").unwrap_err();
+    // Short future deadline: entry/checks can pass, but skipping ~4M chars must hit deadline.
+    engine.set_deadline(std::time::Instant::now() + std::time::Duration::from_millis(2));
+    let err = engine.eval_source("drop(3999999, s)").unwrap_err();
     assert_eq!(err.code, zyq_core::diagnostic::codes::DEADLINE);
 }
 
