@@ -1441,7 +1441,7 @@ impl Host for CliHost {
             })?;
 
         let (status, initial_diag): (Option<std::process::ExitStatus>, Option<Diagnostic>) =
-            match wait_with_timeout(&mut child, deadline, limit, program, cancel) {
+            match wait_with_timeout(&mut child, child_pid, deadline, limit, program, cancel) {
                 Ok(status) => (Some(status), None),
                 Err(diagnostic) => {
                     kill_process_group(child_pid);
@@ -1511,6 +1511,31 @@ unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReapState {
+    Reaped,
+    CleanupUnconfirmed,
+}
+
+fn cleanup_child(child: &mut std::process::Child, child_pid: u32, kill_group: bool) -> ReapState {
+    if kill_group {
+        kill_process_group(child_pid);
+    }
+    let _ = child.kill();
+    // Bounded reap: never block indefinitely on wait().
+    for _ in 0..100 {
+        match child.try_wait() {
+            Ok(Some(_)) => return ReapState::Reaped,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
+    match child.try_wait() {
+        Ok(Some(_)) => ReapState::Reaped,
+        _ => ReapState::CleanupUnconfirmed,
+    }
+}
+
 fn recv_reader(
     rx: std::sync::mpsc::Receiver<(Vec<u8>, bool, Option<std::io::Error>)>,
     deadline: Option<std::time::Instant>,
@@ -1535,16 +1560,12 @@ fn recv_reader(
 
         // Engine budget first (E_DEADLINE/E_FUEL), then run-timeout.
         if let Some(diag) = cancel() {
-            kill_process_group(child_pid);
-            let _ = child.kill();
-            let _ = child.wait();
+            let _reap = cleanup_child(child, child_pid, true);
             return Err(diag);
         }
         if let Some(deadline) = deadline {
             if std::time::Instant::now() >= deadline {
-                kill_process_group(child_pid);
-                let _ = child.kill();
-                let _ = child.wait();
+                let _reap = cleanup_child(child, child_pid, true);
                 return Err(timeout_diagnostic(limit));
             }
         }
@@ -1578,6 +1599,7 @@ fn recv_reader(
 /// `limit` is only used for the timeout message.
 fn wait_with_timeout(
     child: &mut std::process::Child,
+    child_pid: u32,
     deadline: Option<std::time::Instant>,
     limit: std::time::Duration,
     program: &str,
@@ -1585,14 +1607,12 @@ fn wait_with_timeout(
 ) -> Result<std::process::ExitStatus, Diagnostic> {
     loop {
         if let Some(diag) = cancel() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _reap = cleanup_child(child, child_pid, false);
             return Err(diag);
         }
         if let Some(deadline) = deadline {
             if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
+                let _reap = cleanup_child(child, child_pid, false);
                 return Err(timeout_diagnostic(limit));
             }
         }
@@ -1605,7 +1625,10 @@ fn wait_with_timeout(
             Ok(None) => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            Err(error) => return Err(io_error("cannot wait for", program, &error)),
+            Err(error) => {
+                let _reap = cleanup_child(child, child_pid, false);
+                return Err(io_error("cannot wait for", program, &error));
+            }
         }
     }
 }
