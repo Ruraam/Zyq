@@ -272,7 +272,7 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
     }
 
     if rest.first().map(String::as_str) == Some("install") {
-        let mut iargs = rest[1..].to_vec();
+        let iargs = rest[1..].to_vec();
         let mut script: Option<String> = None;
         let mut name: Option<String> = None;
         let mut j = 0;
