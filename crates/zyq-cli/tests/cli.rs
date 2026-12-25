@@ -2825,13 +2825,9 @@ fn fuel_limits_formatting_work() {
 
 #[test]
 fn deadline_interrupts_formatting_work() {
+    // Large workload so formatting cannot complete before a short deadline in debug or release.
     let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
-        .args([
-            "--deadline",
-            "1",
-            "-e",
-            "a=split(repeat(\"a\",5000),\"a\")\n>str(a)",
-        ])
+        .args(["--deadline", "1", "-e", "a=list(0..2000000)\n>str(a)"])
         .output()
         .expect("run zyq");
     assert_ne!(out.status.code(), Some(0));
