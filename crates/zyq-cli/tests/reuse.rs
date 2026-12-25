@@ -54,12 +54,12 @@ fn drop_string_skip_path_respects_deadline() {
     zyq_std::install(&mut engine);
     // Setup before deadline: build a long string so skip traversal dominates.
     let _ = engine
-        .eval_source("s = repeat(\"a\", 4000000)\nlen(s)")
+        .eval_source("s = repeat(\"a\", 12000000)\nlen(s)")
         .unwrap();
 
-    // Short future deadline: entry/checks can pass, but skipping ~4M chars must hit deadline.
-    engine.set_deadline(std::time::Instant::now() + std::time::Duration::from_millis(2));
-    let err = engine.eval_source("drop(3999999, s)").unwrap_err();
+    // Short future deadline: entry/checks can pass, but skipping ~12M chars must hit deadline.
+    engine.set_deadline(std::time::Instant::now() + std::time::Duration::from_millis(1));
+    let err = engine.eval_source("drop(11999999, s)").unwrap_err();
     assert_eq!(err.code, zyq_core::diagnostic::codes::DEADLINE);
 }
 
