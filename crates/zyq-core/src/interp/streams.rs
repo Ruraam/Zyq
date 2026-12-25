@@ -454,7 +454,8 @@ impl Engine {
             StreamKind::Host(mut source) => match source.next_line() {
                 Ok(Some(line)) => {
                     core.kind().replace(StreamKind::Host(source));
-                    Ok(Some(Value::str(line)))
+                    let v = self.make_str_checked(line, core.span())?;
+                    Ok(Some(v))
                 }
                 Ok(None) => Ok(None),
                 Err(diagnostic) => {

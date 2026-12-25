@@ -87,6 +87,18 @@ impl Engine {
         nested: bool,
         depth: usize,
     ) -> Result<String, Diagnostic> {
+        let mut estimated = 0usize;
+        self.format_inner_budgeted(value, seen, nested, depth, &mut estimated)
+    }
+
+    fn format_inner_budgeted(
+        &mut self,
+        value: &Value,
+        seen: &mut Vec<usize>,
+        nested: bool,
+        depth: usize,
+        estimated: &mut usize,
+    ) -> Result<String, Diagnostic> {
         if depth > MAX_VALUE_DEPTH {
             return Err(runtime_error(
                 codes::DEPTH,
@@ -94,12 +106,16 @@ impl Engine {
                 Span::default(),
             ));
         }
-        Ok(match value {
+        self.checkpoint(Span::default())?;
+        let out = match value {
             Value::None => "none".to_string(),
             Value::Bool(b) => b.to_string(),
             Value::Int(i) => i.to_string(),
             Value::Float(f) => format_float(*f),
             Value::Str(text) => {
+                let extra = text.text.len().saturating_add(2);
+                *estimated = estimated.saturating_add(extra);
+                self.check_memory_hint(*estimated, Span::default())?;
                 if nested {
                     quote_string(&text.text)
                 } else {
@@ -109,53 +125,94 @@ impl Engine {
             Value::List(obj) => {
                 let id = Rc::as_ptr(obj) as usize;
                 if seen.contains(&id) {
-                    return Ok("[...]".to_string());
+                    "[...]".to_string()
+                } else {
+                    seen.push(id);
+                    let items = list_snapshot(obj);
+                    let mut out = String::from("[");
+                    for (i, item) in items.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        if i % 64 == 0 {
+                            self.checkpoint(Span::default())?;
+                            *estimated = estimated.saturating_add(out.len());
+                            self.check_memory_hint(*estimated, Span::default())?;
+                        }
+                        let part =
+                            self.format_inner_budgeted(item, seen, true, depth + 1, estimated)?;
+                        out.push_str(&part);
+                    }
+                    seen.pop();
+                    out.push(']');
+                    out
                 }
-                seen.push(id);
-                let items = list_snapshot(obj);
-                let mut parts = Vec::with_capacity(items.len());
-                for item in &items {
-                    parts.push(self.format_inner(item, seen, true, depth + 1)?);
-                }
-                seen.pop();
-                format!("[{}]", parts.join(", "))
             }
             Value::Dict(obj) => {
                 let id = Rc::as_ptr(obj) as usize;
                 if seen.contains(&id) {
-                    return Ok("{...}".to_string());
+                    "{...}".to_string()
+                } else {
+                    seen.push(id);
+                    let entries = obj.entries().borrow().clone();
+                    let mut out = String::from("{");
+                    for (i, (key, item)) in entries.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        if i % 64 == 0 {
+                            self.checkpoint(Span::default())?;
+                            *estimated = estimated.saturating_add(out.len());
+                            self.check_memory_hint(*estimated, Span::default())?;
+                        }
+                        let k =
+                            self.format_inner_budgeted(key, seen, true, depth + 1, estimated)?;
+                        let v =
+                            self.format_inner_budgeted(item, seen, true, depth + 1, estimated)?;
+                        out.push_str(&k);
+                        out.push_str(": ");
+                        out.push_str(&v);
+                    }
+                    seen.pop();
+                    out.push('}');
+                    out
                 }
-                seen.push(id);
-                let entries = obj.entries().borrow().clone();
-                let mut parts = Vec::with_capacity(entries.len());
-                for (key, item) in &entries {
-                    parts.push(format!(
-                        "{}: {}",
-                        self.format_inner(key, seen, true, depth + 1)?,
-                        self.format_inner(item, seen, true, depth + 1)?
-                    ));
-                }
-                seen.pop();
-                format!("{{{}}}", parts.join(", "))
             }
             Value::Range(range) => range.display(),
             Value::Stream(_) => "<stream>".to_string(),
             Value::Seq(seq) => {
                 let id = Rc::as_ptr(seq) as usize;
                 if seen.contains(&id) {
-                    return Ok("[...]".to_string());
+                    "[...]".to_string()
+                } else {
+                    seen.push(id);
+                    let mut iter = self.make_iter(value)?;
+                    let mut out = String::from("[");
+                    let mut i = 0usize;
+                    while let Some(item) = self.next_item(&mut iter)? {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        if i % 64 == 0 {
+                            self.checkpoint(Span::default())?;
+                            *estimated = estimated.saturating_add(out.len());
+                            self.check_memory_hint(*estimated, Span::default())?;
+                        }
+                        let part =
+                            self.format_inner_budgeted(&item, seen, true, depth + 1, estimated)?;
+                        out.push_str(&part);
+                        i += 1;
+                    }
+                    seen.pop();
+                    out.push(']');
+                    out
                 }
-                seen.push(id);
-                let mut iter = self.make_iter(value)?;
-                let mut parts = Vec::new();
-                while let Some(item) = self.next_item(&mut iter)? {
-                    parts.push(self.format_inner(&item, seen, true, depth + 1)?);
-                }
-                seen.pop();
-                format!("[{}]", parts.join(", "))
             }
             Value::Func(_) | Value::Native(_) => "<func>".to_string(),
-        })
+        };
+        *estimated = estimated.saturating_add(out.len());
+        self.check_memory_hint(*estimated, Span::default())?;
+        Ok(out)
     }
 
     pub(crate) fn error_value(&mut self, diagnostic: &Diagnostic) -> Value {

@@ -2783,3 +2783,42 @@ fn memory_error_is_reported_cleanly() {
         "stderr: {err}"
     );
 }
+
+#[test]
+fn memory_limit_catches_large_formatting() {
+    // formatting builds a big string; memory limit should stop it.
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--memory",
+            "2000",
+            "-e",
+            "a=split(repeat(\"a\",500),\"a\")\n>str(a)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.to_lowercase().contains("memory"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn fuel_limits_formatting_work() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--fuel",
+            "50",
+            "-e",
+            "a=split(repeat(\"a\",5000),\"a\")\n>str(a)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_FUEL") || err.to_lowercase().contains("fuel"),
+        "stderr: {err}"
+    );
+}
