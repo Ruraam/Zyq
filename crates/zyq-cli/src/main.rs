@@ -1621,11 +1621,12 @@ fn recv_reader(
 }
 
 /// Waits for the direct child until `deadline` (computed by the caller
-/// before spawn, so spawn time counts), killing and reaping it on
-/// expiry. The deadline is checked before a finished status is
-/// accepted: if it expires during spawn or reader setup, an already
-/// finished child still times out. With no deadline it simply waits;
-/// `limit` is only used for the timeout message.
+/// before spawn, so spawn time counts). On budget/timeout/wait error it
+/// returns the diagnostic only; the caller performs centralized cleanup
+/// (kill process-group, kill child, bounded reap). The deadline is checked
+/// before a finished status is accepted: if it expires during spawn or
+/// reader setup, an already finished child still times out. `limit` is
+/// only used for the timeout message.
 fn wait_with_timeout(
     child: &mut std::process::Child,
     _child_pid: u32,
