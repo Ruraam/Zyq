@@ -2492,3 +2492,139 @@ fn bash_missing_interpreter_reports_launch_error() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn script_header_cannot_self_grant_process_run() {
+    let dir = std::env::temp_dir().join(format!("zyq-cap-header-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("selfgrant.zyq");
+    std::fs::write(
+        &script,
+        "# zyq: --allow process.run\nr=bash(\"echo hi\")\n>r[\"out\"]\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([script.to_str().unwrap()])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn script_header_allow_all_cannot_self_grant() {
+    let dir = std::env::temp_dir().join(format!("zyq-cap-header-all-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("selfgrant.zyq");
+    std::fs::write(
+        &script,
+        "# zyq: --allow-all\nr=bash(\"echo hi\")\n>r[\"out\"]\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([script.to_str().unwrap()])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn explicit_allow_grants_process_run() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow",
+            "process.run",
+            "-e",
+            r#"r=bash("printf ok"); >r["out"]"#,
+        ])
+        .output()
+        .expect("run zyq");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
+}
+
+#[test]
+fn deny_process_run_wins_over_allow_all_and_header() {
+    let dir = std::env::temp_dir().join(format!("zyq-cap-deny-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("selfgrant.zyq");
+    std::fs::write(
+        &script,
+        "# zyq: --allow-all\nr=bash(\"echo hi\")\n>r[\"out\"]\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--deny",
+            "process.run",
+            script.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn manifest_restriction_prevents_privilege_elevation() {
+    let dir = std::env::temp_dir().join(format!("zyq-cap-manifest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("prog.manifest");
+    std::fs::write(&manifest, "fs.read\n").unwrap();
+    let script = dir.join("selfgrant.zyq");
+    std::fs::write(
+        &script,
+        "# zyq: --allow-all\nr=bash(\"echo hi\")\n>r[\"out\"]\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--allow-all",
+            script.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_timeout_kills_descendant_holding_pipes() {
+    let start = std::time::Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--run-timeout",
+            "200",
+            "-e",
+            r#"bash("sleep 999 >&1 & exit 0")"#,
+        ])
+        .output()
+        .expect("run zyq");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "zyq hung: {:?}",
+        elapsed
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_TIMEOUT"), "stderr: {err}");
+}

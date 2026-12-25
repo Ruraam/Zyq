@@ -72,6 +72,9 @@ struct Cli {
     allow: HashSet<Capability>,
     deny: HashSet<Capability>,
     allow_all: bool,
+    required: HashSet<Capability>,
+    required_all: bool,
+    requirements_declared: bool,
     limits: Limits,
     source: String,
     args: Vec<String>,
@@ -97,12 +100,21 @@ fn run() -> i32 {
         Ok(policy) => policy,
         Err(diagnostic) => return diagnose(diagnostic, "", cli.json),
     };
+    let required = if cli.requirements_declared {
+        if cli.required_all {
+            Some(Capability::ALL.into_iter().collect::<HashSet<Capability>>())
+        } else {
+            Some(cli.required.clone())
+        }
+    } else {
+        None
+    };
 
     if cli.mode == Mode::Repl {
-        return spawn_repl(cli.json, cli.args, policy.granted, cli.limits);
+        return spawn_repl(cli.json, cli.args, policy.granted, required, cli.limits);
     }
     if cli.mode == Mode::Expand || cli.mode == Mode::Check {
-        return run_tool(&cli, &policy.granted, policy.restricted);
+        return run_tool(&cli, &policy.granted, required, policy.restricted);
     }
 
     let stdin_available = if cli.program_from_stdin {
@@ -122,7 +134,8 @@ fn run() -> i32 {
         source: cli.source.clone(),
         args: cli.args,
         implicit_print: cli.implicit_print,
-        capabilities: policy.granted,
+        capabilities: policy.granted.clone(),
+        required: required.clone(),
         limits: cli.limits,
         stdin_available,
         stdin_reason,
@@ -132,6 +145,7 @@ fn run() -> i32 {
         args: options.args.clone(),
         implicit_print: options.implicit_print,
         capabilities: options.capabilities.clone(),
+        required: options.required.clone(),
         limits: options.limits.clone(),
         stdin_available: options.stdin_available,
         stdin_reason: options.stdin_reason.clone(),
@@ -260,6 +274,9 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
             allow,
             deny,
             allow_all,
+            required: HashSet::new(),
+            required_all: false,
+            requirements_declared: false,
             limits,
             source: String::new(),
             args: rest.to_vec(),
@@ -323,6 +340,9 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
             allow,
             deny,
             allow_all,
+            required: HashSet::new(),
+            required_all: false,
+            requirements_declared: false,
             limits,
             source: String::new(),
             args: vec![],
@@ -347,6 +367,9 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
                 allow,
                 deny,
                 allow_all,
+                required: HashSet::new(),
+                required_all: false,
+                requirements_declared: false,
                 limits,
                 source: String::new(),
                 args: Vec::new(),
@@ -413,6 +436,9 @@ fn parse_cli(argv: &[String]) -> Result<Cli, i32> {
         allow,
         deny,
         allow_all,
+        required: HashSet::new(),
+        required_all: false,
+        requirements_declared: false,
         limits,
         source,
         args,
@@ -512,14 +538,16 @@ fn parse_script_meta(source: &str) -> ScriptMeta {
 
 fn apply_script_meta(cli: &mut Cli, meta: ScriptMeta, json: bool) -> Result<(), i32> {
     if meta.allow_all {
-        cli.allow_all = true;
+        cli.required_all = true;
+        cli.requirements_declared = true;
     }
     if !meta.allow.is_empty() {
-        cli.allow.extend(parse_capability_list(
+        cli.required.extend(parse_capability_list(
             &meta.allow.join(","),
             json,
             "script header --allow",
         )?);
+        cli.requirements_declared = true;
     }
     if !meta.deny.is_empty() {
         cli.deny.extend(parse_capability_list(
@@ -563,6 +591,105 @@ fn usage_error(json: bool, message: &str) -> i32 {
     2
 }
 
+fn validate_install_name(name: &str) -> Result<&str, String> {
+    if name.is_empty() {
+        return Err("install name must not be empty".to_string());
+    }
+    if name == "." || name == ".." {
+        return Err(format!("install name `{name}` is not allowed"));
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Err(format!(
+            "install name `{name}` must not contain path separators"
+        ));
+    }
+    if name.bytes().any(|b| b == 0) {
+        return Err("install name must not contain NUL".to_string());
+    }
+    if name.starts_with('-') {
+        return Err(format!("install name `{name}` must not start with '-'"));
+    }
+    let ok = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');
+    if !ok {
+        return Err(format!(
+            "install name `{name}` contains unsupported characters (allowed: ASCII letters, digits, '.', '_', '-')"
+        ));
+    }
+    Ok(name)
+}
+
+fn ensure_safe_install_dir(path: &str) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to use symlinked install directory `{path}`"
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(format!(
+                    "install path `{path}` exists but is not a directory"
+                ));
+            }
+            if meta.uid() != 0 {
+                return Err(format!("install directory `{path}` must be owned by root"));
+            }
+            if (meta.mode() & 0o022) != 0 {
+                return Err(format!(
+                    "install directory `{path}` must not be group/world-writable"
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(path).map_err(|e| format!("cannot create {path}: {e}"))?;
+            let meta =
+                std::fs::symlink_metadata(path).map_err(|e| format!("cannot stat {path}: {e}"))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!("install path `{path}` is not a safe directory"));
+            }
+            Ok(())
+        }
+        Err(err) => Err(format!("cannot stat {path}: {err}")),
+    }
+}
+
+fn write_file_nofollow(path: &str, content: &[u8], mode: u32) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!("refusing to overwrite symlink `{path}`"));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("refusing to overwrite non-file `{path}`"));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("cannot stat `{path}`: {err}")),
+    }
+    let tmp = format!("{path}.tmp-{}", std::process::id());
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)
+        .map_err(|e| format!("cannot create `{tmp}`: {e}"))?;
+    file.write_all(content)
+        .map_err(|e| format!("cannot write `{tmp}`: {e}"))?;
+    file.sync_all()
+        .map_err(|e| format!("cannot sync `{tmp}`: {e}"))?;
+    drop(file);
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot install `{path}`: {e}")
+    })?;
+    Ok(())
+}
+
 fn run_install(cli: &Cli) -> i32 {
     let script_path = match &cli.script_path {
         Some(p) => p.clone(),
@@ -580,32 +707,25 @@ fn run_install(cli: &Cli) -> i32 {
     };
     let meta = parse_script_meta(&source);
 
-    // resolve command name
-    let name = cli.install_name.clone().unwrap_or_else(|| {
+    let raw_name = cli.install_name.clone().unwrap_or_else(|| {
         std::path::Path::new(&script_path)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("zyq-app")
             .to_string()
     });
-
-    // collect capabilities: CLI --allow/--allow-all plus script header
-    let allow_all = cli.allow_all || meta.allow_all;
-    let mut allow: Vec<String> = cli.allow.iter().map(|c| c.name().to_string()).collect();
-    // header allows
-    if !meta.allow.is_empty() {
-        // validate names
-        for a in &meta.allow {
-            if Capability::parse(a).is_none() {
-                eprintln!("zyq: unknown capability `{a}` in script header");
-                return 2;
-            }
-            if !allow.iter().any(|x| x == a) {
-                allow.push(a.clone());
-            }
+    let name = match validate_install_name(&raw_name) {
+        Ok(name) => name.to_string(),
+        Err(err) => {
+            eprintln!("zyq: {err}");
+            return 2;
         }
-    }
-    // header deny
+    };
+
+    // Host authorization comes only from explicit CLI --allow/--allow-all.
+    // Script headers declare needs and must not self-grant permissions.
+    let allow_all = cli.allow_all;
+    let allow: Vec<String> = cli.allow.iter().map(|c| c.name().to_string()).collect();
     let mut deny: Vec<String> = cli.deny.iter().map(|c| c.name().to_string()).collect();
     for d in &meta.deny {
         if Capability::parse(d).is_none() {
@@ -620,76 +740,54 @@ fn run_install(cli: &Cli) -> i32 {
 
     let apps_dir = "/usr/local/share/zyq/apps";
     let bin_dir = "/usr/local/bin";
-    if let Err(e) = std::fs::create_dir_all(apps_dir) {
-        eprintln!("zyq: cannot create {apps_dir}: {e}");
+    if let Err(e) = ensure_safe_install_dir("/usr/local/share/zyq") {
+        eprintln!("zyq: {e}");
         return 1;
     }
-    if let Err(e) = std::fs::create_dir_all(bin_dir) {
-        eprintln!("zyq: cannot create {bin_dir}: {e}");
+    if let Err(e) = ensure_safe_install_dir(apps_dir) {
+        eprintln!("zyq: {e}");
+        return 1;
+    }
+    if let Err(e) = ensure_safe_install_dir(bin_dir) {
+        eprintln!("zyq: {e}");
         return 1;
     }
 
     let installed_script = format!("{apps_dir}/{name}.zyq");
-    if let Err(e) = std::fs::write(&installed_script, &source) {
-        eprintln!("zyq: cannot write {installed_script}: {e}");
+    if let Err(e) = write_file_nofollow(&installed_script, source.as_bytes(), 0o644) {
+        eprintln!("zyq: {e}");
         return 1;
     }
 
-    // build executable Zyq script in /usr/local/bin (written in Zyq)
-    // Keep original source but ensure shebang + caps header are present.
-    let mut wrapper = String::new();
-    let body = if source.starts_with("#!") {
-        // replace original shebang line with ours
-        match source.find('\n') {
-            Some(i) => source[i + 1..].to_string(),
-            None => String::new(),
-        }
-    } else {
-        source.clone()
-    };
-    wrapper.push_str("#!/usr/bin/env zyq\n");
+    // Launcher is a small shell wrapper carrying explicit host-granted caps.
+    // The script itself keeps its own headers as required declarations only.
+    let mut launcher = String::new();
+    launcher.push_str("#!/usr/bin/env sh\n");
+    launcher.push_str("exec zyq ");
     if allow_all {
-        wrapper.push_str("# zyq: --allow-all\n");
+        launcher.push_str("--allow-all ");
     } else if !allow.is_empty() {
-        wrapper.push_str(&format!("# zyq: --allow {}\n", allow.join(",")));
+        launcher.push_str("--allow ");
+        launcher.push_str(&allow.join(","));
+        launcher.push(' ');
     }
     if !deny.is_empty() {
-        wrapper.push_str(&format!("# zyq: --deny {}\n", deny.join(",")));
+        launcher.push_str("--deny ");
+        launcher.push_str(&deny.join(","));
+        launcher.push(' ');
     }
     if let Some(m) = &manifest {
-        wrapper.push_str(&format!("# zyq: --manifest {}\n", m));
+        launcher.push_str("--manifest ");
+        launcher.push_str(&shell_escape(m));
+        launcher.push(' ');
     }
-    // avoid duplicating an existing zyq header line from body
-    let body = {
-        let mut lines: Vec<&str> = body.lines().collect();
-        while lines.first().map(|l| l.trim().is_empty()).unwrap_or(false) {
-            lines.remove(0);
-        }
-        if lines
-            .first()
-            .map(|l| l.trim().starts_with("# zyq:"))
-            .unwrap_or(false)
-        {
-            lines.remove(0);
-        }
-        let mut out = lines.join("\n");
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out
-    };
-    wrapper.push_str(&body);
+    launcher.push_str(&shell_escape(&installed_script));
+    launcher.push_str(" -- \"$@\"\n");
 
     let wrapper_path = format!("{bin_dir}/{name}");
-    if let Err(e) = std::fs::write(&wrapper_path, &wrapper) {
-        eprintln!("zyq: cannot write {wrapper_path}: {e}");
+    if let Err(e) = write_file_nofollow(&wrapper_path, launcher.as_bytes(), 0o755) {
+        eprintln!("zyq: {e}");
         return 1;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&wrapper_path, std::fs::Permissions::from_mode(0o755));
-        let _ = std::fs::set_permissions(&installed_script, std::fs::Permissions::from_mode(0o644));
     }
 
     println!("Installed {name}");
@@ -698,7 +796,28 @@ fn run_install(cli: &Cli) -> i32 {
     0
 }
 
-fn run_tool(cli: &Cli, capabilities: &HashSet<Capability>, restricted: bool) -> i32 {
+fn shell_escape(s: &str) -> String {
+    if s.is_empty() {
+        return "''".to_string();
+    }
+    let mut out = String::from("'");
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn run_tool(
+    cli: &Cli,
+    capabilities: &HashSet<Capability>,
+    _required: Option<HashSet<Capability>>,
+    restricted: bool,
+) -> i32 {
     let program = match zyq_core::parser::Parser::parse_program(&cli.source) {
         Ok(program) => program,
         Err(diagnostic) => return diagnose(diagnostic, &cli.source, cli.json),
@@ -748,9 +867,16 @@ fn run_tool(cli: &Cli, capabilities: &HashSet<Capability>, restricted: bool) -> 
     }
 }
 
-fn spawn_repl(json: bool, args: Vec<String>, granted: HashSet<Capability>, limits: Limits) -> i32 {
+fn spawn_repl(
+    json: bool,
+    args: Vec<String>,
+    granted: HashSet<Capability>,
+    required: Option<HashSet<Capability>>,
+    limits: Limits,
+) -> i32 {
     let thread_args = args.clone();
     let thread_granted = granted.clone();
+    let thread_required = required.clone();
     let thread_limits = limits.clone();
     let spawned = std::thread::Builder::new()
         .name("zyq-repl".to_string())
@@ -761,12 +887,13 @@ fn spawn_repl(json: bool, args: Vec<String>, granted: HashSet<Capability>, limit
                 thread_args,
                 INTERPRETER_DEPTH,
                 thread_granted,
+                thread_required,
                 thread_limits,
             )
         });
     match spawned {
         Ok(handle) => handle.join().unwrap_or(1),
-        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH, granted, limits),
+        Err(_) => run_repl(json, args, DEFAULT_INLINE_DEPTH, granted, required, limits),
     }
 }
 
@@ -785,6 +912,7 @@ fn run_repl(
     args: Vec<String>,
     max_depth: usize,
     capabilities: HashSet<Capability>,
+    required: Option<HashSet<Capability>>,
     limits: Limits,
 ) -> i32 {
     let mut engine = Engine::new();
@@ -804,6 +932,9 @@ fn run_repl(
     let run_timeout = limits.run_timeout;
     engine.set_host(Box::new(CliHost { run_timeout }));
     engine.grant_capabilities(capabilities);
+    if let Some(required) = required {
+        engine.set_required_capabilities(required);
+    }
     engine.set_stdin_unavailable("stdin is reserved for the REPL input");
 
     let interactive = std::io::stdin().is_terminal();
@@ -1034,6 +1165,7 @@ struct RunOptions {
     args: Vec<String>,
     implicit_print: bool,
     capabilities: HashSet<Capability>,
+    required: Option<HashSet<Capability>>,
     limits: Limits,
     stdin_available: bool,
     stdin_reason: Option<String>,
@@ -1058,6 +1190,9 @@ fn run_program(options: RunOptions, max_depth: usize) -> Result<Option<String>, 
         run_timeout: options.limits.run_timeout,
     }));
     engine.grant_capabilities(options.capabilities);
+    if let Some(required) = options.required {
+        engine.set_required_capabilities(required);
+    }
     if options.stdin_available {
         let source = engine.host_stdin_lines(Span::default())?;
         let stream = engine.make_line_stream(source, Span::default());
@@ -1213,9 +1348,6 @@ impl Host for CliHost {
                 &std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty argv"),
             ));
         };
-        // The run deadline is computed before spawn: spawning (fork/exec
-        // and reader-thread setup) is inside the timeout budget. An
-        // unrepresentable timeout fails before any child exists.
         let deadline =
             match self.run_timeout {
                 Some(limit) => Some(std::time::Instant::now().checked_add(limit).ok_or_else(
@@ -1230,48 +1362,91 @@ impl Host for CliHost {
                 None => None,
             };
         let limit = self.run_timeout.unwrap_or_default();
-        let mut child = Command::new(program)
-            .args(&argv[1..])
+        let mut cmd = Command::new(program);
+        cmd.args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|error| io_error("cannot run", program, &error))?;
+        let child_pid = child.id();
         let stdout = child.stdout.take().ok_or_else(|| {
             Diagnostic::runtime(codes::INTERNAL, "child stdout unavailable", Span::default())
         })?;
         let stderr = child.stderr.take().ok_or_else(|| {
             Diagnostic::runtime(codes::INTERNAL, "child stderr unavailable", Span::default())
         })?;
-        let out_reader = std::thread::spawn(move || read_capped(stdout));
-        let err_reader = std::thread::spawn(move || read_capped(stderr));
+        let (out_tx, out_rx) = std::sync::mpsc::channel();
+        let (err_tx, err_rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("zyq-stdout".to_string())
+            .spawn(move || {
+                let _ = out_tx.send(read_capped(stdout));
+            })
+            .map_err(|e| {
+                kill_process_group(child_pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                Diagnostic::runtime(
+                    codes::INTERNAL,
+                    format!("cannot spawn stdout reader: {e}"),
+                    Span::default(),
+                )
+            })?;
+        std::thread::Builder::new()
+            .name("zyq-stderr".to_string())
+            .spawn(move || {
+                let _ = err_tx.send(read_capped(stderr));
+            })
+            .map_err(|e| {
+                kill_process_group(child_pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                Diagnostic::runtime(
+                    codes::INTERNAL,
+                    format!("cannot spawn stderr reader: {e}"),
+                    Span::default(),
+                )
+            })?;
+
         let status = match wait_with_timeout(&mut child, deadline, limit, program) {
             Ok(status) => status,
             Err(diagnostic) => {
-                // On timeout (or wait failure) return immediately: a
-                // descendant may still hold the pipes open, and joining the
-                // readers would block until it exits. The child has been
-                // killed and reaped; the detached readers end when the last
-                // pipe holder closes.
+                kill_process_group(child_pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                // readers may still be draining/blocked on descendants; do not join forever
                 return Err(diagnostic);
             }
         };
-        let (out, out_truncated, out_error) = out_reader.join().map_err(|_| {
-            Diagnostic::runtime(codes::INTERNAL, "stdout reader panicked", Span::default())
-        })?;
-        let (err, err_truncated, err_error) = err_reader.join().map_err(|_| {
-            Diagnostic::runtime(codes::INTERNAL, "stderr reader panicked", Span::default())
-        })?;
+
+        // Child exited. Readers should finish once all pipe writers close.
+        // If a descendant keeps pipes open past the deadline, kill the group.
+        let (out, out_truncated, out_error) =
+            recv_reader(out_rx, deadline, limit, child_pid, &mut child)?;
+        let (err, err_truncated, err_error) =
+            recv_reader(err_rx, deadline, limit, child_pid, &mut child)?;
         if let Some(error) = out_error {
             return Err(io_error("cannot read stdout of", program, &error));
         }
         if let Some(error) = err_error {
             return Err(io_error("cannot read stderr of", program, &error));
         }
+        #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt;
+        #[cfg(unix)]
+        let signal = status.signal().map(i64::from);
+        #[cfg(not(unix))]
+        let signal = None;
         Ok(ProcessOutput {
             code: status.code().map(i64::from),
-            signal: status.signal().map(i64::from),
+            signal,
             out: String::from_utf8_lossy(&out).into_owned(),
             err: String::from_utf8_lossy(&err).into_owned(),
             truncated: out_truncated || err_truncated,
@@ -1288,14 +1463,67 @@ fn timeout_diagnostic(limit: std::time::Duration) -> Diagnostic {
     .recoverable()
 }
 
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    unsafe {
+        let _ = kill(-(pid as i32), 9);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_process_group(_pid: u32) {}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+fn recv_reader(
+    rx: std::sync::mpsc::Receiver<(Vec<u8>, bool, Option<std::io::Error>)>,
+    deadline: Option<std::time::Instant>,
+    limit: std::time::Duration,
+    child_pid: u32,
+    child: &mut std::process::Child,
+) -> Result<(Vec<u8>, bool, Option<std::io::Error>), Diagnostic> {
+    match deadline {
+        Some(deadline) => loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                kill_process_group(child_pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(timeout_diagnostic(limit));
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let wait = std::cmp::min(remaining, std::time::Duration::from_millis(25));
+            match rx.recv_timeout(wait) {
+                Ok(v) => return Ok(v),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(Diagnostic::runtime(
+                        codes::INTERNAL,
+                        "process reader disconnected",
+                        Span::default(),
+                    ))
+                }
+            }
+        },
+        None => rx.recv().map_err(|_| {
+            Diagnostic::runtime(
+                codes::INTERNAL,
+                "process reader disconnected",
+                Span::default(),
+            )
+        }),
+    }
+}
+
 /// Waits for the direct child until `deadline` (computed by the caller
 /// before spawn, so spawn time counts), killing and reaping it on
 /// expiry. The deadline is checked before a finished status is
 /// accepted: if it expires during spawn or reader setup, an already
-/// finished child still times out. Only the direct child is signalled:
-/// descendants that keep the pipes open are a documented limit. With
-/// no deadline it simply waits; `limit` is only used for the timeout
-/// message.
+/// finished child still times out. With no deadline it simply waits;
+/// `limit` is only used for the timeout message.
 fn wait_with_timeout(
     child: &mut std::process::Child,
     deadline: Option<std::time::Instant>,
@@ -1484,4 +1712,94 @@ fn decode_line(bytes: Vec<u8>, origin: &str, line: usize) -> Result<String, Diag
         }
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_install_name;
+
+    #[test]
+    fn install_name_accepts_normal_name() {
+        assert!(validate_install_name("mytool").is_ok());
+        assert!(validate_install_name("my-tool_v2.zyq").is_ok());
+    }
+
+    #[test]
+    fn install_name_rejects_empty() {
+        assert!(validate_install_name("").is_err());
+    }
+
+    #[test]
+    fn install_name_rejects_traversal() {
+        assert!(validate_install_name("../payload").is_err());
+        assert!(validate_install_name("..").is_err());
+        assert!(validate_install_name(".").is_err());
+        assert!(validate_install_name("foo/../bar").is_err());
+    }
+
+    #[test]
+    fn install_name_rejects_absolute_and_separators() {
+        assert!(validate_install_name("/etc/passwd").is_err());
+        assert!(validate_install_name("/tmp/x").is_err());
+        assert!(validate_install_name("a/b").is_err());
+        assert!(validate_install_name("a\\b").is_err());
+    }
+
+    #[test]
+    fn install_name_rejects_bad_chars() {
+        assert!(validate_install_name("foo bar").is_err());
+        assert!(validate_install_name("foo;bar").is_err());
+        assert!(validate_install_name("foo$bar").is_err());
+        assert!(validate_install_name("-bad").is_err());
+    }
+}
+
+#[cfg(test)]
+mod install_fs_tests {
+    use super::{ensure_safe_install_dir, write_file_nofollow};
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let p =
+            std::env::temp_dir().join(format!("zyq-install-test-{}-{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&p);
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn write_file_nofollow_refuses_symlink() {
+        let dir = tmp("sym");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target");
+        std::fs::write(&target, "old").unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = write_file_nofollow(link.to_str().unwrap(), b"new", 0o755).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_file_nofollow_writes_regular_file() {
+        let dir = tmp("reg");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("f");
+        write_file_nofollow(path.to_str().unwrap(), b"hello", 0o644).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_safe_install_dir_rejects_symlink() {
+        let dir = tmp("dirsym");
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let err = ensure_safe_install_dir(link.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
