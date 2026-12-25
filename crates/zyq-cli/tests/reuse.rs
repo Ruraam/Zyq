@@ -90,3 +90,127 @@ fn take_drop_empty_result_do_not_reject_huge_source_by_pre_hint() {
         panic!("expected string");
     }
 }
+
+#[test]
+fn map_list_preserves_order_and_engine_reusable_after_fuel() {
+    let mut engine = Engine::new();
+    zyq_std::install(&mut engine);
+
+    let out = engine
+        .eval_source("double(x) = x * 2\nmap(double, [1,2,3])")
+        .unwrap();
+    if let EvalOutcome::Value(Value::List(obj)) = out {
+        let items = obj.items().borrow().clone();
+        assert!(matches!(
+            items.as_slice(),
+            [Value::Int(2), Value::Int(4), Value::Int(6)]
+        ));
+    } else {
+        panic!("expected list");
+    }
+
+    engine.set_fuel(10);
+    let err = engine
+        .eval_source("id(x) = x\nmap(id, list(0..10000))")
+        .unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::FUEL);
+
+    engine.set_fuel(u64::MAX);
+    let out = engine
+        .eval_source("inc(x) = x + 1\nmap(inc, [0,1])")
+        .unwrap();
+    if let EvalOutcome::Value(Value::List(obj)) = out {
+        let items = obj.items().borrow().clone();
+        assert!(matches!(items.as_slice(), [Value::Int(1), Value::Int(2)]));
+    } else {
+        panic!("expected list");
+    }
+}
+
+#[test]
+fn filter_list_preserves_order_and_predicate_type_error() {
+    let mut engine = Engine::new();
+    zyq_std::install(&mut engine);
+
+    let out = engine
+        .eval_source("even(x) = x % 2 == 0\nfilter(even, [1,2,3,4,5,6])")
+        .unwrap();
+    if let EvalOutcome::Value(Value::List(obj)) = out {
+        let items = obj.items().borrow().clone();
+        assert!(matches!(
+            items.as_slice(),
+            [Value::Int(2), Value::Int(4), Value::Int(6)]
+        ));
+    } else {
+        panic!("expected list");
+    }
+
+    // predicate returns non-bool -> E_TYPE (same as before)
+    let err = engine
+        .eval_source("id(x) = x\nfilter(id, [1])")
+        .unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::TYPE);
+
+    // callback error propagates
+    let err = engine
+        .eval_source("boom(x) = x / 0\nfilter(boom, [1])")
+        .unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::DIVZERO);
+}
+
+#[test]
+fn map_filter_budget_deadline_with_cheap_callback() {
+    let mut engine = Engine::new();
+    zyq_std::install(&mut engine);
+    let _ = engine
+        .eval_source("id(x) = x\nt(x) = true\nxs = list(0..200000)\nlen(xs)")
+        .unwrap();
+
+    // Fuel: cheap callback, but bounded checkpoints/ticks must stop it.
+    engine.set_fuel(50);
+    let err = engine.eval_source("map(id, xs)").unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::FUEL);
+
+    engine.set_fuel(u64::MAX);
+    engine.set_fuel(50);
+    let err = engine.eval_source("filter(t, xs)").unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::FUEL);
+
+    // Engine reusable after budget error.
+    engine.set_fuel(u64::MAX);
+    let out = engine.eval_source("filter(t, [1,2])").unwrap();
+    if let EvalOutcome::Value(Value::List(obj)) = out {
+        assert!(matches!(
+            obj.items().borrow().as_slice(),
+            [Value::Int(1), Value::Int(2)]
+        ));
+    } else {
+        panic!("expected list");
+    }
+
+    // Deadline: setup done before deadline, cheap callback, large list.
+    let _ = engine
+        .eval_source("ys = list(0..2000000)\nlen(ys)")
+        .unwrap();
+    engine.set_deadline(std::time::Instant::now() + std::time::Duration::from_millis(1));
+    let err = engine.eval_source("map(id, ys)").unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::DEADLINE);
+}
+
+#[test]
+fn map_filter_memory_hint_precedes_output_allocation() {
+    let mut engine = Engine::new();
+    zyq_std::install(&mut engine);
+    engine.set_memory_limit(Some(8 * 1024 * 1024));
+    let _ = engine
+        .eval_source("id(x) = x\nt(x) = true\nxs = list(0..20000)\nlen(xs)")
+        .unwrap();
+
+    // Tighten below projected output buffer; pre-hint should reject before allocating output.
+    engine.set_memory_limit(Some(64 * 1024));
+    let err = engine.eval_source("map(id, xs)").unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::MEMORY);
+
+    let err = engine.eval_source("filter(t, xs)").unwrap_err();
+    assert_eq!(err.code, zyq_core::diagnostic::codes::MEMORY);
+}

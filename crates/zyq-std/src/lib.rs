@@ -575,13 +575,21 @@ fn map(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
     let func = &args[0];
     match &args[1] {
         Value::List(obj) => {
-            let items = obj.items().borrow().clone();
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            // Progressive snapshot (budgeted) preserves snapshot semantics.
+            let items = engine.snapshot_budgeted(obj, span)?;
+            let len = items.len();
+            engine.check_memory_hint(len.saturating_mul(std::mem::size_of::<Value>()), span)?;
+            let mut out = Vec::with_capacity(len);
+            for (index, item) in items.into_iter().enumerate() {
+                if index % 256 == 0 {
+                    engine.checkpoint(span)?;
+                }
                 out.push(engine.call_value(func, vec![item], span)?);
                 if out.len() % 256 == 0 {
-                    engine
-                        .check_memory_hint(out.capacity() * std::mem::size_of::<Value>(), span)?;
+                    engine.check_memory_hint(
+                        out.capacity().saturating_mul(std::mem::size_of::<Value>()),
+                        span,
+                    )?;
                 }
             }
             Ok(engine.make_list(out))
@@ -604,15 +612,22 @@ fn filter(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
     let func = &args[0];
     match &args[1] {
         Value::List(obj) => {
-            let items = obj.items().borrow().clone();
+            // Progressive snapshot (budgeted) preserves snapshot semantics.
+            let items = engine.snapshot_budgeted(obj, span)?;
+            let len = items.len();
+            // Conservative: filter may keep all elements.
+            engine.check_memory_hint(len.saturating_mul(std::mem::size_of::<Value>()), span)?;
             let mut out = Vec::new();
-            for item in items {
+            for (index, item) in items.into_iter().enumerate() {
+                if index % 256 == 0 {
+                    engine.checkpoint(span)?;
+                }
                 let keep = engine.call_value(func, vec![item.clone()], span)?;
                 if bool_arg(&keep, span)? {
                     out.push(item);
                     if out.len() % 256 == 0 {
                         engine.check_memory_hint(
-                            out.capacity() * std::mem::size_of::<Value>(),
+                            out.capacity().saturating_mul(std::mem::size_of::<Value>()),
                             span,
                         )?;
                     }
