@@ -93,8 +93,9 @@ Plus un commit d'adaptation local `dfbabc8` :
   dur `/usr/local/...`, pas d'installation utilisateur ni de
   désinstallation (refonte spécifiée sur
   `docs/install-script-redesign`, hors lot).
-- CI GitHub : run #78 sur `282cacc` (verdict rapporté à Rom dès
-  la fin du run ; MSRV 1.85.1 + stable).
+- CI GitHub : run #78 sur `282cacc`, **Success en 1 min 29**
+  (MSRV 1.85.1 + stable ; seules annotations : dépréciation
+  Node.js 20 de `actions/checkout@v4`).
 
 ## Limites
 
