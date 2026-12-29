@@ -620,41 +620,48 @@ fn validate_install_name(name: &str) -> Result<&str, String> {
     Ok(name)
 }
 
-fn ensure_safe_install_dir(path: &str) -> Result<(), String> {
+fn validate_safe_install_dir(path: &str, expected_uid: u32) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot stat {path}: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing to use symlinked install directory `{path}`"
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(format!(
+            "install path `{path}` exists but is not a directory"
+        ));
+    }
+    if meta.uid() != expected_uid {
+        let owner = if expected_uid == 0 { "root" } else { "expected owner" };
+        return Err(format!("install directory `{path}` must be owned by {owner}"));
+    }
+    if (meta.mode() & 0o022) != 0 {
+        return Err(format!(
+            "install directory `{path}` must not be group/world-writable"
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_safe_install_dir_with_owner(path: &str, expected_uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
     match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(format!(
-                    "refusing to use symlinked install directory `{path}`"
-                ));
-            }
-            if !meta.is_dir() {
-                return Err(format!(
-                    "install path `{path}` exists but is not a directory"
-                ));
-            }
-            if meta.uid() != 0 {
-                return Err(format!("install directory `{path}` must be owned by root"));
-            }
-            if (meta.mode() & 0o022) != 0 {
-                return Err(format!(
-                    "install directory `{path}` must not be group/world-writable"
-                ));
-            }
-            Ok(())
-        }
+        Ok(_) => validate_safe_install_dir(path, expected_uid),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             std::fs::create_dir_all(path).map_err(|e| format!("cannot create {path}: {e}"))?;
-            let meta =
-                std::fs::symlink_metadata(path).map_err(|e| format!("cannot stat {path}: {e}"))?;
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(format!("install path `{path}` is not a safe directory"));
-            }
-            Ok(())
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("cannot set permissions on {path}: {e}"))?;
+            validate_safe_install_dir(path, expected_uid)
         }
         Err(err) => Err(format!("cannot stat {path}: {err}")),
     }
+}
+
+fn ensure_safe_install_dir(path: &str) -> Result<(), String> {
+    ensure_safe_install_dir_with_owner(path, 0)
 }
 
 fn write_file_nofollow(path: &str, content: &[u8], mode: u32) -> Result<(), String> {
@@ -1860,7 +1867,7 @@ mod tests {
 
 #[cfg(test)]
 mod install_fs_tests {
-    use super::{ensure_safe_install_dir, write_file_nofollow};
+    use super::{ensure_safe_install_dir, ensure_safe_install_dir_with_owner, write_file_nofollow};
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let p =
@@ -1892,6 +1899,34 @@ mod install_fs_tests {
         write_file_nofollow(path.to_str().unwrap(), b"hello", 0o644).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_safe_install_dir_created_mode_ignores_permissive_umask() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = tmp("umask");
+        let previous = unsafe { umask(0) };
+        let result = ensure_safe_install_dir_with_owner(
+            dir.to_str().unwrap(),
+            unsafe { getuid() },
+        );
+        unsafe {
+            umask(previous);
+        }
+        result.unwrap();
+
+        let meta = std::fs::symlink_metadata(&dir).unwrap();
+        assert!(!meta.file_type().is_symlink());
+        assert!(meta.is_dir());
+        assert_eq!(meta.uid(), unsafe { getuid() });
+        assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    unsafe extern "C" {
+        fn umask(mask: u32) -> u32;
+        fn getuid() -> u32;
     }
 
     #[test]
