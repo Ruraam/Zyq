@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/Ruraam/Zyq/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruraam/Zyq/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/Ruraam/Zyq?display_name=tag)](https://github.com/Ruraam/Zyq/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Ruraam/Zyq/v0.1.0/total)](https://github.com/Ruraam/Zyq/releases/tag/v0.1.0)
+[![Downloads](https://img.shields.io/github/downloads/Ruraam/Zyq/v0.1.1/total)](https://github.com/Ruraam/Zyq/releases/tag/v0.1.1)
 [![License](https://img.shields.io/github/license/Ruraam/Zyq)](LICENSE)
 [![MSRV](https://img.shields.io/badge/MSRV-1.85.1-orange)](https://github.com/Ruraam/Zyq#platforms-and-qualification)
 [![Rust](https://img.shields.io/badge/language-Rust-orange?logo=rust)](https://www.rust-lang.org/)
@@ -153,8 +153,8 @@ zyq --repl               # interactive session, last result in `ans`
 
 ## Installation
 
-**ZYQ v0.1.0 is released.** Prebuilt Linux binaries are available from the
-[GitHub release page](https://github.com/Ruraam/Zyq/releases/tag/v0.1.0).
+**ZYQ v0.1.1 is released.** Prebuilt Linux binaries are available from the
+[GitHub release page](https://github.com/Ruraam/Zyq/releases/tag/v0.1.1).
 
 ### From source (this repo)
 
@@ -171,19 +171,19 @@ This builds `zyq` in release mode and installs it to `/usr/local/bin/zyq` (or `$
 
 Choose the binary matching your operating system, architecture, and C library:
 
-| Asset | Target | Size |
-|---|---|---:|
-| [zyq-v0.1.0-aarch64-unknown-linux-gnu](https://github.com/Ruraam/Zyq/releases/download/v0.1.0/zyq-v0.1.0-aarch64-unknown-linux-gnu) | ARM64 Linux, GNU/glibc | 1,476,408 bytes |
-| [zyq-v0.1.0-aarch64-unknown-linux-musl](https://github.com/Ruraam/Zyq/releases/download/v0.1.0/zyq-v0.1.0-aarch64-unknown-linux-musl) | ARM64 Linux, musl (static) | 1,574,152 bytes |
-| [zyq-v0.1.0-x86_64-unknown-linux-musl](https://github.com/Ruraam/Zyq/releases/download/v0.1.0/zyq-v0.1.0-x86_64-unknown-linux-musl) | x86-64 Linux, musl (static PIE) | 1,658,688 bytes |
+| Asset | Target |
+|---|---|
+| [zyq-v0.1.1-aarch64-unknown-linux-gnu](https://github.com/Ruraam/Zyq/releases/download/v0.1.1/zyq-v0.1.1-aarch64-unknown-linux-gnu) | ARM64 Linux, GNU/glibc |
+| [zyq-v0.1.1-aarch64-unknown-linux-musl](https://github.com/Ruraam/Zyq/releases/download/v0.1.1/zyq-v0.1.1-aarch64-unknown-linux-musl) | ARM64 Linux, musl (static) |
+| [zyq-v0.1.1-x86_64-unknown-linux-musl](https://github.com/Ruraam/Zyq/releases/download/v0.1.1/zyq-v0.1.1-x86_64-unknown-linux-musl) | x86-64 Linux, musl (static PIE) |
 
-Download the asset for your target, verify its SHA-256 against the values published
+Download the asset for your target, verify its SHA-256 against `SHA256SUMS` published
 in the release, then install it in a directory on your `PATH`. For a user-local
 installation:
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-install -m 755 ./zyq-v0.1.0-aarch64-unknown-linux-musl "$HOME/.local/bin/zyq"
+install -m 755 ./zyq-v0.1.1-aarch64-unknown-linux-musl "$HOME/.local/bin/zyq"
 "$HOME/.local/bin/zyq" -e '2+3*4'
 # 14
 ```
@@ -237,22 +237,24 @@ for the detailed scope and limitations.
 
 ## Status
 
-**Latest release: [v0.1.0](https://github.com/Ruraam/Zyq/releases/tag/v0.1.0).**
-The v0.1.0 scope is stabilized and published. The release contains three verified
-Linux binaries (ARM64 GNU, ARM64 musl, and x86-64 musl); their SHA-256 digests,
-installation guidance, provenance, and qualification limits are recorded on the
-[release page](https://github.com/Ruraam/Zyq/releases/tag/v0.1.0).
+**Latest release: [v0.1.1](https://github.com/Ruraam/Zyq/releases/tag/v0.1.1).**
+v0.1.1 is a security and robustness release: capability headers declare
+requirements instead of granting permissions, `zyq install` is hardened, and
+22 audit fixes are included. The release contains three Linux binaries
+(ARM64 GNU, ARM64 musl, and x86-64 musl) built and smoke-tested by GitHub
+Actions on native runners; SHA-256 digests are in `SHA256SUMS` on the
+[release page](https://github.com/Ruraam/Zyq/releases/tag/v0.1.1).
 
 The implementation includes the core interpreter, lazy streams and capabilities,
 dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public
-embeddable API with fuel, deadline, memory, and depth limits. The project has 311
+embeddable API with fuel, deadline, memory, and depth limits. The project has 368
 automated tests, zero external dependencies, and no `unsafe` in the three crates.
 
 Phase 2B provides 24 standard-library functions for JSON, strings, collections,
 files/paths, and mathematics, specified in
 [docs/specification-2b-en.md](docs/specification-2b-en.md). See the
 [phase 2 roadmap](docs/phase-2-roadmap.md). Zyq makes no performance claim it has
-not measured; benchmarks are not part of the v0.1.0 qualification.
+not measured; benchmarks are not part of the v0.1 qualification.
 
 ## Documentation
 
