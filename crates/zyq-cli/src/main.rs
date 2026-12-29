@@ -622,8 +622,7 @@ fn validate_install_name(name: &str) -> Result<&str, String> {
 
 fn validate_safe_install_dir(path: &str, expected_uid: u32) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("cannot stat {path}: {e}"))?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("cannot stat {path}: {e}"))?;
     if meta.file_type().is_symlink() {
         return Err(format!(
             "refusing to use symlinked install directory `{path}`"
@@ -635,8 +634,14 @@ fn validate_safe_install_dir(path: &str, expected_uid: u32) -> Result<(), String
         ));
     }
     if meta.uid() != expected_uid {
-        let owner = if expected_uid == 0 { "root" } else { "expected owner" };
-        return Err(format!("install directory `{path}` must be owned by {owner}"));
+        let owner = if expected_uid == 0 {
+            "root"
+        } else {
+            "expected owner"
+        };
+        return Err(format!(
+            "install directory `{path}` must be owned by {owner}"
+        ));
     }
     if (meta.mode() & 0o022) != 0 {
         return Err(format!(
@@ -1907,10 +1912,7 @@ mod install_fs_tests {
 
         let dir = tmp("umask");
         let previous = unsafe { umask(0) };
-        let result = ensure_safe_install_dir_with_owner(
-            dir.to_str().unwrap(),
-            unsafe { getuid() },
-        );
+        let result = ensure_safe_install_dir_with_owner(dir.to_str().unwrap(), unsafe { getuid() });
         unsafe {
             umask(previous);
         }
