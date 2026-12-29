@@ -45,7 +45,7 @@ jobs:
       - name: Smoke test
         run: |
           bin="target/${{ matrix.target }}/release/zyq"
-          "$bin" --version
+          "$bin" --help
           test "$("$bin" -e '2+3*4')" = "14"
       - name: Package
         run: |
