@@ -12,7 +12,7 @@ parse_stat(line)={
     comm=join(drop(1,pid_comm)," (")
     comm_tail=drop(1,before)
     if len(comm_tail)>0 {
-        comm=comm + ")" + join(comm_tail,")")
+        comm=join([comm,")",join(comm_tail,")")],"")
     }
     fields=filter(split(trim(last(parts))," "),(_!=""))
     if len(fields)<13 { return none }
@@ -44,7 +44,7 @@ mem_kb(mem_lines,key)={
     line: mem_lines {
         normalized=replace(trim(line),"\t"," ")
         fields=filter(split(normalized," "),(_!=""))
-        if len(fields)>1 and fields[0]==key+":" {
+        if len(fields)>1 and fields[0]==join([key,":"],"") {
             found=int(fields[1]) ?? 0
         }
     }
@@ -99,14 +99,14 @@ if help {
 } else if self_test {
     fixture="4242 (worker (pool) alpha) R 1 2 3 0 0 0 0 0 0 0 12345 678 0 0 0 0 0 0 0 0 0"
     parsed=parse_stat(fixture)
-    > "STAT_FIXTURE="+fixture
+    > join(["STAT_FIXTURE=",fixture],"")
     if parsed==none {
         > "STAT_PARSE_FAIL"
     } else {
-        > "pid="+str(parsed["pid"])
-        > "comm="+parsed["name"]
-        > "state="+parsed["state"]
-        > "cpu_ticks="+str(parsed["cpu"])
+        > join(["pid=",str(parsed["pid"])],"")
+        > join(["comm=",parsed["name"]],"")
+        > join(["state=",parsed["state"]],"")
+        > join(["cpu_ticks=",str(parsed["cpu"])],"")
         if parsed["pid"]==4242 and parsed["name"]=="worker (pool) alpha" and parsed["state"]=="R" and parsed["cpu"]==13023 {
             > "STAT_PARSE_OK"
         } else {
@@ -173,12 +173,12 @@ if help {
         pid_num=int(entry) ?? 0
         if pid_num>0 and str(pid_num)==entry {
             pid_candidates=pid_candidates+1
-            stat_text=read("/proc/"+entry+"/stat") ?? ""
+            stat_text=read(join(["/proc/",entry,"/stat"],"")) ?? ""
             parsed=parse_stat(trim(stat_text))
             if parsed==none {
                 pids_omitted=pids_omitted+1
             } else {
-                status_text=read("/proc/"+entry+"/status") ?? ""
+                status_text=read(join(["/proc/",entry,"/status"],"")) ?? ""
                 rss=parse_rss(status_text)
                 if rss==none {
                     pids_omitted=pids_omitted+1
@@ -200,15 +200,15 @@ if help {
     visible=take(limit,procs)
 
     > "ZYQTOP — snapshot Linux /proc"
-    > "CPU global: "+str(cpu_pct)+"% busy depuis boot (compteurs cumulés)"
-    > "CPU ticks: total="+str(cpu_total)+" busy="+str(cpu_busy)+" idle="+str(cpu_idle)+" iowait="+str(cpu_iowait)
-    > "Mémoire MiB: total="+str(round(mem_total/1024))+" disponible="+str(round(mem_available/1024))+" libre="+str(round(mem_free/1024))
-    > "Swap MiB: total="+str(round(swap_total/1024))+" libre="+str(round(swap_free/1024))
-    > "Load average: "+load1+" / "+load5+" / "+load15+" ; tâches running/total="+tasks
-    > "Processus: PID numériques="+str(pid_candidates)+" lus="+str(pids_read)+" omis/incomplets/disparus="+str(pids_omitted)
-    > "Tri: "+sort_mode+" ; affichés="+str(len(visible))+" / "+str(pids_read)
+    > join(["CPU global: ",str(cpu_pct),"% busy depuis boot (compteurs cumulés)"],"")
+    > join(["CPU ticks: total=",str(cpu_total)," busy=",str(cpu_busy)," idle=",str(cpu_idle)," iowait=",str(cpu_iowait)],"")
+    > join(["Mémoire MiB: total=",str(round(mem_total/1024))," disponible=",str(round(mem_available/1024))," libre=",str(round(mem_free/1024))],"")
+    > join(["Swap MiB: total=",str(round(swap_total/1024))," libre=",str(round(swap_free/1024))],"")
+    > join(["Load average: ",load1," / ",load5," / ",load15," ; tâches running/total=",tasks],"")
+    > join(["Processus: PID numériques=",str(pid_candidates)," lus=",str(pids_read)," omis/incomplets/disparus=",str(pids_omitted)],"")
+    > join(["Tri: ",sort_mode," ; affichés=",str(len(visible))," / ",str(pids_read)],"")
     > "PID\tNAME\tSTATE\tCPU_TICKS_CUMULATED\tRSS_KB"
     proc: visible {
-        > str(proc[0])+"\t"+proc[1]+"\t"+proc[2]+"\t"+str(proc[3])+"\t"+str(proc[4])
+        > join([str(proc[0]),"\t",proc[1],"\t",proc[2],"\t",str(proc[3]),"\t",str(proc[4])],"")
     }
 }
