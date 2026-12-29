@@ -29,7 +29,7 @@ parse_stat(line)={
 
 parse_rss(status_text)={
     rss=none
-    for line: split(status_text,"\n") {
+    line: split(status_text,"\n") {
         normalized=replace(trim(line),"\t"," ")
         fields=filter(split(normalized," "),(_!=""))
         if len(fields)>1 and fields[0]=="VmRSS:" {
@@ -41,7 +41,7 @@ parse_rss(status_text)={
 
 mem_kb(mem_lines,key)={
     found=0
-    for line: mem_lines {
+    line: mem_lines {
         normalized=replace(trim(line),"\t"," ")
         fields=filter(split(normalized," "),(_!=""))
         if len(fields)>1 and fields[0]==key+":" {
@@ -119,7 +119,7 @@ if help {
 } else {
     cpu_text=read("/proc/stat") ?? ""
     cpu_line=""
-    for line: split(cpu_text,"\n") {
+    line: split(cpu_text,"\n") {
         if starts_with(line,"cpu ") {
             cpu_line=line
             break
@@ -169,7 +169,7 @@ if help {
     pid_candidates=0
     pids_read=0
     pids_omitted=0
-    for entry: pids {
+    entry: pids {
         pid_num=int(entry) ?? 0
         if pid_num>0 and str(pid_num)==entry {
             pid_candidates=pid_candidates+1
@@ -208,7 +208,7 @@ if help {
     > "Processus: PID numériques="+str(pid_candidates)+" lus="+str(pids_read)+" omis/incomplets/disparus="+str(pids_omitted)
     > "Tri: "+sort_mode+" ; affichés="+str(len(visible))+" / "+str(pids_read)
     > "PID\tNAME\tSTATE\tCPU_TICKS_CUMULATED\tRSS_KB"
-    for proc: visible {
+    proc: visible {
         > str(proc[0])+"\t"+proc[1]+"\t"+proc[2]+"\t"+str(proc[3])+"\t"+str(proc[4])
     }
 }
