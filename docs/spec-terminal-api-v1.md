@@ -1,8 +1,9 @@
-# Zyq terminal API — v1 design specification
+# Zyq terminal API — v1 design specification (v2)
 
-**Status:** proposal for review; not an implementation mandate  
+**Status:** revised proposal for independent review (documentation only; not an implementation mandate)  
 **Scope:** Zyq runtime and native CLI host only. Zyqtop is explicitly out of scope for this phase.  
-**Baseline:** `main` at `5ce0a2bb685dedafed2eee3f291d9fac5690042a` (2026-12-29).
+**Baseline reviewed:** `Ruraam/Zyq`, branch `spec/terminal-api-v1`, HEAD `c4a0b90a9f413ce0c99ed34b0e7505edcbd6ecb8` (2026-12-29).  
+**Supersedes:** v1 draft of this document; incorporates the T1 independent review and the documented T1 v2 arbitrations.
 
 ## 1. Goals
 
@@ -12,9 +13,9 @@ The API must support:
 
 - detecting whether standard input and output are interactive terminals;
 - obtaining terminal dimensions;
-- writing terminal control sequences without an implicit newline;
+- writing terminal output without an implicit newline;
 - waiting for a key for a bounded duration, returning on timeout;
-- restoring terminal state on every ordinary success and error path.
+- restoring terminal state exactly on every ordinary success and error path.
 
 A timed key wait is deliberately preferred over a separate `sleep`: the same operation drives both refresh cadence and keyboard input, avoiding a busy loop.
 
@@ -24,8 +25,9 @@ A timed key wait is deliberately preferred over a separate `sleep`: the same ope
 - No shelling out to `stty`, `tput`, or another process.
 - No terminal handling in `zyq-core` beyond the abstract Host contract.
 - No promise of identical behavior on non-TTY streams, Windows consoles, or unsupported terminals.
-- No full-screen framework, mouse input, alternate screen management, or terminfo database in v1.
-- No claim that this proposal is source-compatible until the public Host trait and downstream embedders have been checked.
+- No full-screen framework, mouse input, alternate screen management, paste protocol, or terminfo database in v1.
+- No `ctrl_c` key token in v1; Ctrl-C remains POSIX signal behavior (see §6).
+- No implementation, dependency addition, workflow change, CI run, merge, or release as part of this documentation revision.
 
 ## 3. Proposed language API
 
@@ -40,127 +42,279 @@ Returns a dictionary with:
 - `columns`: positive integer when output is a TTY and dimensions are known, otherwise `none`;
 - `rows`: positive integer when output is a TTY and dimensions are known, otherwise `none`.
 
-It does not change terminal state. A non-TTY is a normal result, not an exception. Zyqtop must require both TTY flags before entering interactive mode.
+It does not change terminal state. A non-TTY is a normal result, not an exception. A caller (such as Zyqtop in a later phase) must require both TTY flags before entering interactive mode.
+
+`terminal_info()` is capability-gated (`terminal`) because it exposes host interaction state.
 
 ### `terminal_write(text)`
 
-Writes the supplied string to standard output exactly as supplied, with no added newline, and flushes before returning. It is intended for ordinary text and terminal control sequences (for example ANSI cursor movement and screen clearing). It does not interpret or sanitize escape sequences.
+Writes the supplied string to standard output exactly as supplied, with no added newline, and flushes before returning.
 
-The call fails with a recoverable I/O diagnostic on write/flush failure. It must not silently fall back to line-oriented `>` output.
+Contract:
+
+- writes exactly `text` bytes/characters as provided by the Zyq string value;
+- adds no newline;
+- performs an explicit flush before returning success;
+- works when stdout is not a TTY (plain output is allowed);
+- does not add, transform, sanitize, or interpret ANSI/terminal control sequences.
+
+It must not silently fall back to line-oriented `>` output.
+
+Diagnostics:
+
+- wrong argument type/count: `E_TYPE` / existing arity diagnostics as applicable;
+- write or flush failure: `E_IO` (recoverable).
 
 ### `terminal_read(timeout_ms)`
 
-Waits up to the supplied non-negative integer number of milliseconds for one logical key event.
+Waits up to `timeout_ms` milliseconds for one logical key event from standard input.
 
-- Returns `none` on timeout.
-- Returns a string token for a key event.
-- v1 tokens: printable ASCII characters, `enter`, `tab`, `backspace`, `escape`, `up`, `down`, `left`, `right`, and `ctrl_c` only if the host elects to report it as input rather than delivering a signal.
-- Arrow-key escape sequences must be parsed with bounded buffering and a bounded escape-sequence timeout; arbitrary input must not cause unbounded waiting or allocation.
-- A zero timeout is a non-blocking poll.
-- Negative values and values outside the host's supported timeout range produce a range diagnostic.
+Timeout contract:
 
-For v1, non-ASCII key composition and paste protocols are out of scope. Unknown or incomplete escape sequences must produce a bounded `escape`/unknown-key result rather than hang.
+- `timeout_ms` must be a Zyq integer >= 0, representing milliseconds.
+- `0` means non-blocking poll (return a key if one is already available, otherwise `none`).
+- Maximum v1 value: `2_147_483_647` ms (`i32` max, chosen for POSIX `poll` compatibility).
+- Negative value or value greater than `2_147_483_647`: `E_RANGE` (recoverable).
+- Wrong type: `E_TYPE`.
 
-**Terminal mode lifetime:** the CLI host must scope raw/non-canonical input mode to the duration of this call and restore the previous settings before returning, including timeout and error returns. This avoids a persistent public `terminal_enter()/terminal_leave()` pair whose cleanup could be skipped by an early return. The host must also define and test behavior for SIGINT, SIGTERM, SIGHUP, and SIGQUIT while a read is pending; normal Rust drop guards alone do not guarantee cleanup when a process is terminated by a signal.
+Result contract:
 
-### `terminal_available()` — omit from v1
+- returns `none` on timeout/no available key;
+- returns a string token for one logical key event;
+- never hangs without bound;
+- never allocates without bound while parsing an escape sequence.
 
-Do not add this function. Its result duplicates `terminal_info()` and risks ambiguous semantics (input TTY versus output TTY). Callers should inspect the two explicit flags.
+v1 key vocabulary (closed):
+
+- printable ASCII characters: a single-character string containing one byte/value in U+0020..U+007E;
+- `enter`
+- `tab`
+- `backspace`
+- `escape`
+- `up`
+- `down`
+- `left`
+- `right`
+- `unknown`
+
+Explicitly out of v1 vocabulary: `ctrl_c` (Ctrl-C is not promised as an API token; see §6), function keys, Home/End/Page keys, mouse events, paste events, IME composition, and non-ASCII characters.
+
+Deterministic parsing rules:
+
+- The reader operates on bytes read from stdin.
+- A printable ASCII byte (`0x20..0x7E`) returns that single-character string.
+- `0x0D` (`CR`) or `0x0A` (`LF`) returns `enter`.
+- `0x09` returns `tab`.
+- `0x7F` (DEL) or `0x08` (BS) returns `backspace`.
+- `0x1B` starts escape-sequence parsing:
+  - if `ESC` is followed by `[` and then `A`/`B`/`C`/`D`, return `up`/`down`/`right`/`left`;
+  - if `ESC` is followed by `O` and then `A`/`B`/`C`/`D` (SS3 arrows), return `up`/`down`/`right`/`left`;
+  - if `ESC` is received alone and the escape ambiguity delay expires with no further byte, return `escape`;
+  - if an escape sequence is incomplete when the ambiguity delay expires, return `unknown` (except the ESC-alone case above);
+  - if an escape sequence is unknown/unsupported in v1, consume at most the bounded sequence limit and return `unknown`.
+- A non-ASCII leading byte (`>= 0x80`) or an invalid UTF-8/invalid control sequence byte outside the supported set is handled deterministically: consume a bounded amount (at most one UTF-8 lead sequence length when determinable, otherwise one byte) and return `unknown`. It must not panic.
+- Any other unsupported control byte returns `unknown`.
+
+Normative bounds:
+
+- Maximum escape-sequence buffer: 16 bytes total for one pending sequence.
+- Escape ambiguity delay: 50 ms maximum after `ESC` (or the remaining read deadline, whichever is smaller). This delay exists only to distinguish bare `ESC` from an escape sequence; it must not extend the call beyond `timeout_ms`.
+- The implementation must not wait indefinitely for sequence completion.
+
+### `terminal_available()` — omitted from v1
+
+Do not add this function. Its result duplicates `terminal_info()` and risks ambiguous semantics (input TTY versus output TTY). Callers must inspect the two explicit flags.
 
 ## 4. Host boundary
 
-The current architecture places all external I/O behind `zyq_core::host::Host`; `zyq-std` registers language functions and the CLI supplies the native implementation. Preserve that boundary.
+The current architecture places all external I/O behind `zyq_core::host::Host`; `zyq-std` registers language functions and the CLI supplies the native implementation. Preserve that boundary (`crates/zyq-core/src/host.rs`, `crates/zyq-core/src/interp/mod.rs`, `crates/zyq-std/src/lib.rs`, `crates/zyq-cli/src/main.rs`).
 
-Add narrowly scoped host operations corresponding to the four public functions. Prefer typed Rust results over passing language dictionaries through the Host trait. A suggested shape is:
+Add narrowly scoped host operations corresponding to the three public functions (no `terminal_available`). Prefer typed Rust results over passing language dictionaries through the Host trait. A suggested shape is:
 
-- `TerminalInfo`: input/output TTY flags and optional dimensions;
-- `terminal_info()`: returns `TerminalInfo`;
-- `terminal_write(text)`: returns success/failure;
-- `terminal_read(timeout)`: returns an optional normalized key token.
+- `TerminalInfo { stdin_tty: bool, stdout_tty: bool, columns: Option<u16/u32>, rows: Option<u16/u32> }`;
+- `terminal_info(&mut self) -> Result<TerminalInfo, Diagnostic>`;
+- `terminal_write(&mut self, text: &str) -> Result<(), Diagnostic>`;
+- `terminal_read(&mut self, timeout_ms: u32/i32 as decided by implementation, within v1 range) -> Result<Option<String /* normalized key token */>, Diagnostic>`.
 
-**Compatibility requirement:** adding required methods to the public `Host` trait would break every external Host implementation. New methods should therefore have default implementations that return a stable unsupported-operation diagnostic, unless a deliberate major-version break is approved. Add a compile-time/test fixture representing a minimal pre-existing Host implementation to prove compatibility.
+The exact Rust names are implementation details for T2; the behavioral contracts in this document are normative.
 
-The exact public Rust type names and diagnostic code are implementation details to settle during T2, not reasons to weaken these behavioral contracts.
+### Source compatibility (mandatory in v1)
+
+Adding required methods to the public `Host` trait would break every external Host implementation. Therefore v1 must add terminal methods with **default implementations** (same compatibility pattern already used by `run_process_cancellable` in `crates/zyq-core/src/host.rs`).
+
+Default-method contract:
+
+- return a stable `E_UNSUPPORTED` diagnostic;
+- message must identify the unsupported terminal operation;
+- diagnostic is recoverable;
+- no panic, no I/O side effect, no terminal mode mutation.
+
+T2 must include a compile-time fixture proving that an external/minimal Host implementing only pre-terminal methods still compiles.
 
 ## 5. Capability and authorization
 
-Add one capability named `terminal`, separate from `stdin`, `fs.read`, and `process.run`.
+Add one capability named `terminal`, separate from `stdin`, `fs.read`, `fs.write`, `env`, `args`, and `process.run`.
 
-Required integration points:
+The capability name `terminal` is unambiguous in the existing manifest/CLI grammar because capability names are parsed by `Capability::parse()` (`crates/zyq-core/src/host.rs`) and CLI/manifest parsing already delegates to it (`crates/zyq-cli/src/main.rs`).
 
-- `Capability` enum, `ALL`, `name()`, and `parse()` in `zyq-core`;
-- manifest parsing/validation and CLI `--allow terminal` handling;
-- `zyq-std::capability_for()` for all four exposed native names;
-- static-analysis and runtime-denial tests;
-- user-facing capability documentation and examples.
+Required integration checklist (complete):
+
+- `zyq-core` capability enum: add `Terminal` variant, include it in `Capability::ALL`, `name() -> "terminal"`, `parse("terminal")`.
+- `zyq-core` runtime: add engine host wrappers for terminal operations that call `require_capability(Capability::Terminal, span)` before any Host access; keep terminal methods separate from stdin/file/process/env/args wrappers.
+- `zyq-std`: map `terminal_info`, `terminal_write`, `terminal_read` to `Capability::Terminal` in `capability_for()`; register the three natives in `install()`; natives must pass through engine wrappers / capability checks before host I/O.
+- static analysis/check: `zyq check` must report missing `terminal` capability for direct references/calls to terminal natives when capabilities are restricted.
+- CLI: `--allow terminal` and `--deny terminal` accepted through existing capability parsing; `--allow-all` includes terminal via `Capability::ALL`; `--deny` remains absolute priority; manifest may require `terminal` but cannot grant it.
+- script/install metadata: terminal capability names in script headers/manifests follow existing parsing rules.
+- reporting/docs: capability usage/reporting surfaces include `terminal`; user docs/examples updated in T2 implementation phase.
 
 Rules:
 
 1. `terminal` is denied by default.
 2. A script manifest may declare that it needs `terminal`, but cannot grant it.
 3. Only the trusted host invocation can grant it, consistent with the existing capability model.
-4. Every terminal native checks the capability before performing host I/O.
-5. `terminal_info()` is also gated. This avoids an unapproved program probing host interaction state.
-6. Granting `stdin` alone does not grant raw key access; granting `terminal` does not grant filesystem or process access.
+4. Every terminal native checks the capability before performing any host I/O or terminal-mode mutation.
+5. `terminal_info()` is also gated.
+6. Granting `stdin` alone does not grant raw key access; granting `terminal` does not grant filesystem, env, args, process, or stdin-stream access.
 
-## 6. Native Linux CLI behavior
+## 6. Native Linux CLI behavior, termios profile, and signals
 
-The first implementation target is Linux, including the supported Linux environments in which Zyq is run. The host must:
+The first implementation target is Linux (including supported Linux environments where Zyq runs). The host must:
 
 - detect stdin and stdout TTY independently;
 - obtain dimensions using the platform terminal interface, returning `none` when unavailable;
 - write and flush bytes to stdout without line transformation;
 - use a bounded wait primitive for key input;
 - save and restore the exact prior terminal settings;
-- preserve signal and terminal state correctly on interruption;
-- avoid changing terminal settings when either the required input TTY is absent or the call cannot safely proceed.
+- avoid changing terminal settings when the required input TTY is absent or the call cannot safely proceed.
 
 Do not invoke external commands to implement these operations.
 
-The repository architecture currently states that v1 uses the Rust standard library only. Rust's standard library does not expose the complete POSIX termios/poll/ioctl surface required here. T2 must therefore make an explicit dependency decision before implementation (for example, a narrowly scoped `libc` dependency, with target and safety review), or present an alternative that meets the same requirements without shelling out. This specification does not silently authorize adding a dependency.
+### Termios profile (normative for `terminal_read`)
 
-Non-TTY behavior:
+`terminal_read()` may put stdin into a scoped raw/non-canonical read mode only for the duration of the call. The implementation must save the full original termios state before mutation and restore that exact saved state before returning.
+
+The following fields are modified as specified:
+
+- `c_iflag`: clear `BRKINT`, `ICRNL`, `INLCR`, `IGNCR`, `IXON`, `IXOFF`; preserve all other input flags unchanged.
+- `c_oflag`: no change (preserve output processing exactly as saved; in particular do not disable `OPOST`).
+- `c_cflag`: no change to mode/character-size/parity/baud bits except bits required by the platform to keep the existing configuration valid; preserve saved values.
+- `c_lflag`: clear `ICANON`, `ECHO`, `ECHOE`, `ECHOK`, `ECHONL`, `IEXTEN`; keep `ISIG` **enabled**; preserve all other local flags unchanged.
+- `VMIN`: `0`.
+- `VTIME`: `0` for a poll (`timeout_ms == 0`); otherwise `1` decisecond (100 ms) or another value that does not exceed the remaining call deadline. The implementation must still enforce the overall `timeout_ms` deadline itself.
+
+No other termios behavior may be changed without an explicit specification update and justification.
+
+Rationale/constraint:
+
+- Canonical mode and echo are disabled so one key can be read without Enter and without local echo.
+- `ISIG` remains enabled in v1, so Ctrl-C keeps its POSIX signal semantics. The v1 API therefore does **not** promise a `ctrl_c` key token.
+- Output processing is preserved to avoid unexpected side effects on stdout rendering.
+
+### Signal and interruption contract
+
+Ctrl-C / signal semantics:
+
+- With `ISIG` enabled, Ctrl-C is delivered as POSIX `SIGINT` (not as a `ctrl_c` key token). Equivalent terminal-generated signals covered by `ISIG` follow normal POSIX behavior.
+
+Restoration strategy (normative):
+
+- Save termios before entering raw mode.
+- Restore exact saved termios before every ordinary return path: key read, timeout/`none`, poll, invalid argument, unsupported host, I/O error, and interpreter/runtime error.
+- Install process-level handling for `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` while interactive terminal mode may be active, so the handler can trigger best-effort terminal restoration using async-signal-safe operations only, then re-raise/default-terminate as appropriate. The exact mechanism is a T2 implementation decision, but it must be documented and tested.
+- A Rust `Drop` guard is useful for ordinary unwinding/returns but **must not** be presented as sufficient protection against signal termination.
+- Restoration must be idempotent (safe if attempted more than once).
+
+Limits:
+
+- `SIGKILL`, hardware crash, power loss, and abrupt host termination are explicitly outside in-process restoration guarantees.
+- If a signal arrives between save and restore, the implementation must minimize the window and restore on normal handler-managed paths; no persistent raw mode may be left by any ordinary Zyq return path.
+
+### Non-TTY behavior
 
 - `terminal_info()` returns false TTY flags and unknown dimensions.
-- `terminal_write()` may write ordinary output only if the host contract explicitly permits non-TTY output; it must never emit cursor-control sequences automatically.
-- `terminal_read()` returns a stable recoverable diagnostic explaining that interactive input requires a TTY.
+- `terminal_write()` may write ordinary output to non-TTY stdout; it must never emit cursor-control sequences automatically.
+- `terminal_read()` returns a stable recoverable diagnostic explaining that interactive input requires a TTY and must not mutate termios.
 
 ## 7. Error and lifecycle contract
 
+Diagnostics (normative):
+
+- `E_UNSUPPORTED` (recoverable): Host does not support the requested terminal operation (including default Host methods).
+- `E_RANGE` (recoverable): `timeout_ms` is negative or greater than `2_147_483_647`.
+- `E_TYPE`: wrong argument type/count for terminal natives.
+- `E_IO` (recoverable): read/write/flush/termios query/mode-change/restore failure.
+- Capability denial uses the normal capability diagnostic path (`E_CAPABILITY`), as with existing gated operations.
+
+Behavioral rules:
+
 - Timeouts are values (`none`), not errors.
-- Unsupported host implementations return a stable recoverable diagnostic.
-- Permission denial uses the normal capability diagnostic path.
-- Invalid arguments use existing type/range diagnostics.
-- Read, write, flush, terminal-query, and restore failures are surfaced; restore failure must not be silently discarded.
-- No native function may leave the terminal in a modified mode after an ordinary return, timeout, recoverable error, or interpreter error.
-- Signal termination behavior must be explicitly tested and documented; it is a release blocker for interactive mode.
+- No native terminal function may leave the terminal in a modified mode after an ordinary return, timeout, recoverable error, or interpreter error.
+- Restore failure must never be silently discarded.
+- If a key was read successfully but restoring termios fails, the call returns `E_IO` (restore failure); the key is not returned.
+- If an operation fails first (read/write/mode-change/timeout handling error) and restoration also fails, return one deterministic `E_IO` diagnostic that reports restoration failure and includes the original failure as context. Restoration failure must not be masked.
+- Default Host methods must return explicit `E_UNSUPPORTED` diagnostics and must never panic.
 
-## 8. Required tests before implementation is accepted
+## 8. Dependency decision (open, not taken in this revision)
 
-### Standard-library and engine tests
+This revision does **not** add a dependency.
 
-- Each function is rejected without `terminal` capability.
+The repository architecture currently states that v1 uses the Rust standard library only. Rust's standard library does not expose the complete POSIX termios/poll/ioctl/signal surface required by this spec. T2 must make an explicit, reviewed decision before implementation:
+
+- either authorize a minimal POSIX dependency (e.g. `libc`) with narrow scope and target/safety review;
+- or demonstrate an equivalent approach that satisfies every contract in this document without shelling out and without claiming unsupported std guarantees.
+
+No implementation may silently add such a dependency.
+
+## 9. Required tests before implementation is accepted (T2 acceptance matrix)
+
+### Compile/compatibility
+
+- Minimal/pre-existing external Host implementation (no terminal methods) compiles against Zyq core because terminal Host methods have defaults.
+- Default terminal methods return `E_UNSUPPORTED` (recoverable) and do not panic.
+
+### Capability / static analysis / CLI policy
+
+- `terminal_info`, `terminal_write`, `terminal_read` are rejected without `terminal` capability.
 - Each function is available when `terminal` is granted.
-- A manifest requirement cannot self-grant the capability.
-- Invalid argument types, negative timeout, and large timeout are handled deterministically.
-- An old/minimal Host implementation still compiles due to default methods.
-- Mock host tests cover TTY/non-TTY, dimensions unavailable, timeout, key event, read error, write error, and restore error.
-- No terminal operation is invoked before the capability check.
+- A manifest requiring `terminal` cannot self-grant it.
+- `--allow terminal` grants it; `--deny terminal` denies it; `--deny` wins over `--allow` and `--allow-all`.
+- `--allow-all` includes `terminal` unless denied/manifest-restricted by policy.
+- `zyq check` reports missing `terminal` capability for direct references/calls to terminal natives.
+- No terminal host operation is invoked before runtime capability check (mock host counters/panics).
 
-### Linux integration tests
+### Argument/diagnostic behavior
 
-Use a pseudo-terminal (PTY), not the developer's interactive terminal:
+- Wrong arg type/count => `E_TYPE` (or existing arity diagnostic where applicable).
+- `timeout_ms < 0` => `E_RANGE`.
+- `timeout_ms > 2_147_483_647` => `E_RANGE`.
+- `timeout_ms == 0` polls and may return `none`.
+- `timeout_ms == 2_147_483_647` is accepted by validation (behavior remains bounded by host call).
+- Unsupported host => `E_UNSUPPORTED`.
+- Read/write/flush/termios/restore failures => `E_IO`; restore failure is never masked.
 
-- dimensions are reported correctly and independently of stdin/stdout redirection;
-- key input is returned without requiring Enter;
-- timeout returns within a bounded tolerance and does not spin;
-- arrow sequences are bounded and normalized;
-- output bytes are exact and flushed;
-- original termios flags are restored after key, timeout, read error, and interpreter failure;
-- SIGINT, SIGTERM, SIGHUP, and SIGQUIT do not leave the PTY in raw/non-canonical mode;
+### Linux PTY integration tests
+
+Use a pseudo-terminal (PTY), not a developer's interactive terminal:
+
+- `terminal_info()` reports stdin/stdout TTY flags and dimensions correctly; dimensions independent of redirection cases.
+- `terminal_read()` returns a key without requiring Enter.
+- `timeout_ms == 0` returns quickly with `none` when no key is available.
+- timeout returns within bounded tolerance and does not spin.
+- printable ASCII, `enter`, `tab`, `backspace` are normalized.
+- arrow keys (`ESC [ A/B/C/D` and `ESC O A/B/C/D`) are normalized.
+- bare `ESC` returns `escape` after ambiguity delay.
+- unknown/incomplete escape sequences return `unknown` deterministically (bounded).
+- non-ASCII bytes and invalid UTF-8 return `unknown` deterministically with bounded consumption.
+- `terminal_write()` output bytes are exact, flushed, and no newline is added.
+- `terminal_write()` works on non-TTY stdout and emits no automatic ANSI sequences.
+- original termios is restored after key read, timeout, poll, read error, write error, and interpreter/runtime failure.
+- `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` during a blocking/pending read do not leave the PTY in raw/non-canonical mode.
 - redirected stdin/stdout never causes raw mode to be enabled.
+- periodic refresh loop: at least 20 PTY cycles of `terminal_read(interval_ms)` + occasional key injection, with no hang, no drift beyond tolerance, and terminal state restored after each call.
 
-## 9. Zyqtop integration contract (later phase)
+`SIGKILL` must not be tested as a successful restoration scenario; it is documented as outside in-process guarantee.
+
+## 10. Zyqtop integration contract (later phase)
 
 Only after the Zyq API is implemented and qualified:
 
@@ -168,18 +322,18 @@ Only after the Zyq API is implemented and qualified:
 - otherwise Zyqtop emits a clear diagnostic or selects its documented non-interactive behavior; it must not hang;
 - refresh uses `terminal_read(interval_ms)` as the timed event wait, not a busy loop;
 - `q` exits and restores the terminal;
+- Ctrl-C follows POSIX signal behavior in v1 (no `ctrl_c` token contract);
 - CPU utilization is calculated from deltas between consecutive `/proc/stat` samples, with the first sample treated as a baseline;
 - `--plain` remains a separate, stable snapshot path with no terminal capability requirement;
 - process disappearance and unreadable `/proc` entries retain the current tolerant behavior.
 
-## 10. Open decisions for T2
+## 11. Open decisions for T2
 
-These decisions must be resolved before code changes:
+These decisions remain open (and block implementation start):
 
-1. Confirm the exact normalized key-token vocabulary and whether Ctrl-C is delivered as a signal or a key token.
-2. Select and justify the Linux terminal dependency/API while respecting the current standard-library-only policy.
-3. Define signal restoration strategy and test feasibility on all supported Linux targets.
-4. Decide whether non-TTY `terminal_write()` is allowed for plain text (recommended: yes, with no implicit ANSI behavior).
-5. Confirm whether capability name `terminal` is accepted in the existing manifest grammar without ambiguity.
+1. **Minimal POSIX dependency / mechanism:** authorize `libc` (or equivalent) for termios/poll/ioctl/signal operations, or prove an equivalent compliant approach. Rust std alone is not sufficient.
+2. **Signal-handling mechanism:** exact async-signal-safe restoration strategy and process/signal wiring for SIGINT/SIGTERM/SIGHUP/SIGQUIT, including interaction with blocking reads and idempotent restore.
+3. **Exact Host method Rust signatures:** concrete type names, timeout integer Rust type (`u32`/`i32`), and token representation.
+4. **Restore-failure diagnostic payload:** final message/context format when restore fails after primary success/failure (code remains `E_IO`).
 
-**Acceptance gate:** no Zyqtop refresh-loop work starts until the Host compatibility test, capability tests, PTY restoration tests, and signal-interruption tests pass.
+**Acceptance gate:** no Zyqtop refresh-loop work and no T2 implementation merge start until the Host compatibility test, capability/static/CLI tests, PTY restoration tests, and signal-interruption tests pass per §9.
