@@ -19,7 +19,7 @@ parse_stat(line)={
     user_ticks=int(fields[11]) ?? none
     system_ticks=int(fields[12]) ?? none
     if pid==none or user_ticks==none or system_ticks==none { return none }
-    {
+    return {
         "pid":pid,
         "name":replace(replace(replace(comm,"\t"," "), "\n"," "), "\r"," "),
         "state":fields[0],
