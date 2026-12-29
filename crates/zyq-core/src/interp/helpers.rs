@@ -84,7 +84,7 @@ pub(crate) fn quote_string(text: &str) -> String {
 }
 
 pub(crate) fn list_snapshot(obj: &ListObj) -> Vec<Value> {
-    obj.items.borrow().clone()
+    obj.items().borrow().clone()
 }
 
 pub(crate) fn slice_indices(
@@ -94,7 +94,7 @@ pub(crate) fn slice_indices(
 ) -> Result<Vec<usize>, Diagnostic> {
     // v1 rule (spec §8): slice bounds are non-negative. Negative bounds
     // count from the end only after a dedicated slice specification.
-    if range.start < 0 || range.end < 0 {
+    if range.start() < 0 || range.end() < 0 {
         return Err(runtime_error(
             codes::RANGE,
             "negative slice bounds are not specified in v1",
@@ -106,10 +106,10 @@ pub(crate) fn slice_indices(
         return Ok(out);
     }
     let len_i = len as i128;
-    let step = range.step as i128;
-    let end = range.end as i128;
-    let mut current = range.start as i128;
-    if range.ascending {
+    let step = range.step() as i128;
+    let end = range.end() as i128;
+    let mut current = range.start() as i128;
+    if range.ascending() {
         while current <= end && current < len_i && out.len() < len {
             if current >= 0 {
                 out.push(current as usize);
@@ -146,7 +146,7 @@ pub(crate) enum PullPlan {
 /// Inspects the shared stream state and reserves one pull. The borrow is
 /// released before any host read or user function call.
 pub(crate) fn stream_plan(core: &StreamCore) -> PullPlan {
-    let mut kind = core.kind.borrow_mut();
+    let mut kind = core.kind().borrow_mut();
     match &mut *kind {
         StreamKind::Host(_) => PullPlan::Host,
         StreamKind::Map { source, func } => PullPlan::Map {

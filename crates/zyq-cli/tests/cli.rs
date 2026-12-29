@@ -2332,3 +2332,706 @@ fn d4_bis_limits_apply_to_script_files() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "1000000\n");
 }
+
+// Capability header hardening (adapted from 95beb47 without Bash mode:
+// process.run is exercised through run().
+
+#[test]
+fn script_header_cannot_self_grant_process_run() {
+    let dir = std::env::temp_dir().join(format!("zyq-cap-header-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("selfgrant.zyq");
+    std::fs::write(
+        &script,
+        "# zyq: --allow process.run\nr=run([\"printf\",\"hi\"])\n>r[\"out\"]\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([script.to_str().unwrap()])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn script_header_allow_all_cannot_self_grant() {
+    let dir = std::env::temp_dir().join(format!("zyq-cap-header-all-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("selfgrant.zyq");
+    std::fs::write(
+        &script,
+        "# zyq: --allow-all\nr=run([\"printf\",\"hi\"])\n>r[\"out\"]\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([script.to_str().unwrap()])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn explicit_allow_grants_process_run() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow",
+            "process.run",
+            "-e",
+            r#"r=run(["printf","ok"]); >r["out"]"#,
+        ])
+        .output()
+        .expect("run zyq");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
+}
+
+#[test]
+fn deny_process_run_wins_over_allow_all_and_header() {
+    let dir = std::env::temp_dir().join(format!("zyq-cap-deny-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("selfgrant.zyq");
+    std::fs::write(
+        &script,
+        "# zyq: --allow-all\nr=run([\"printf\",\"hi\"])\n>r[\"out\"]\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--deny",
+            "process.run",
+            script.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn manifest_restriction_prevents_privilege_elevation() {
+    let dir = std::env::temp_dir().join(format!("zyq-cap-manifest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("prog.manifest");
+    std::fs::write(&manifest, "fs.read\n").unwrap();
+    let script = dir.join("selfgrant.zyq");
+    std::fs::write(
+        &script,
+        "# zyq: --allow-all\nr=run([\"printf\",\"hi\"])\n>r[\"out\"]\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--allow-all",
+            script.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run zyq");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_CAPABILITY"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_timeout_kills_descendant_holding_pipes() {
+    let start = std::time::Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--run-timeout",
+            "200",
+            "-e",
+            r#"run(["sh","-c","sleep 999 >&1 & exit 0"])"#,
+        ])
+        .output()
+        .expect("run zyq");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "zyq hung: {:?}",
+        elapsed
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_TIMEOUT"), "stderr: {err}");
+}
+
+#[test]
+fn check_detects_undefined_capture_not_masked_by_other_scope() {
+    let out = zyq(&["check", "-e", "f()=x\ng()={ x=1 }\n>f()"]);
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_UNDEFINED"), "stderr: {err}");
+    assert!(err.contains("undefined name `x`"), "stderr: {err}");
+}
+
+#[test]
+fn check_allows_forward_top_level_reference() {
+    let out = zyq(&["check", "-e", "f()=x\nx=1\n>f()"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn memory_limit_catches_large_read() {
+    let dir = std::env::temp_dir().join(format!("zyq-mem-read-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let big = dir.join("big.txt");
+    std::fs::write(&big, "a".repeat(200_000)).unwrap();
+    let script = dir.join("t.zyq");
+    std::fs::write(
+        &script,
+        format!("r=read({:?})\n>len(r)\n", big.to_string_lossy()),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--max-memory",
+            "50000",
+            script.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.contains("memory"),
+        "stderr: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn memory_limit_catches_large_json_parse() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--memory",
+            "20000",
+            "-e",
+            "x=from_json(\"[\" + join((0..5000) | str, \",\") + \"]\")\n>len(x)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.to_lowercase().contains("memory"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn fuel_limits_expensive_native_loop() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--fuel",
+            "1000",
+            "-e",
+            "s=join((0..100000) | str, \",\")\n>len(s)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_FUEL") || err.contains("fuel"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn memory_limit_catches_large_emit() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--memory", "20", "-e", ">repeat(\"a\",100)"])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.to_lowercase().contains("memory"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn deadline_interrupts_expensive_native_work() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--deadline",
+            "1",
+            "-e",
+            "s=join((0..1000000) | str, \",\")\n>len(s)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_DEADLINE") || err.to_lowercase().contains("deadline"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn memory_limit_catches_large_string_concat() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--memory",
+            "20000",
+            "-e",
+            "a=repeat(\"a\",20000)\nb=repeat(\"b\",20000)\nc=a+b\n>len(c)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.to_lowercase().contains("memory"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn memory_error_is_reported_cleanly() {
+    let script = "big = repeat(\"a\", 200000)\n> len(big)";
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--memory", "5000", "-e", script])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.to_lowercase().contains("memory"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn memory_limit_catches_large_formatting() {
+    // formatting builds a big string; memory limit should stop it.
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--memory",
+            "2000",
+            "-e",
+            "a=split(repeat(\"a\",500),\"a\")\n>str(a)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_MEMORY") || err.to_lowercase().contains("memory"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn fuel_limits_formatting_work() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--fuel",
+            "50",
+            "-e",
+            "a=split(repeat(\"a\",5000),\"a\")\n>str(a)",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_FUEL") || err.to_lowercase().contains("fuel"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn deadline_interrupts_formatting_work() {
+    // Large workload so formatting cannot complete before a short deadline in debug or release.
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--deadline", "1", "-e", "a=list(0..2000000)\n>str(a)"])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("E_DEADLINE") || err.to_lowercase().contains("deadline"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn fuel_exhausted_before_process_spawn_returns_e_fuel_no_side_effect() {
+    let dir = std::env::temp_dir().join(format!("zyq-fuel-spawn-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let marker = dir.join("marker.txt");
+    let script = format!(
+        "run([\"sh\",\"-c\",\"echo hi > {}\"])\n>\"ok\"",
+        marker.to_string_lossy()
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--allow-all", "--fuel", "0", "-e", &script])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_FUEL"), "stderr: {err}");
+    assert!(!marker.exists(), "process should not have been spawned");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fuel_positive_does_not_decrease_during_process_wait() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--fuel",
+            "10",
+            "-e",
+            "run([\"sleep\",\"1\"])\n>\"ok\"",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
+}
+
+#[test]
+fn deadline_interrupts_process_wait_with_e_deadline() {
+    let start = std::time::Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--deadline",
+            "1",
+            "-e",
+            "run([\"sleep\",\"2\"])",
+        ])
+        .output()
+        .expect("run zyq");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "hung: {:?}",
+        elapsed
+    );
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_DEADLINE"), "stderr: {err}");
+}
+
+#[test]
+fn run_timeout_still_returns_e_timeout() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--run-timeout",
+            "100",
+            "-e",
+            "run([\"sleep\",\"2\"])",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_TIMEOUT"), "stderr: {err}");
+}
+
+#[test]
+fn deadline_has_priority_over_run_timeout_when_both_expired() {
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--deadline",
+            "1",
+            "--run-timeout",
+            "1",
+            "-e",
+            "run([\"sleep\",\"2\"])",
+        ])
+        .output()
+        .expect("run zyq");
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_DEADLINE"), "stderr: {err}");
+}
+
+#[test]
+fn deadline_interrupts_run_process() {
+    let dir = std::env::temp_dir().join(format!("zyq-deadline-run-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("s.sh");
+    std::fs::write(&script, "sleep 2\n").unwrap();
+    for args in [
+        vec![
+            "--allow-all",
+            "--deadline",
+            "1",
+            "-e",
+            "run([\"sleep\",\"2\"])",
+        ],
+        vec![
+            "--allow-all",
+            "--deadline",
+            "1",
+            "-e",
+            &format!("run([\"sh\",\"{}\"])", script.display()),
+        ],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+            .args(&args)
+            .output()
+            .expect("run zyq");
+        assert_ne!(out.status.code(), Some(0));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("E_DEADLINE"), "args={args:?} stderr: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deadline_kills_descendant_holding_pipes() {
+    let start = std::time::Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--allow-all",
+            "--deadline",
+            "50",
+            "-e",
+            r#"run(["sh","-c","sleep 999 >&1 & exit 0"])"#,
+        ])
+        .output()
+        .expect("run zyq");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "zyq hung: {:?}",
+        elapsed
+    );
+    assert_ne!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E_DEADLINE"), "stderr: {err}");
+}
+
+#[test]
+fn p24b1_take_drop_list_budget_and_edges() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", "a=list(0..5)\n>take(2,a)\n>drop(2,a)\n>take(0,a)\n>drop(0,a)\n>take(10,a)\n>drop(10,a)"])
+        .output().expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("[0, 1]"));
+    assert!(out.contains("[2, 3, 4, 5]"));
+    assert!(out.contains("[0, 1, 2, 3, 4, 5]"));
+    assert!(out.contains("[]"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--fuel", "5", "-e", "take(5000,list(0..10000))"])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fuel.stderr).contains("E_FUEL"));
+
+    let deadline = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--deadline", "1", "-e", "drop(1,list(0..200000))"])
+        .output()
+        .expect("run");
+    assert_ne!(deadline.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&deadline.stderr).contains("E_DEADLINE"));
+}
+
+#[test]
+fn p24b1_take_drop_string_budget_and_unicode() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "-e",
+            "s=\"héllo😀\"\n>take(2,s)\n>drop(2,s)\n>take(0,s)\n>drop(99,s)",
+        ])
+        .output()
+        .expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("hé"));
+    assert!(out.contains("llo😀"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--fuel", "5", "-e", "take(5000,repeat(\"a\",10000))"])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fuel.stderr).contains("E_FUEL"));
+}
+
+#[test]
+fn p24b1_reverse_list_string_budget_and_unicode() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", ">reverse([1,2,3])\n>reverse(\"a😀b\")\n>reverse([])"])
+        .output()
+        .expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("[3, 2, 1]"));
+    assert!(out.contains("b😀a"));
+    assert!(out.contains("[]"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--fuel", "5", "-e", "reverse(list(0..10000))"])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fuel.stderr).contains("E_FUEL"));
+
+    let deadline = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--deadline", "1", "-e", "reverse(list(0..200000))"])
+        .output()
+        .expect("run");
+    assert_ne!(deadline.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&deadline.stderr).contains("E_DEADLINE"));
+}
+
+#[test]
+fn p24b1_keys_values_budget() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", "d={\"a\":1,\"b\":2}\n>keys(d)\n>values(d)"])
+        .output()
+        .expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("[\"a\", \"b\"]"));
+    assert!(out.contains("[1, 2]"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--fuel",
+            "5",
+            "-e",
+            "d={}\ni:0..5000 { d[str(i)]=i }\nkeys(d)",
+        ])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&fuel.stderr);
+    assert!(err.contains("E_FUEL") || err.contains("E_DEADLINE"));
+
+    let deadline = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--deadline",
+            "1",
+            "-e",
+            "d={}\ni:0..200000 { d[str(i)]=i }\nvalues(d)",
+        ])
+        .output()
+        .expect("run");
+    assert_ne!(deadline.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&deadline.stderr);
+    assert!(err.contains("E_DEADLINE") || err.contains("E_FUEL"));
+}
+
+#[test]
+fn p24b1_copy_list_dict_budget_and_self_ref() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["-e", "a=[1,2]\nb=copy(a)\nb[0]=9\n>a\n>b\nd={\"x\":1}\nd2=copy(d)\nd2[\"x\"]=2\n>d[\"x\"]\n>d2[\"x\"]"])
+        .output().expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("[1, 2]"));
+    assert!(out.contains("[9, 2]"));
+    assert!(out.contains("1\n2") || out.contains("1\r\n2"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--fuel", "5", "-e", "copy(list(0..10000))"])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fuel.stderr).contains("E_FUEL"));
+}
+
+#[test]
+fn p24b1_concat_list_budget_and_edges() {
+    let ok = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "-e",
+            ">concat([1,2],[3])\n>concat([], [1])\n>concat([1],[])",
+        ])
+        .output()
+        .expect("run");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("[1, 2, 3]"));
+    assert!(out.contains("[1]"));
+
+    let fuel = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--fuel", "5", "-e", "concat(list(0..5000), list(0..5000))"])
+        .output()
+        .expect("run");
+    assert_ne!(fuel.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fuel.stderr).contains("E_FUEL"));
+
+    let deadline = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "--deadline",
+            "1",
+            "-e",
+            "concat(list(0..200000), list(0..200000))",
+        ])
+        .output()
+        .expect("run");
+    assert_ne!(deadline.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&deadline.stderr).contains("E_DEADLINE"));
+}

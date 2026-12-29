@@ -3,31 +3,16 @@ use super::*;
 
 #[test]
 fn range_length_and_index_are_extreme_safe() {
-    let billion = RangeVal {
-        start: 1,
-        end: 1_000_000_000,
-        step: 1,
-        ascending: true,
-    };
+    let billion = RangeVal::new(1, 1_000_000_000, 1, true).unwrap();
     assert_eq!(billion.len_u128(), 1_000_000_000);
     assert_eq!(billion.get(500), Some(501));
 
-    let full = RangeVal {
-        start: i64::MIN,
-        end: i64::MAX,
-        step: 1,
-        ascending: true,
-    };
+    let full = RangeVal::new(i64::MIN, i64::MAX, 1, true).unwrap();
     assert_eq!(full.len_u128(), 1u128 << 64);
     assert_eq!(full.get(i64::MAX), Some(-1));
     assert_eq!(full.last(), Some(i64::MAX));
 
-    let descending = RangeVal {
-        start: 10,
-        end: 1,
-        step: 2,
-        ascending: false,
-    };
+    let descending = RangeVal::new(10, 1, 2, false).unwrap();
     assert_eq!(descending.len_u128(), 5);
     assert_eq!(descending.get(4), Some(2));
     assert_eq!(descending.reversed().get(0), Some(2));
@@ -81,7 +66,7 @@ fn teardown_breaks_collection_cycles() {
     let list = engine.alloc_list(vec![]);
     let weak = match &list {
         Value::List(obj) => {
-            obj.items.borrow_mut().push(list.clone());
+            obj.items().borrow_mut().push(list.clone());
             Rc::downgrade(obj)
         }
         _ => unreachable!(),
@@ -1037,4 +1022,43 @@ mod lot4_tests {
         drop(first);
         assert_eq!(engine.temporary_bytes(), 0);
     }
+}
+
+#[test]
+fn format_depth_limit_reports_error() {
+    // Build nested lists deeper than MAX_VALUE_DEPTH.
+    let mut value = Value::Int(1);
+    let mut engine = Engine::new();
+    for _ in 0..140 {
+        value = engine.make_list(vec![value]);
+    }
+    let err = engine.format_value(&value).unwrap_err();
+    assert_eq!(err.code, codes::DEPTH);
+}
+
+#[test]
+fn engine_usable_after_memory_error_during_format() {
+    let mut engine = Engine::new();
+    // Force memory failure during formatting by setting a tiny limit.
+    engine.set_memory_limit(Some(64));
+    let big = engine.make_list((0..200).map(Value::Int).collect());
+    let err = engine.format_value(&big).unwrap_err();
+    assert_eq!(err.code, codes::MEMORY);
+    // Engine should still answer simple requests after the error.
+    engine.set_memory_limit(None);
+    let out = engine.eval_source("1+1").unwrap();
+    assert!(matches!(out, EvalOutcome::Value(Value::Int(2))));
+}
+
+#[test]
+fn engine_usable_after_fuel_error_during_format() {
+    let mut engine = Engine::new();
+    let big = engine.make_list((0..5000).map(Value::Int).collect());
+    engine.set_fuel(10);
+    let err = engine.format_value(&big).unwrap_err();
+    assert_eq!(err.code, codes::FUEL);
+    // Reset fuel and ensure engine is usable.
+    engine.set_fuel(u64::MAX);
+    let out = engine.eval_source("2+2").unwrap();
+    assert!(matches!(out, EvalOutcome::Value(Value::Int(4))));
 }
