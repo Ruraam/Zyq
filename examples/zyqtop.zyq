@@ -1,0 +1,214 @@
+# zyq: --allow fs.read,args
+# ZYQTOP — Linux /proc snapshot. Plain text by design: no ANSI or terminal probing.
+# CPU values are cumulative since boot; process CPU is utime+stime jiffies.
+
+parse_stat(line)={
+    parts=split(line,")")
+    if len(parts)<2 { return none }
+    before=take(len(parts)-1,parts)
+    pid_comm=split(first(before)," (")
+    if len(pid_comm)<2 { return none }
+    pid=int(trim(first(pid_comm))) ?? none
+    comm=join(drop(1,pid_comm)," (")
+    comm_tail=drop(1,before)
+    if len(comm_tail)>0 {
+        comm=comm + ")" + join(comm_tail,")")
+    }
+    fields=filter(split(trim(last(parts))," "),(_!=""))
+    if len(fields)<13 { return none }
+    user_ticks=int(fields[11]) ?? none
+    system_ticks=int(fields[12]) ?? none
+    if pid==none or user_ticks==none or system_ticks==none { return none }
+    {
+        "pid":pid,
+        "name":replace(replace(replace(comm,"\t"," "), "\n"," "), "\r"," "),
+        "state":fields[0],
+        "cpu":user_ticks+system_ticks
+    }
+}
+
+parse_rss(status_text)={
+    rss=none
+    for line: split(status_text,"\n") {
+        normalized=replace(trim(line),"\t"," ")
+        fields=filter(split(normalized," "),(_!=""))
+        if len(fields)>1 and fields[0]=="VmRSS:" {
+            rss=int(fields[1]) ?? none
+        }
+    }
+    rss
+}
+
+mem_kb(mem_lines,key)={
+    found=0
+    for line: mem_lines {
+        normalized=replace(trim(line),"\t"," ")
+        fields=filter(split(normalized," "),(_!=""))
+        if len(fields)>1 and fields[0]==key+":" {
+            found=int(fields[1]) ?? 0
+        }
+    }
+    found
+}
+
+argv=args()
+sort_mode="mem"
+limit=20
+help=false
+self_test=false
+invalid=false
+i=0
+while i<len(argv) {
+    arg=argv[i]
+    if arg=="--help" {
+        help=true
+    } else if arg=="--self-test" {
+        self_test=true
+    } else if arg=="--sort" {
+        if i+1<len(argv) {
+            sort_mode=argv[i+1]
+            i=i+1
+        } else {
+            invalid=true
+        }
+    } else if arg=="--limit" {
+        if i+1<len(argv) {
+            parsed_limit=int(argv[i+1]) ?? -1
+            if parsed_limit>=0 {
+                limit=parsed_limit
+            } else {
+                invalid=true
+            }
+            i=i+1
+        } else {
+            invalid=true
+        }
+    } else {
+        invalid=true
+    }
+    i=i+1
+}
+
+if help {
+    > "ZYQTOP — snapshot Linux /proc en Zyq"
+    > "Usage: zyq --allow fs.read,args examples/zyqtop.zyq [--sort pid|mem|cpu] [--limit N]"
+    > "Tri par défaut: mem décroissante. CPU processus = utime+stime cumulé (jiffies)."
+    > "CPU global = activité cumulée depuis le boot, pas un taux instantané."
+    > "Affichage texte brut volontaire: aucune couleur ANSI ni détection du terminal."
+    > "Aucune écriture, aucun signal, aucun processus externe."
+} else if self_test {
+    fixture="4242 (worker (pool) alpha) R 1 2 3 0 0 0 0 0 0 0 12345 678 0 0 0 0 0 0 0 0 0"
+    parsed=parse_stat(fixture)
+    > "STAT_FIXTURE="+fixture
+    if parsed==none {
+        > "STAT_PARSE_FAIL"
+    } else {
+        > "pid="+str(parsed["pid"])
+        > "comm="+parsed["name"]
+        > "state="+parsed["state"]
+        > "cpu_ticks="+str(parsed["cpu"])
+        if parsed["pid"]==4242 and parsed["name"]=="worker (pool) alpha" and parsed["state"]=="R" and parsed["cpu"]==13023 {
+            > "STAT_PARSE_OK"
+        } else {
+            > "STAT_PARSE_FAIL"
+        }
+    }
+} else if invalid or not (sort_mode=="pid" or sort_mode=="mem" or sort_mode=="cpu") {
+    > "ZYQTOP: arguments invalides."
+    > "Usage: zyq --allow fs.read,args examples/zyqtop.zyq [--sort pid|mem|cpu] [--limit N]"
+} else {
+    cpu_text=read("/proc/stat") ?? ""
+    cpu_line=""
+    for line: split(cpu_text,"\n") {
+        if starts_with(line,"cpu ") {
+            cpu_line=line
+            break
+        }
+    }
+    cpu_fields=filter(split(trim(cpu_line)," "),(_!=""))
+    cpu_total=0
+    cpu_idle=0
+    cpu_iowait=0
+    cpu_busy=0
+    cpu_pct=0
+    if len(cpu_fields)>=9 {
+        j=1
+        while j<9 {
+            cpu_total=cpu_total+int(cpu_fields[j])
+            j=j+1
+        }
+        cpu_idle=int(cpu_fields[4])
+        cpu_iowait=int(cpu_fields[5])
+        if cpu_total>0 {
+            cpu_busy=cpu_total-cpu_idle-cpu_iowait
+            cpu_pct=round(100.0*cpu_busy/cpu_total)
+        }
+    }
+
+    mem_lines=split(read("/proc/meminfo") ?? "","\n")
+    mem_total=mem_kb(mem_lines,"MemTotal")
+    mem_available=mem_kb(mem_lines,"MemAvailable")
+    mem_free=mem_kb(mem_lines,"MemFree")
+    swap_total=mem_kb(mem_lines,"SwapTotal")
+    swap_free=mem_kb(mem_lines,"SwapFree")
+
+    load_fields=filter(split(trim(read("/proc/loadavg") ?? "")," "),(_!=""))
+    load1="n/a"
+    load5="n/a"
+    load15="n/a"
+    tasks="n/a"
+    if len(load_fields)>=4 {
+        load1=load_fields[0]
+        load5=load_fields[1]
+        load15=load_fields[2]
+        tasks=load_fields[3]
+    }
+
+    pids=list_dir("/proc") ?? []
+    procs=[]
+    pid_candidates=0
+    pids_read=0
+    pids_omitted=0
+    for entry: pids {
+        pid_num=int(entry) ?? 0
+        if pid_num>0 and str(pid_num)==entry {
+            pid_candidates=pid_candidates+1
+            stat_text=read("/proc/"+entry+"/stat") ?? ""
+            parsed=parse_stat(trim(stat_text))
+            if parsed==none {
+                pids_omitted=pids_omitted+1
+            } else {
+                status_text=read("/proc/"+entry+"/status") ?? ""
+                rss=parse_rss(status_text)
+                if rss==none {
+                    pids_omitted=pids_omitted+1
+                } else {
+                    append(procs,[parsed["pid"],parsed["name"],parsed["state"],parsed["cpu"],rss])
+                    pids_read=pids_read+1
+                }
+            }
+        }
+    }
+
+    if sort_mode=="pid" {
+        procs=sort_by(procs,(_[0]))
+    } else if sort_mode=="cpu" {
+        procs=sort_by(procs,(-_[3]))
+    } else {
+        procs=sort_by(procs,(-_[4]))
+    }
+    visible=take(limit,procs)
+
+    > "ZYQTOP — snapshot Linux /proc"
+    > "CPU global: "+str(cpu_pct)+"% busy depuis boot (compteurs cumulés)"
+    > "CPU ticks: total="+str(cpu_total)+" busy="+str(cpu_busy)+" idle="+str(cpu_idle)+" iowait="+str(cpu_iowait)
+    > "Mémoire MiB: total="+str(round(mem_total/1024))+" disponible="+str(round(mem_available/1024))+" libre="+str(round(mem_free/1024))
+    > "Swap MiB: total="+str(round(swap_total/1024))+" libre="+str(round(swap_free/1024))
+    > "Load average: "+load1+" / "+load5+" / "+load15+" ; tâches running/total="+tasks
+    > "Processus: PID numériques="+str(pid_candidates)+" lus="+str(pids_read)+" omis/incomplets/disparus="+str(pids_omitted)
+    > "Tri: "+sort_mode+" ; affichés="+str(len(visible))+" / "+str(pids_read)
+    > "PID\tNAME\tSTATE\tCPU_TICKS_CUMULATED\tRSS_KB"
+    for proc: visible {
+        > str(proc[0])+"\t"+proc[1]+"\t"+proc[2]+"\t"+str(proc[3])+"\t"+str(proc[4])
+    }
+}
