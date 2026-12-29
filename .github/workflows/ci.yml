@@ -28,3 +28,14 @@ jobs:
         run: cargo test --workspace --release
       - name: Build release
         run: cargo build --release
+      - name: Binary installer, checksum, and PATH smoke test
+        run: |
+          stage="$RUNNER_TEMP/zyq-stage"
+          DESTDIR="$stage" PREFIX=/opt/zyq ./install.sh
+          "$stage/opt/zyq/bin/zyq" -e '2+3*4' | grep -Fx "14"
+          home="$RUNNER_TEMP/zyq-home"
+          mkdir -p "$home"
+          HOME="$home" SHELL=/bin/bash PREFIX="$home/.local" ./install.sh
+          test -x "$home/.local/bin/zyq"
+          grep -F "zyq PATH" "$home/.profile"
+          "$home/.local/bin/zyq" -e '2+3*4' | grep -Fx "14"

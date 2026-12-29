@@ -153,48 +153,31 @@ zyq --repl               # interactive session, last result in `ans`
 
 ## Installation
 
-**ZYQ v0.1.1 is released.** Prebuilt Linux binaries are available from the
-[GitHub release page](https://github.com/Ruraam/Zyq/releases/tag/v0.1.1).
-
-### From source (this repo)
+Install the latest stable Linux release (no Rust toolchain required):
 
 ```sh
-git clone https://github.com/Ruraam/Zyq
-cd Zyq
-./install.sh
-# or: PREFIX="$HOME/.local" ./install.sh
+curl -fsSL https://raw.githubusercontent.com/Ruraam/Zyq/main/install.sh | sh
 ```
 
-This builds `zyq` in release mode and installs it to `/usr/local/bin/zyq` (or `$PREFIX/bin/zyq`).
-
-### Prebuilt binaries
-
-Choose the binary matching your operating system, architecture, and C library:
-
-| Asset | Target |
-|---|---|
-| [zyq-v0.1.1-aarch64-unknown-linux-gnu](https://github.com/Ruraam/Zyq/releases/download/v0.1.1/zyq-v0.1.1-aarch64-unknown-linux-gnu) | ARM64 Linux, GNU/glibc |
-| [zyq-v0.1.1-aarch64-unknown-linux-musl](https://github.com/Ruraam/Zyq/releases/download/v0.1.1/zyq-v0.1.1-aarch64-unknown-linux-musl) | ARM64 Linux, musl (static) |
-| [zyq-v0.1.1-x86_64-unknown-linux-musl](https://github.com/Ruraam/Zyq/releases/download/v0.1.1/zyq-v0.1.1-x86_64-unknown-linux-musl) | x86-64 Linux, musl (static PIE) |
-
-Download the asset for your target, verify its SHA-256 against `SHA256SUMS` published
-in the release, then install it in a directory on your `PATH`. For a user-local
-installation:
+By default, the installer places `zyq` in `$HOME/.local/bin` and adds that
+directory to Bash, Zsh, or Fish startup configuration. Open a new terminal
+after installation. For a system-wide installation:
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-install -m 755 ./zyq-v0.1.1-aarch64-unknown-linux-musl "$HOME/.local/bin/zyq"
-"$HOME/.local/bin/zyq" -e '2+3*4'
-# 14
+curl -fsSL https://raw.githubusercontent.com/Ruraam/Zyq/main/install.sh -o install-zyq.sh
+sudo PREFIX=/usr/local sh install-zyq.sh
+rm install-zyq.sh
 ```
 
-The example uses the ARM64 musl binary; replace the filename with the asset you
-downloaded. The GNU build is dynamically linked and requires a compatible glibc
-runtime. The musl builds are statically linked.
+The installer detects Linux architecture and, on ARM64, GNU/glibc versus musl.
+It downloads the matching binary from the latest GitHub release, verifies it
+against the published `SHA256SUMS`, installs it, and runs a calculation smoke
+test. Supported release targets are ARM64 GNU, ARM64 musl, and x86-64 musl.
+Native Android/Bionic is not qualified.
 
 ### Build from source
 
-A stable Rust toolchain is required. The minimum supported Rust version is 1.85.1.
+A stable Rust toolchain is required (MSRV 1.85.1):
 
 ```sh
 git clone https://github.com/Ruraam/Zyq
