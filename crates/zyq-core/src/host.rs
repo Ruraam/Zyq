@@ -39,6 +39,18 @@ pub trait Host {
     /// Runs `argv` without a shell. stdin is the host's choice and must be
     /// documented by the implementation.
     fn run_process(&mut self, argv: &[String]) -> Result<ProcessOutput, Diagnostic>;
+
+    /// Runs `argv` with a cooperative cancellation probe. The default preserves
+    /// source compatibility by delegating to `run_process()` and does NOT provide
+    /// cancellation guarantees for blocking hosts.
+    fn run_process_cancellable(
+        &mut self,
+        argv: &[String],
+        cancel: &mut dyn FnMut() -> Option<Diagnostic>,
+    ) -> Result<ProcessOutput, Diagnostic> {
+        let _ = cancel;
+        self.run_process(argv)
+    }
     /// Appends without truncating (creation allowed). Not atomic.
     fn append_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic>;
     fn path_exists(&mut self, path: &str) -> Result<bool, Diagnostic>;

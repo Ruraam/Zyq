@@ -169,8 +169,8 @@ fn overflow(span: Span) -> Diagnostic {
 
 fn len(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let length = match &args[0] {
-        Value::List(obj) => obj.items.borrow().len() as i64,
-        Value::Dict(obj) => obj.entries.borrow().len() as i64,
+        Value::List(obj) => obj.items().borrow().len() as i64,
+        Value::Dict(obj) => obj.entries().borrow().len() as i64,
         Value::Str(text) => text.chars as i64,
         Value::Range(range) => range.len_i64().ok_or_else(|| overflow(span))?,
         other => {
@@ -211,17 +211,15 @@ fn first(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
             .map(Value::Int)
             .ok_or_else(|| empty_error(span)),
         Value::List(obj) => obj
-            .items
+            .items()
             .borrow()
             .first()
             .cloned()
             .ok_or_else(|| empty_error(span)),
-        Value::Str(text) => text
-            .text
-            .chars()
-            .next()
-            .map(|c| Value::str(c.to_string()))
-            .ok_or_else(|| empty_error(span)),
+        Value::Str(text) => {
+            let c = text.text.chars().next().ok_or_else(|| empty_error(span))?;
+            engine.make_str_checked(c.to_string(), span)
+        }
         other => {
             let mut iter = engine.iterate(other)?;
             engine
@@ -238,17 +236,19 @@ fn last(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
             .map(Value::Int)
             .ok_or_else(|| empty_error(span)),
         Value::List(obj) => obj
-            .items
+            .items()
             .borrow()
             .last()
             .cloned()
             .ok_or_else(|| empty_error(span)),
-        Value::Str(text) => text
-            .text
-            .chars()
-            .next_back()
-            .map(|c| Value::str(c.to_string()))
-            .ok_or_else(|| empty_error(span)),
+        Value::Str(text) => {
+            let c = text
+                .text
+                .chars()
+                .next_back()
+                .ok_or_else(|| empty_error(span))?;
+            engine.make_str_checked(c.to_string(), span)
+        }
         other => {
             let items = collect(engine, other, span)?;
             items.into_iter().last().ok_or_else(|| empty_error(span))
@@ -263,16 +263,50 @@ fn take(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     }
     match &args[1] {
         Value::List(obj) => {
-            let mut items = obj.items.borrow().clone();
-            items.truncate(count_to_usize(n));
-            Ok(engine.make_list(items))
+            let len = obj.items().borrow().len();
+            let take_n = count_to_usize(n).min(len);
+            engine.check_memory_hint(take_n.saturating_mul(std::mem::size_of::<Value>()), span)?;
+            let mut out = Vec::with_capacity(take_n);
+            for index in 0..take_n {
+                let item = {
+                    let items = obj.items().borrow();
+                    items.get(index).cloned()
+                };
+                let Some(item) = item else {
+                    break;
+                };
+                out.push(item);
+                if out.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(
+                        out.capacity().saturating_mul(std::mem::size_of::<Value>()),
+                        span,
+                    )?;
+                }
+            }
+            Ok(engine.make_list(out))
         }
-        Value::Str(text) => Ok(Value::str(
-            text.text
-                .chars()
-                .take(count_to_usize(n))
-                .collect::<String>(),
-        )),
+        Value::Str(text) => {
+            let take_n = count_to_usize(n).min(text.chars);
+            // Conservative upper bound for needed result bytes (no full source-size penalty when taking little).
+            let max_bytes = take_n.saturating_mul(4).min(text.text.len());
+            engine.check_memory_hint(max_bytes, span)?;
+            let mut out = String::new();
+            let mut taken = 0usize;
+            for c in text.text.chars() {
+                if taken >= take_n {
+                    break;
+                }
+                out.push(c);
+                taken += 1;
+                if taken % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(out.len(), span)?;
+                }
+            }
+            engine.check_memory_hint(out.len(), span)?;
+            engine.make_str_checked(out, span)
+        }
         source @ Value::Stream(_) => Ok(engine.stream_take(source.clone(), n, span)),
         source @ (Value::Range(_) | Value::Seq(_)) => Ok(engine.make_seq(
             SeqKind::Take {
@@ -292,16 +326,57 @@ fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     }
     match &args[1] {
         Value::List(obj) => {
-            let items = obj.items.borrow().clone();
-            let skip = count_to_usize(n).min(items.len());
-            Ok(engine.make_list(items[skip..].to_vec()))
+            let len = obj.items().borrow().len();
+            let skip = count_to_usize(n).min(len);
+            let take_n = len.saturating_sub(skip);
+            engine.check_memory_hint(take_n.saturating_mul(std::mem::size_of::<Value>()), span)?;
+            let mut out = Vec::with_capacity(take_n);
+            for index in skip..len {
+                let item = {
+                    let items = obj.items().borrow();
+                    items.get(index).cloned()
+                };
+                let Some(item) = item else {
+                    break;
+                };
+                out.push(item);
+                if out.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(
+                        out.capacity().saturating_mul(std::mem::size_of::<Value>()),
+                        span,
+                    )?;
+                }
+            }
+            Ok(engine.make_list(out))
         }
-        Value::Str(text) => Ok(Value::str(
-            text.text
-                .chars()
-                .skip(count_to_usize(n))
-                .collect::<String>(),
-        )),
+        Value::Str(text) => {
+            let skip_n = count_to_usize(n).min(text.chars);
+            let remaining_chars = text.chars.saturating_sub(skip_n);
+            // Conservative upper bound for needed result bytes (not full source when dropping most/all).
+            let max_bytes = remaining_chars.saturating_mul(4).min(text.text.len());
+            engine.check_memory_hint(max_bytes, span)?;
+            let mut out = String::new();
+            let mut seen = 0usize;
+            let mut written = 0usize;
+            for c in text.text.chars() {
+                if seen < skip_n {
+                    seen += 1;
+                    if seen % 256 == 0 {
+                        engine.checkpoint(span)?;
+                    }
+                    continue;
+                }
+                out.push(c);
+                written += 1;
+                if written % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(out.len(), span)?;
+                }
+            }
+            engine.check_memory_hint(out.len(), span)?;
+            engine.make_str_checked(out, span)
+        }
         source @ Value::Stream(_) => Ok(engine.stream_drop(source.clone(), n, span)),
         source @ (Value::Range(_) | Value::Seq(_)) => Ok(engine.make_seq(
             SeqKind::Drop {
@@ -341,12 +416,45 @@ fn sort(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
 fn reverse(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::List(obj) => {
-            let mut items = obj.items.borrow().clone();
-            items.reverse();
-            Ok(engine.make_list(items))
+            let len = obj.items().borrow().len();
+            engine.check_memory_hint(len.saturating_mul(std::mem::size_of::<Value>()), span)?;
+            let mut out = Vec::with_capacity(len);
+            for offset in 0..len {
+                let index = len - 1 - offset;
+                let item = {
+                    let items = obj.items().borrow();
+                    items.get(index).cloned()
+                };
+                let Some(item) = item else {
+                    break;
+                };
+                out.push(item);
+                if out.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(
+                        out.capacity().saturating_mul(std::mem::size_of::<Value>()),
+                        span,
+                    )?;
+                }
+            }
+            Ok(engine.make_list(out))
         }
         Value::Range(range) => Ok(Value::Range(range.reversed())),
-        Value::Str(text) => Ok(Value::str(text.text.chars().rev().collect::<String>())),
+        Value::Str(text) => {
+            engine.check_memory_hint(text.text.len(), span)?;
+            let mut out = String::with_capacity(text.text.len());
+            let mut count = 0usize;
+            for c in text.text.chars().rev() {
+                out.push(c);
+                count += 1;
+                if count % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(out.len(), span)?;
+                }
+            }
+            engine.check_memory_hint(out.len(), span)?;
+            engine.make_str_checked(out, span)
+        }
         other => Err(type_error(
             span,
             "a list, range or string",
@@ -464,13 +572,21 @@ fn map(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
     let func = &args[0];
     match &args[1] {
         Value::List(obj) => {
-            let items = obj.items.borrow().clone();
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            // Progressive snapshot (budgeted) preserves snapshot semantics.
+            let items = engine.snapshot_budgeted(obj, span)?;
+            let len = items.len();
+            engine.check_memory_hint(len.saturating_mul(std::mem::size_of::<Value>()), span)?;
+            let mut out = Vec::with_capacity(len);
+            for (index, item) in items.into_iter().enumerate() {
+                if index % 256 == 0 {
+                    engine.checkpoint(span)?;
+                }
                 out.push(engine.call_value(func, vec![item], span)?);
                 if out.len() % 256 == 0 {
-                    engine
-                        .check_memory_hint(out.capacity() * std::mem::size_of::<Value>(), span)?;
+                    engine.check_memory_hint(
+                        out.capacity().saturating_mul(std::mem::size_of::<Value>()),
+                        span,
+                    )?;
                 }
             }
             Ok(engine.make_list(out))
@@ -493,15 +609,22 @@ fn filter(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
     let func = &args[0];
     match &args[1] {
         Value::List(obj) => {
-            let items = obj.items.borrow().clone();
+            // Progressive snapshot (budgeted) preserves snapshot semantics.
+            let items = engine.snapshot_budgeted(obj, span)?;
+            let len = items.len();
+            // Conservative: filter may keep all elements.
+            engine.check_memory_hint(len.saturating_mul(std::mem::size_of::<Value>()), span)?;
             let mut out = Vec::new();
-            for item in items {
+            for (index, item) in items.into_iter().enumerate() {
+                if index % 256 == 0 {
+                    engine.checkpoint(span)?;
+                }
                 let keep = engine.call_value(func, vec![item.clone()], span)?;
                 if bool_arg(&keep, span)? {
                     out.push(item);
                     if out.len() % 256 == 0 {
                         engine.check_memory_hint(
-                            out.capacity() * std::mem::size_of::<Value>(),
+                            out.capacity().saturating_mul(std::mem::size_of::<Value>()),
                             span,
                         )?;
                     }
@@ -551,39 +674,80 @@ fn group_by(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     let mut iter = engine.iterate(&args[0])?;
     let func = &args[1];
     let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
+    let mut groups_bytes = 0usize;
     while let Some(item) = engine.next_item(&mut iter)? {
         engine.checkpoint(span)?;
         let key = engine.call_value(func, vec![item.clone()], span)?;
         let mut found = false;
-        for (existing, bucket) in groups.iter_mut() {
+        for (gi, (existing, bucket)) in groups.iter_mut().enumerate() {
+            if gi % 256 == 0 {
+                engine.checkpoint(span)?;
+            }
             if engine.key_identical(&key, existing) {
                 bucket.push(item.clone());
+                let bucket_bytes = bucket
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Value>());
+                if bucket.len() % 256 == 0 {
+                    engine.check_memory_hint(groups_bytes.saturating_add(bucket_bytes), span)?;
+                }
                 found = true;
                 break;
             }
         }
         if !found {
             groups.push((key, vec![item]));
+            let new_bytes = groups
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(Value, Vec<Value>)>());
+            if new_bytes > groups_bytes {
+                groups_bytes = new_bytes;
+                engine.check_memory_hint(groups_bytes, span)?;
+            }
         }
     }
     let mut entries = Vec::with_capacity(groups.len());
-    for (key, bucket) in groups {
+    engine.check_memory_hint(
+        groups
+            .len()
+            .saturating_mul(std::mem::size_of::<(Value, Value)>()),
+        span,
+    )?;
+    for (index, (key, bucket)) in groups.into_iter().enumerate() {
+        if index % 256 == 0 {
+            engine.checkpoint(span)?;
+        }
         entries.push((key, engine.make_list(bucket)));
     }
+    // Keys are already distinct by construction above; make_dict_at validates keys and
+    // re-scans for duplicates (quadratic). This is a known residual scan on this path.
     engine.make_dict_at(entries, span)
 }
 
 fn keys(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::Dict(obj) => {
-            let keys: Vec<Value> = obj
-                .entries
-                .borrow()
-                .iter()
-                .map(|(key, _)| key.clone())
-                .collect();
-            engine.check_memory_hint(keys.capacity() * std::mem::size_of::<Value>(), span)?;
-            Ok(engine.make_list(keys))
+            let len = obj.entries().borrow().len();
+            engine.check_memory_hint(len.saturating_mul(std::mem::size_of::<Value>()), span)?;
+            let mut out = Vec::with_capacity(len);
+            for index in 0..len {
+                let key = {
+                    let entries = obj.entries().borrow();
+                    entries.get(index).map(|(k, _)| k.clone())
+                };
+                let Some(key) = key else {
+                    break;
+                };
+                out.push(key);
+                if out.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(
+                        out.capacity().saturating_mul(std::mem::size_of::<Value>()),
+                        span,
+                    )?;
+                }
+            }
+            Ok(engine.make_list(out))
         }
         other => Err(type_error(span, "a dict", other.type_name())),
     }
@@ -592,14 +756,27 @@ fn keys(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
 fn values(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::Dict(obj) => {
-            let values: Vec<Value> = obj
-                .entries
-                .borrow()
-                .iter()
-                .map(|(_, value)| value.clone())
-                .collect();
-            engine.check_memory_hint(values.capacity() * std::mem::size_of::<Value>(), span)?;
-            Ok(engine.make_list(values))
+            let len = obj.entries().borrow().len();
+            engine.check_memory_hint(len.saturating_mul(std::mem::size_of::<Value>()), span)?;
+            let mut out = Vec::with_capacity(len);
+            for index in 0..len {
+                let value = {
+                    let entries = obj.entries().borrow();
+                    entries.get(index).map(|(_, v)| v.clone())
+                };
+                let Some(value) = value else {
+                    break;
+                };
+                out.push(value);
+                if out.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(
+                        out.capacity().saturating_mul(std::mem::size_of::<Value>()),
+                        span,
+                    )?;
+                }
+            }
+            Ok(engine.make_list(out))
         }
         other => Err(type_error(span, "a dict", other.type_name())),
     }
@@ -608,7 +785,7 @@ fn values(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
 fn items(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::Dict(obj) => {
-            let entries = obj.entries.borrow().clone();
+            let entries = obj.entries().borrow().clone();
             let mut out = Vec::with_capacity(entries.len());
             for (index, (key, value)) in entries.into_iter().enumerate() {
                 if index > 0 && index % 256 == 0 {
@@ -641,28 +818,55 @@ fn copy(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     let root = args[0].ptr_id();
     match &args[0] {
         Value::List(obj) => {
+            let len = obj.items().borrow().len();
+            engine.check_memory_hint(len.saturating_mul(std::mem::size_of::<Value>()), span)?;
             let new = engine.make_list(Vec::new());
-            let items = obj.items.borrow().clone();
-            let copied: Vec<Value> = items
-                .into_iter()
-                .map(|item| {
-                    if item.ptr_id() == root && matches!(item, Value::List(_)) {
-                        new.clone()
-                    } else {
-                        item
-                    }
-                })
-                .collect();
+            let mut copied = Vec::with_capacity(len);
+            for index in 0..len {
+                let item = {
+                    let items = obj.items().borrow();
+                    items.get(index).cloned()
+                };
+                let Some(item) = item else {
+                    break;
+                };
+                let item = if item.ptr_id() == root && matches!(item, Value::List(_)) {
+                    new.clone()
+                } else {
+                    item
+                };
+                copied.push(item);
+                if copied.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(
+                        copied
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<Value>()),
+                        span,
+                    )?;
+                }
+            }
             if let Value::List(new_obj) = &new {
-                *new_obj.items.borrow_mut() = copied;
+                *new_obj.items().borrow_mut() = copied;
             }
             Ok(new)
         }
         Value::Dict(obj) => {
+            let len = obj.entries().borrow().len();
+            engine.check_memory_hint(
+                len.saturating_mul(std::mem::size_of::<(Value, Value)>()),
+                span,
+            )?;
             let new = engine.make_dict(Vec::new())?;
-            let entries = obj.entries.borrow().clone();
-            let mut copied = Vec::with_capacity(entries.len());
-            for (key, value) in entries {
+            let mut copied = Vec::with_capacity(len);
+            for index in 0..len {
+                let entry = {
+                    let entries = obj.entries().borrow();
+                    entries.get(index).cloned()
+                };
+                let Some((key, value)) = entry else {
+                    break;
+                };
                 let key = if key.ptr_id() == root && matches!(key, Value::Dict(_)) {
                     new.clone()
                 } else {
@@ -674,9 +878,18 @@ fn copy(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
                     value
                 };
                 copied.push((key, value));
+                if copied.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(
+                        copied
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<(Value, Value)>()),
+                        span,
+                    )?;
+                }
             }
             if let Value::Dict(new_obj) = &new {
-                *new_obj.entries.borrow_mut() = copied;
+                *new_obj.entries().borrow_mut() = copied;
             }
             Ok(new)
         }
@@ -696,11 +909,56 @@ fn append(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
 fn concat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match (&args[0], &args[1]) {
         (Value::List(a), Value::List(b)) => {
-            let mut items = a.items.borrow().clone();
-            items.extend(b.items.borrow().iter().cloned());
+            let a_len = a.items().borrow().len();
+            let b_len = b.items().borrow().len();
+            let total = a_len.saturating_add(b_len);
+            engine.check_memory_hint(total.saturating_mul(std::mem::size_of::<Value>()), span)?;
+            let mut items = Vec::with_capacity(total);
+            for index in 0..a_len {
+                let item = {
+                    let a_items = a.items().borrow();
+                    a_items.get(index).cloned()
+                };
+                let Some(item) = item else {
+                    break;
+                };
+                items.push(item);
+                if items.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(
+                        items
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<Value>()),
+                        span,
+                    )?;
+                }
+            }
+            for index in 0..b_len {
+                let item = {
+                    let b_items = b.items().borrow();
+                    b_items.get(index).cloned()
+                };
+                let Some(item) = item else {
+                    break;
+                };
+                items.push(item);
+                if items.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(
+                        items
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<Value>()),
+                        span,
+                    )?;
+                }
+            }
             Ok(engine.make_list(items))
         }
-        (Value::Str(a), Value::Str(b)) => Ok(Value::str(format!("{}{}", a.text, b.text))),
+        (Value::Str(a), Value::Str(b)) => {
+            let total = a.text.len().saturating_add(b.text.len());
+            engine.check_memory_hint(total, span)?;
+            engine.make_str_checked(format!("{}{}", a.text, b.text), span)
+        }
         (a, b) => Err(type_error(
             span,
             "two lists or two strings",
@@ -713,12 +971,13 @@ fn concat(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
 // Conversions and strings
 // ---------------------------------------------------------------------------
 
-fn type_of(_engine: &mut Engine, args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(args[0].type_name()))
+fn type_of(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.make_str_checked(args[0].type_name(), span)
 }
 
-fn str_of(engine: &mut Engine, args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(engine.format_value(&args[0])?))
+fn str_of(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let s = engine.format_value(&args[0])?;
+    engine.make_str_checked(s, span)
 }
 
 fn truncate_float(value: f64, span: Span) -> Result<i64, Diagnostic> {
@@ -822,16 +1081,25 @@ fn string_arg(value: &Value, span: Span) -> Result<&str, Diagnostic> {
     }
 }
 
-fn upper(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(string_arg(&args[0], span)?.to_uppercase()))
+fn upper(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let s = string_arg(&args[0], span)?;
+    engine.checkpoint(span)?;
+    engine.check_memory_hint(s.len(), span)?;
+    engine.make_str_checked(s.to_uppercase(), span)
 }
 
-fn lower(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(string_arg(&args[0], span)?.to_lowercase()))
+fn lower(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let s = string_arg(&args[0], span)?;
+    engine.checkpoint(span)?;
+    engine.check_memory_hint(s.len(), span)?;
+    engine.make_str_checked(s.to_lowercase(), span)
 }
 
-fn trim(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(string_arg(&args[0], span)?.trim()))
+fn trim(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let s = string_arg(&args[0], span)?;
+    engine.checkpoint(span)?;
+    engine.check_memory_hint(s.len(), span)?;
+    engine.make_str_checked(s.trim(), span)
 }
 
 fn split(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -842,7 +1110,7 @@ fn split(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
     }
     let mut parts = Vec::new();
     for part in text.split(separator) {
-        parts.push(Value::str(part));
+        parts.push(engine.make_str_checked(part, span)?);
         if parts.len() % 256 == 0 {
             engine.checkpoint(span)?;
             engine.check_memory_hint(parts.capacity() * std::mem::size_of::<Value>(), span)?;
@@ -881,18 +1149,18 @@ fn join(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
     engine.check_temporary_memory(span)?;
     let joined = parts.join(separator);
     std::mem::drop(guard);
-    engine.check_memory_hint(joined.len(), span)?;
-    Ok(Value::str(joined))
+    engine.make_str_checked(joined, span)
 }
 
 fn contains(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::Str(text) => {
             let needle = string_arg(&args[1], span)?;
+            engine.checkpoint(span)?;
             Ok(Value::Bool(text.text.contains(needle)))
         }
         Value::List(obj) => {
-            let items = obj.items.borrow().clone();
+            let items = obj.items().borrow().clone();
             for item in items {
                 if engine.values_equal(&args[1], &item, span)? {
                     return Ok(Value::Bool(true));
@@ -922,7 +1190,7 @@ fn copy_result(engine: &mut Engine, text: &str, span: Span) -> Result<Value, Dia
             engine.checkpoint(span)?;
         }
     }
-    Ok(Value::str(out))
+    engine.make_str_checked(out, span)
 }
 
 fn trim_start(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -1026,7 +1294,7 @@ fn basename(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
 fn dirname(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let text = string_arg(&args[0], span)?;
     if text.is_empty() {
-        return Ok(Value::str("."));
+        return engine.make_str_checked(".", span);
     }
     let bytes = text.as_bytes();
     let mut work = 0usize;
@@ -1103,7 +1371,7 @@ fn join_path(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, D
             charge(engine, &mut work, c.len_utf8(), span)?;
         }
     }
-    Ok(Value::str(out))
+    engine.make_str_checked(out, span)
 }
 
 fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -1261,7 +1529,9 @@ fn replace(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
         .and_then(|size| size.checked_add(added))
         .ok_or_else(|| err(codes::OVERFLOW, "replace result size overflows", span))?;
     engine.check_memory_hint(estimated, span)?;
-    Ok(Value::str(text.replace(from, to)))
+    let out = text.replace(from, to);
+    engine.check_memory_hint(out.len(), span)?;
+    engine.make_str_checked(out, span)
 }
 
 // ---------------------------------------------------------------------------
@@ -1485,8 +1755,7 @@ fn lines(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
 fn read(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let path = string_arg(&args[0], span)?;
     let text = engine.host_read_file(path, span)?;
-    engine.check_memory_hint(text.len(), span)?;
-    Ok(Value::str(text))
+    engine.make_str_checked(text, span)
 }
 
 fn write(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -1504,17 +1773,21 @@ fn list_dir(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
         .map(|entry| entry.len().saturating_add(std::mem::size_of::<String>()))
         .sum::<usize>();
     engine.check_memory_hint(total, span)?;
-    let values = entries.into_iter().map(Value::str).collect();
+    let mut values = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.into_iter().enumerate() {
+        if i % 256 == 0 {
+            engine.checkpoint(span)?;
+            engine.check_temporary_memory(span)?;
+        }
+        values.push(engine.make_str_checked(entry, span)?);
+    }
     Ok(engine.make_list(values))
 }
 
 fn env(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let name = string_arg(&args[0], span)?;
     match engine.host_env_var(name, span)? {
-        Some(value) => {
-            engine.check_memory_hint(value.len(), span)?;
-            Ok(Value::str(value))
-        }
+        Some(value) => engine.make_str_checked(value, span),
         None => Err(err(
             codes::ENV,
             format!("environment variable `{name}` is not set"),
@@ -1523,12 +1796,52 @@ fn env(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
     }
 }
 
+fn process_output_to_value(
+    engine: &mut Engine,
+    output: zyq_core::host::ProcessOutput,
+    span: Span,
+) -> Result<Value, Diagnostic> {
+    engine.check_memory_hint(output.out.len().saturating_add(output.err.len()), span)?;
+    let mut entries = Vec::new();
+    match (output.code, output.signal) {
+        (Some(code), _) => entries.push((engine.make_str_checked("code", span)?, Value::Int(code))),
+        (None, Some(signal)) => {
+            entries.push((engine.make_str_checked("code", span)?, Value::None));
+            entries.push((engine.make_str_checked("signal", span)?, Value::Int(signal)));
+        }
+        (None, None) => entries.push((engine.make_str_checked("code", span)?, Value::None)),
+    }
+    entries.push((
+        engine.make_str_checked("out", span)?,
+        engine.make_str_checked(output.out, span)?,
+    ));
+    entries.push((
+        engine.make_str_checked("err", span)?,
+        engine.make_str_checked(output.err, span)?,
+    ));
+    if output.truncated {
+        entries.push((
+            engine.make_str_checked("truncated", span)?,
+            Value::Bool(true),
+        ));
+    }
+    engine.make_dict(entries)
+}
+
 fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let argv_values = collect(engine, &args[0], span)?;
     let mut argv = Vec::with_capacity(argv_values.len());
+    let mut total = 0usize;
     for value in argv_values {
         match value {
-            Value::Str(text) => argv.push(text.text.clone()),
+            Value::Str(text) => {
+                total = total.saturating_add(text.text.len());
+                if argv.len() % 256 == 0 {
+                    engine.checkpoint(span)?;
+                    engine.check_memory_hint(total, span)?;
+                }
+                argv.push(text.text.clone());
+            }
             other => {
                 return Err(type_error(span, "a list of strings", other.type_name()));
             }
@@ -1537,23 +1850,9 @@ fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnos
     if argv.is_empty() {
         return Err(err(codes::TYPE, "run requires a non-empty argv", span));
     }
+    engine.check_memory_hint(total, span)?;
     let output = engine.host_run_process(&argv, span)?;
-    engine.check_memory_hint(output.out.len().saturating_add(output.err.len()), span)?;
-    let mut entries = Vec::new();
-    match (output.code, output.signal) {
-        (Some(code), _) => entries.push((Value::str("code"), Value::Int(code))),
-        (None, Some(signal)) => {
-            entries.push((Value::str("code"), Value::None));
-            entries.push((Value::str("signal"), Value::Int(signal)));
-        }
-        (None, None) => entries.push((Value::str("code"), Value::None)),
-    }
-    entries.push((Value::str("out"), Value::str(output.out)));
-    entries.push((Value::str("err"), Value::str(output.err)));
-    if output.truncated {
-        entries.push((Value::str("truncated"), Value::Bool(true)));
-    }
-    engine.make_dict(entries)
+    process_output_to_value(engine, output, span)
 }
 
 fn exit(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

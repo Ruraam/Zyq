@@ -53,13 +53,42 @@ pub trait Output {
 }
 
 /// In-memory output, useful for tests and embedding.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct BufferOutput {
     pub lines: Rc<RefCell<Vec<String>>>,
+    pub bytes: Rc<Cell<usize>>,
+    pub limit: Rc<Cell<Option<usize>>>,
+}
+
+impl BufferOutput {
+    pub fn with_limit(limit: usize) -> Self {
+        let out = Self::default();
+        out.limit.set(Some(limit));
+        out
+    }
+
+    pub fn set_limit(&self, limit: Option<usize>) {
+        self.limit.set(limit);
+    }
 }
 
 impl Output for BufferOutput {
     fn line(&mut self, text: &str) -> Result<(), Diagnostic> {
+        let next = self
+            .bytes
+            .get()
+            .saturating_add(text.len())
+            .saturating_add(1);
+        if let Some(limit) = self.limit.get() {
+            if next > limit {
+                return Err(runtime_error(
+                    crate::diagnostic::codes::MEMORY,
+                    format!("output buffer limit exceeded (approximate): {next} > {limit} bytes"),
+                    crate::span::Span::default(),
+                ));
+            }
+        }
+        self.bytes.set(next);
         self.lines.borrow_mut().push(text.to_string());
         Ok(())
     }
@@ -241,10 +270,10 @@ impl Drop for Iter {
     fn drop(&mut self) {
         match &self.inner {
             IterInner::List { obj, .. } => {
-                obj.iterating.set(obj.iterating.get().saturating_sub(1));
+                obj.iterating().set(obj.iterating().get().saturating_sub(1));
             }
             IterInner::Dict { obj, .. } => {
-                obj.iterating.set(obj.iterating.get().saturating_sub(1));
+                obj.iterating().set(obj.iterating().get().saturating_sub(1));
             }
             _ => {}
         }
@@ -259,6 +288,7 @@ pub struct Engine {
     globals: EnvRef,
     arena: Arena,
     output: Box<dyn Output>,
+    buffer_output: Option<BufferOutput>,
     buffer: Rc<RefCell<Vec<String>>>,
     call_depth: usize,
     max_call_depth: usize,
@@ -294,13 +324,13 @@ impl Drop for Engine {
 
 impl Engine {
     pub fn new() -> Self {
-        let buffer = Rc::new(RefCell::new(Vec::new()));
+        let buffer_output = BufferOutput::default();
+        let buffer = buffer_output.lines.clone();
         Self {
             globals: new_env(None),
             arena: Arena::new(),
-            output: Box::new(BufferOutput {
-                lines: buffer.clone(),
-            }),
+            output: Box::new(buffer_output.clone()),
+            buffer_output: Some(buffer_output),
             buffer,
             call_depth: 0,
             max_call_depth: DEFAULT_MAX_CALL_DEPTH,
@@ -325,6 +355,7 @@ impl Engine {
 
     pub fn set_output(&mut self, output: Box<dyn Output>) {
         self.output = output;
+        self.buffer_output = None;
     }
 
     pub fn emitted_lines(&self) -> Vec<String> {
@@ -564,8 +595,33 @@ impl Engine {
         span: Span,
     ) -> Result<ProcessOutput, Diagnostic> {
         self.require_capability(Capability::Process, span)?;
+        if let Some(diag) = self.budget_interrupt() {
+            return Err(diag.localize(span));
+        }
+        let fuel = self.fuel;
+        let deadline = self.deadline;
+        let mut cancel = || {
+            if matches!(fuel, Some(0)) {
+                return Some(runtime_error(
+                    codes::FUEL,
+                    "fuel exhausted",
+                    Span::default(),
+                ));
+            }
+            if let Some(deadline) = deadline {
+                if Instant::now() >= deadline {
+                    return Some(runtime_error(
+                        codes::DEADLINE,
+                        "deadline exceeded",
+                        Span::default(),
+                    ));
+                }
+            }
+            None
+        };
         let host = self.host_mut(span)?;
-        host.run_process(argv).map_err(|d| d.localize(span))
+        host.run_process_cancellable(argv, &mut cancel)
+            .map_err(|d| d.localize(span))
     }
 
     pub fn register_native(
@@ -705,6 +761,9 @@ impl Engine {
 
     pub fn set_memory_limit(&mut self, bytes: Option<usize>) {
         self.memory_limit = bytes;
+        if let Some(out) = &self.buffer_output {
+            out.set_limit(bytes);
+        }
     }
 
     pub fn steps(&self) -> u64 {
@@ -714,6 +773,27 @@ impl Engine {
     /// Cooperative budget checkpoint for native library loops.
     pub fn checkpoint(&mut self, span: Span) -> Result<(), Diagnostic> {
         self.tick(span)
+    }
+
+    /// Read-only budget probe (no fuel consumption). Used for cancellable host calls.
+    pub fn budget_interrupt(&self) -> Option<Diagnostic> {
+        if matches!(self.fuel, Some(0)) {
+            return Some(runtime_error(
+                codes::FUEL,
+                "fuel exhausted",
+                Span::default(),
+            ));
+        }
+        if let Some(deadline) = self.deadline {
+            if Instant::now() >= deadline {
+                return Some(runtime_error(
+                    codes::DEADLINE,
+                    "deadline exceeded",
+                    Span::default(),
+                ));
+            }
+        }
+        None
     }
 
     /// Cooperative budget check. Blocking native calls are not preempted.

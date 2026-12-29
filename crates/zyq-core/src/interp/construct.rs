@@ -3,16 +3,33 @@ use super::*;
 
 impl Engine {
     pub fn alloc_list(&mut self, items: Vec<Value>) -> Value {
-        let obj = Rc::new(ListObj {
-            items: RefCell::new(items),
-            iterating: std::cell::Cell::new(0),
-        });
+        let obj = Rc::new(ListObj::new(items));
         self.arena.register(&obj);
         Value::List(obj)
     }
 
     pub fn make_list(&mut self, items: Vec<Value>) -> Value {
         self.alloc_list(items)
+    }
+
+    pub fn make_str(&mut self, text: impl Into<String>) -> Value {
+        let text = text.into();
+        let s = Rc::new(StrVal::new(text));
+        self.arena.register(&s);
+        Value::Str(s)
+    }
+
+    pub fn make_str_checked(
+        &mut self,
+        text: impl Into<String>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let text = text.into();
+        self.check_memory_hint(text.len(), span)?;
+        let s = Rc::new(StrVal::new(text));
+        self.arena.register(&s);
+        self.check_memory(span)?;
+        Ok(Value::Str(s))
     }
 
     pub fn make_dict(&mut self, entries: Vec<(Value, Value)>) -> Result<Value, Diagnostic> {
@@ -28,19 +45,17 @@ impl Engine {
         self.arena.register(&obj);
         for (key, value) in entries {
             self.validate_key(&key, span)?;
-            let snapshot = obj.entries.borrow().clone();
-            let mut position = None;
-            for (i, (candidate, _)) in snapshot.iter().enumerate() {
-                if key_identical(&key, candidate) {
-                    position = Some(i);
-                    break;
-                }
-            }
+            let position = {
+                let entries_ref = obj.entries().borrow();
+                entries_ref
+                    .iter()
+                    .position(|(candidate, _)| key_identical(&key, candidate))
+            };
             match position {
                 Some(i) => {
-                    obj.entries.borrow_mut()[i].1 = value;
+                    obj.entries().borrow_mut()[i].1 = value;
                 }
-                None => obj.entries.borrow_mut().push((key, value)),
+                None => obj.entries().borrow_mut().push((key, value)),
             }
         }
         Ok(Value::Dict(obj))
@@ -52,7 +67,7 @@ impl Engine {
     pub fn make_dict_distinct(&mut self, entries: Vec<(Value, Value)>) -> Value {
         let obj = Rc::new(DictObj::default());
         self.arena.register(&obj);
-        *obj.entries.borrow_mut() = entries;
+        *obj.entries().borrow_mut() = entries;
         Value::Dict(obj)
     }
 

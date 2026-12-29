@@ -24,29 +24,113 @@ impl StrVal {
     }
 }
 
+impl Clearable for StrVal {
+    fn clear_contents(&self) {
+        // String contents are immutable; dropping references releases them.
+    }
+
+    fn heap_size(&self) -> usize {
+        std::mem::size_of::<StrVal>() + self.text.capacity()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ListObj {
-    pub items: RefCell<Vec<Value>>,
+    items: RefCell<Vec<Value>>,
     /// Number of active iterations over this list (mutation guard).
-    pub iterating: Cell<usize>,
+    iterating: Cell<usize>,
+}
+
+impl ListObj {
+    pub fn new(items: Vec<Value>) -> Self {
+        Self {
+            items: RefCell::new(items),
+            iterating: Cell::new(0),
+        }
+    }
+    pub fn items(&self) -> &RefCell<Vec<Value>> {
+        &self.items
+    }
+    pub fn iterating(&self) -> &Cell<usize> {
+        &self.iterating
+    }
+    pub fn len(&self) -> usize {
+        self.items().borrow().len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn snapshot(&self) -> Vec<Value> {
+        self.items().borrow().clone()
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct DictObj {
-    pub entries: RefCell<Vec<(Value, Value)>>,
-    pub iterating: Cell<usize>,
+    entries: RefCell<Vec<(Value, Value)>>,
+    iterating: Cell<usize>,
+}
+
+impl DictObj {
+    pub fn new(entries: Vec<(Value, Value)>) -> Self {
+        Self {
+            entries: RefCell::new(entries),
+            iterating: Cell::new(0),
+        }
+    }
+    pub fn entries(&self) -> &RefCell<Vec<(Value, Value)>> {
+        &self.entries
+    }
+    pub fn iterating(&self) -> &Cell<usize> {
+        &self.iterating
+    }
+    pub fn len(&self) -> usize {
+        self.entries().borrow().len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn snapshot(&self) -> Vec<(Value, Value)> {
+        self.entries().borrow().clone()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RangeVal {
-    pub start: i64,
-    pub end: i64,
+    start: i64,
+    end: i64,
     /// Unsigned step magnitude, always > 0.
-    pub step: u64,
-    pub ascending: bool,
+    step: u64,
+    ascending: bool,
 }
 
 impl RangeVal {
+    /// Creates a validated range (`step` must be > 0).
+    pub fn new(start: i64, end: i64, step: u64, ascending: bool) -> Option<Self> {
+        if step == 0 {
+            return None;
+        }
+        Some(Self {
+            start,
+            end,
+            step,
+            ascending,
+        })
+    }
+
+    pub fn start(&self) -> i64 {
+        self.start
+    }
+    pub fn end(&self) -> i64 {
+        self.end
+    }
+    pub fn step(&self) -> u64 {
+        self.step
+    }
+    pub fn ascending(&self) -> bool {
+        self.ascending
+    }
+
     pub fn len_u128(&self) -> u128 {
         if self.step == 0 {
             return 0;
@@ -122,6 +206,9 @@ impl RangeVal {
     }
 
     pub fn contains(&self, value: i64) -> bool {
+        if self.step == 0 {
+            return false;
+        }
         let diff = value as i128 - self.start as i128;
         if self.ascending {
             if diff < 0 {
@@ -130,12 +217,13 @@ impl RangeVal {
         } else if diff > 0 {
             return false;
         }
-        let diff = diff.abs();
-        if diff % self.step as i128 != 0 {
+        let diff = diff.unsigned_abs();
+        let step = self.step as u128;
+        if diff % step != 0 {
             return false;
         }
-        let index = diff / self.step as i128;
-        index < self.len_u128() as i128
+        let index = diff / step;
+        index < self.len_u128()
     }
 
     pub fn display(&self) -> String {
@@ -197,10 +285,10 @@ pub struct SeqVal {
 
 /// One-shot shared stream handle. Every alias advances the same source.
 pub struct StreamCore {
-    pub kind: RefCell<StreamKind>,
-    pub pulling: Cell<bool>,
-    pub failed: Cell<bool>,
-    pub span: Span,
+    kind: RefCell<StreamKind>,
+    pulling: Cell<bool>,
+    failed: Cell<bool>,
+    span: Span,
 }
 
 pub enum StreamKind {
@@ -250,6 +338,19 @@ impl StreamCore {
             failed: Cell::new(false),
             span,
         })
+    }
+
+    pub fn span(&self) -> Span {
+        self.span
+    }
+    pub(crate) fn kind(&self) -> &RefCell<StreamKind> {
+        &self.kind
+    }
+    pub(crate) fn pulling(&self) -> &Cell<bool> {
+        &self.pulling
+    }
+    pub(crate) fn failed(&self) -> &Cell<bool> {
+        &self.failed
     }
 }
 
@@ -393,7 +494,7 @@ impl Value {
 
 impl Clearable for ListObj {
     fn clear_contents(&self) {
-        if let Ok(mut items) = self.items.try_borrow_mut() {
+        if let Ok(mut items) = self.items().try_borrow_mut() {
             items.clear();
         }
     }
@@ -408,7 +509,7 @@ impl Clearable for ListObj {
 
 impl Clearable for DictObj {
     fn clear_contents(&self) {
-        if let Ok(mut entries) = self.entries.try_borrow_mut() {
+        if let Ok(mut entries) = self.entries().try_borrow_mut() {
             entries.clear();
         }
     }
@@ -461,5 +562,38 @@ impl Clearable for StreamCore {
             }
         }
         size
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RangeVal;
+
+    #[test]
+    fn range_contains_step_zero_is_safe() {
+        let r = RangeVal {
+            start: 1,
+            end: 10,
+            step: 0,
+            ascending: true,
+        };
+        assert!(!r.contains(1));
+        assert!(!r.contains(0));
+    }
+
+    #[test]
+    fn range_new_rejects_zero_step() {
+        assert!(RangeVal::new(1, 10, 0, true).is_none());
+        assert!(RangeVal::new(1, 10, 1, true).is_some());
+    }
+
+    #[test]
+    fn list_dict_constructors_preserve_contents() {
+        let list = super::ListObj::new(vec![super::Value::Int(1), super::Value::Int(2)]);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.snapshot().len(), 2);
+        let dict = super::DictObj::new(vec![(super::Value::str("a"), super::Value::Int(1))]);
+        assert_eq!(dict.len(), 1);
+        assert_eq!(dict.snapshot().len(), 1);
     }
 }
