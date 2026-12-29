@@ -14,7 +14,7 @@ parse_stat(line)={
     if len(comm_tail)>0 {
         comm=join([comm,")",join(comm_tail,")")],"")
     }
-    fields=filter(split(trim(last(parts))," "),(_!=""))
+    fields=filter((_!=""),split(trim(last(parts))," "))
     if len(fields)<13 { return none }
     user_ticks=int(fields[11]) ?? none
     system_ticks=int(fields[12]) ?? none
@@ -31,7 +31,7 @@ parse_rss(status_text)={
     rss=none
     line: split(status_text,"\n") {
         normalized=replace(trim(line),"\t"," ")
-        fields=filter(split(normalized," "),(_!=""))
+        fields=filter((_!=""),split(normalized," "))
         if len(fields)>1 and fields[0]=="VmRSS:" {
             rss=int(fields[1]) ?? none
         }
@@ -43,7 +43,7 @@ mem_kb(mem_lines,key)={
     found=0
     line: mem_lines {
         normalized=replace(trim(line),"\t"," ")
-        fields=filter(split(normalized," "),(_!=""))
+        fields=filter((_!=""),split(normalized," "))
         if len(fields)>1 and fields[0]==join([key,":"],"") {
             found=int(fields[1]) ?? 0
         }
@@ -125,7 +125,7 @@ if help {
             break
         }
     }
-    cpu_fields=filter(split(trim(cpu_line)," "),(_!=""))
+    cpu_fields=filter((_!=""),split(trim(cpu_line)," "))
     cpu_total=0
     cpu_idle=0
     cpu_iowait=0
@@ -152,7 +152,7 @@ if help {
     swap_total=mem_kb(mem_lines,"SwapTotal")
     swap_free=mem_kb(mem_lines,"SwapFree")
 
-    load_fields=filter(split(trim(read("/proc/loadavg") ?? "")," "),(_!=""))
+    load_fields=filter((_!=""),split(trim(read("/proc/loadavg") ?? "")," "))
     load1="n/a"
     load5="n/a"
     load15="n/a"
