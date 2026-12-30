@@ -20,7 +20,11 @@ pub fn capability_for(name: &str) -> Option<Capability> {
         "env" => Some(Capability::Env),
         "args" => Some(Capability::Args),
         "run" => Some(Capability::Process),
-        "terminal_info" | "terminal_write" | "terminal_session_begin" | "terminal_session_end" | "terminal_read" => Some(Capability::Terminal),
+        "terminal_info"
+        | "terminal_write"
+        | "terminal_session_begin"
+        | "terminal_session_end"
+        | "terminal_read" => Some(Capability::Terminal),
         _ => None,
     }
 }
@@ -1837,10 +1841,26 @@ fn process_output_to_value(
 fn terminal_info(engine: &mut Engine, _args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let info = engine.host_terminal_info(span)?;
     let mut entries = Vec::with_capacity(4);
-    entries.push((engine.make_str_checked("stdin_tty", span)?, Value::Bool(info.stdin_tty)));
-    entries.push((engine.make_str_checked("stdout_tty", span)?, Value::Bool(info.stdout_tty)));
-    entries.push((engine.make_str_checked("columns", span)?, info.columns.map(|v| Value::Int(v as i64)).unwrap_or(Value::None)));
-    entries.push((engine.make_str_checked("rows", span)?, info.rows.map(|v| Value::Int(v as i64)).unwrap_or(Value::None)));
+    entries.push((
+        engine.make_str_checked("stdin_tty", span)?,
+        Value::Bool(info.stdin_tty),
+    ));
+    entries.push((
+        engine.make_str_checked("stdout_tty", span)?,
+        Value::Bool(info.stdout_tty),
+    ));
+    entries.push((
+        engine.make_str_checked("columns", span)?,
+        info.columns
+            .map(|v| Value::Int(v as i64))
+            .unwrap_or(Value::None),
+    ));
+    entries.push((
+        engine.make_str_checked("rows", span)?,
+        info.rows
+            .map(|v| Value::Int(v as i64))
+            .unwrap_or(Value::None),
+    ));
     engine.make_dict(entries)
 }
 
@@ -1850,12 +1870,20 @@ fn terminal_write(engine: &mut Engine, args: &[Value], span: Span) -> Result<Val
     Ok(Value::None)
 }
 
-fn terminal_session_begin(engine: &mut Engine, _args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn terminal_session_begin(
+    engine: &mut Engine,
+    _args: &[Value],
+    span: Span,
+) -> Result<Value, Diagnostic> {
     engine.host_terminal_session_begin(span)?;
     Ok(Value::None)
 }
 
-fn terminal_session_end(engine: &mut Engine, _args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn terminal_session_end(
+    engine: &mut Engine,
+    _args: &[Value],
+    span: Span,
+) -> Result<Value, Diagnostic> {
     engine.host_terminal_session_end(span)?;
     Ok(Value::None)
 }
@@ -1863,7 +1891,12 @@ fn terminal_session_end(engine: &mut Engine, _args: &[Value], span: Span) -> Res
 fn terminal_read(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let timeout_ms = int_arg(&args[0], span)?;
     if !(0..=2_147_483_647).contains(&timeout_ms) {
-        return Err(err(codes::RANGE, "terminal_read timeout_ms must be between 0 and 2147483647", span).recoverable());
+        return Err(err(
+            codes::RANGE,
+            "terminal_read timeout_ms must be between 0 and 2147483647",
+            span,
+        )
+        .recoverable());
     }
     match engine.host_terminal_read(timeout_ms as u32, span)? {
         Some(token) => engine.make_str_checked(token, span),
