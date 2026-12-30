@@ -117,7 +117,7 @@ fn sigint_during_read_restores_termios_and_kills_by_signal() {
     let script = std::env::temp_dir().join("zyq-pty-sigint.zyq");
     std::fs::write(
         &script,
-        "terminal_session_begin()\n> terminal_read(10000)\n",
+        "terminal_session_begin()\nterminal_write(\"ZYQ_SESSION_READY\")\n> terminal_read(10000)\n",
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_zyq"))
@@ -128,7 +128,7 @@ fn sigint_during_read_restores_termios_and_kills_by_signal() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    wait_for_marker(&mut child, &mut master_file, b"ZYQ_SESSION_READY");
     unsafe {
         libc::kill(child.id() as i32, libc::SIGINT);
     }
@@ -136,8 +136,7 @@ fn sigint_during_read_restores_termios_and_kills_by_signal() {
     assert_eq!(status.signal(), Some(libc::SIGINT));
     let mut after: libc::termios = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::tcgetattr(slave_fd, &mut after) }, 0);
-    assert_eq!(before.c_lflag, after.c_lflag);
-    assert_eq!(before.c_iflag, after.c_iflag);
+    assert_termios_equal(&before, &after);
 }
 
 fn spawn_pty(
@@ -184,27 +183,93 @@ fn spawn_pty(
     (child, master_file, slave, before)
 }
 
+fn assert_termios_equal(before: &libc::termios, after: &libc::termios) {
+    assert_eq!(before.c_iflag, after.c_iflag, "c_iflag");
+    assert_eq!(before.c_oflag, after.c_oflag, "c_oflag");
+    assert_eq!(before.c_cflag, after.c_cflag, "c_cflag");
+    assert_eq!(before.c_lflag, after.c_lflag, "c_lflag");
+    assert_eq!(before.c_line, after.c_line, "c_line");
+    assert_eq!(before.c_cc, after.c_cc, "c_cc");
+    assert_eq!(before.c_ispeed, after.c_ispeed, "c_ispeed");
+    assert_eq!(before.c_ospeed, after.c_ospeed, "c_ospeed");
+}
+
+/// Wait until the child has entered its terminal session and emitted a marker.
+/// This replaces timing-based sleeps that could signal before raw mode is set.
+fn wait_for_marker(child: &mut std::process::Child, master: &mut std::fs::File, marker: &[u8]) {
+    use std::os::unix::io::AsRawFd;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut output = Vec::new();
+    while !output.windows(marker.len()).any(|window| window == marker) {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "timed out waiting for PTY marker {:?}",
+                String::from_utf8_lossy(marker)
+            );
+        }
+        let mut pfd = libc::pollfd {
+            fd: master.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 100) };
+        if rc < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("poll on PTY master failed: {error}");
+        }
+        if rc > 0 && pfd.revents & libc::POLLIN != 0 {
+            let mut chunk = [0u8; 128];
+            match master.read(&mut chunk) {
+                Ok(0) => {
+                    let _ = child.wait();
+                    panic!("PTY closed before marker");
+                }
+                Ok(n) => output.extend_from_slice(&chunk[..n]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("read from PTY master failed: {error}");
+                }
+            }
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("child exited before PTY marker (status {status})");
+        }
+    }
+}
+
 #[test]
 fn exit_during_session_restores_termios() {
-    let (mut child, _master, slave, before) =
-        spawn_pty("terminal_session_begin()\nexit(3)\n", "zyq-pty-exit.zyq");
+    let (mut child, mut master, slave, before) = spawn_pty(
+        "terminal_session_begin()\nterminal_write(\"ZYQ_SESSION_READY\")\nexit(3)\n",
+        "zyq-pty-exit.zyq",
+    );
+    wait_for_marker(&mut child, &mut master, b"ZYQ_SESSION_READY");
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(3));
     let slave_fd = std::os::unix::io::AsRawFd::as_raw_fd(&slave);
     let mut after: libc::termios = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::tcgetattr(slave_fd, &mut after) }, 0);
-    assert_eq!(before.c_lflag, after.c_lflag);
-    assert_eq!(before.c_iflag, after.c_iflag);
+    assert_termios_equal(&before, &after);
 }
 
 #[test]
 fn sigterm_cpu_bound_restores_termios() {
     use std::os::unix::process::ExitStatusExt;
-    let (mut child, _master, slave, before) = spawn_pty(
-        "terminal_session_begin()\nx = 0\nwhile true { x = x + 1 }\n",
+    let (mut child, mut master, slave, before) = spawn_pty(
+        "terminal_session_begin()\nterminal_write(\"ZYQ_SESSION_READY\")\nx = 0\nwhile true { x = x + 1 }\n",
         "zyq-pty-cpu.zyq",
     );
-    std::thread::sleep(Duration::from_millis(600));
+    wait_for_marker(&mut child, &mut master, b"ZYQ_SESSION_READY");
     unsafe {
         libc::kill(child.id() as i32, libc::SIGTERM);
     }
@@ -213,6 +278,5 @@ fn sigterm_cpu_bound_restores_termios() {
     let slave_fd = std::os::unix::io::AsRawFd::as_raw_fd(&slave);
     let mut after: libc::termios = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::tcgetattr(slave_fd, &mut after) }, 0);
-    assert_eq!(before.c_lflag, after.c_lflag);
-    assert_eq!(before.c_iflag, after.c_iflag);
+    assert_termios_equal(&before, &after);
 }
