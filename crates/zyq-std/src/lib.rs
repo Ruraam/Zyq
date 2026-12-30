@@ -1840,30 +1840,30 @@ fn process_output_to_value(
 
 fn terminal_info(engine: &mut Engine, _args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let info = engine.host_terminal_info(span)?;
-    let mut entries = Vec::with_capacity(4);
-    entries.push((
-        engine.make_str_checked("stdin_tty", span)?,
-        Value::Bool(info.stdin_tty),
-    ));
-    entries.push((
-        engine.make_str_checked("stdout_tty", span)?,
-        Value::Bool(info.stdout_tty),
-    ));
-    entries.push((
-        engine.make_str_checked("columns", span)?,
-        info.columns
-            .map(|v| Value::Int(v as i64))
-            .unwrap_or(Value::None),
-    ));
-    entries.push((
-        engine.make_str_checked("rows", span)?,
-        info.rows
-            .map(|v| Value::Int(v as i64))
-            .unwrap_or(Value::None),
-    ));
+    let entries = vec![
+        (
+            engine.make_str_checked("stdin_tty", span)?,
+            Value::Bool(info.stdin_tty),
+        ),
+        (
+            engine.make_str_checked("stdout_tty", span)?,
+            Value::Bool(info.stdout_tty),
+        ),
+        (
+            engine.make_str_checked("columns", span)?,
+            info.columns
+                .map(|v| Value::Int(v as i64))
+                .unwrap_or(Value::None),
+        ),
+        (
+            engine.make_str_checked("rows", span)?,
+            info.rows
+                .map(|v| Value::Int(v as i64))
+                .unwrap_or(Value::None),
+        ),
+    ];
     engine.make_dict(entries)
 }
-
 fn terminal_write(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let text = string_arg(&args[0], span)?;
     engine.host_terminal_write(text, span)?;
