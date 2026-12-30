@@ -105,7 +105,7 @@ fn sigint_during_read_restores_termios_and_kills_by_signal() {
                 .into_owned(),
         )
     };
-    let master_file = unsafe { std::fs::File::from_raw_fd(master) };
+    let mut master_file = unsafe { std::fs::File::from_raw_fd(master) };
     let slave = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
