@@ -850,6 +850,13 @@ impl Engine {
         if self.memory_limit.is_some() && self.steps % 32 == 0 {
             self.check_memory(span)?;
         }
+        if self.steps % 1024 == 0 {
+            if let Some(host) = &mut self.host {
+                if let Some(diagnostic) = host.poll_interrupt() {
+                    return Err(diagnostic);
+                }
+            }
+        }
         Ok(())
     }
 

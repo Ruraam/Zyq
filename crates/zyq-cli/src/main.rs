@@ -1224,6 +1224,9 @@ fn run_program(options: RunOptions, max_depth: usize) -> Result<Option<String>, 
     }
     let outcome = engine.run(&options.source)?;
     if let Some(exit) = outcome.exit {
+        // Drop the engine (and its host/coordinator) so terminal
+        // restoration runs before process exit.
+        drop(engine);
         std::process::exit(exit.0);
     }
     if options.implicit_print {
@@ -1351,6 +1354,9 @@ impl Host for CliHost {
     }
     fn terminal_read(&mut self, timeout_ms: u32) -> Result<Option<String>, Diagnostic> {
         self.terminal.read(timeout_ms)
+    }
+    fn poll_interrupt(&mut self) -> Option<Diagnostic> {
+        self.terminal.poll_interrupt()
     }
 
     fn append_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic> {

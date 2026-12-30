@@ -95,6 +95,12 @@ pub trait Host {
         Err(unsupported_terminal("terminal_read"))
     }
 
+    /// Engine safe-point probe for pending host interruptions
+    /// (e.g. terminal signals). Default: none.
+    fn poll_interrupt(&mut self) -> Option<Diagnostic> {
+        None
+    }
+
     /// Appends without truncating (creation allowed). Not atomic.
     fn append_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic>;
     fn path_exists(&mut self, path: &str) -> Result<bool, Diagnostic>;

@@ -1,9 +1,8 @@
 //! Linux terminal session implementation (T2b + T2c signals).
 //! Handlers only write the signal number to a self-pipe; all
 //! restoration happens in normal context in the coordinator.
-//! Limitation: a CPU-bound script that never calls terminal_read
-//! defers termination handling until the next read (no engine
-//! safe-point hook in this tranche).
+//! Engine safe points poll pending signals every 1024 steps, so
+//! CPU-bound scripts also honour termination/job control.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -24,9 +23,12 @@ fn unsupported(message: &str) -> Diagnostic {
 mod imp {
     use super::*;
 
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
     static PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
+    /// Signal-safe pending mask: set by the handler before the pipe
+    /// write, so a full pipe (EAGAIN) cannot lose an interruption.
+    static PENDING: AtomicU32 = AtomicU32::new(0);
     const MANAGED: [i32; 7] = [
         libc::SIGINT,
         libc::SIGTERM,
@@ -39,6 +41,7 @@ mod imp {
 
     extern "C" fn on_signal(sig: i32) {
         // Async-signal-safe only: preserve errno, one write().
+        PENDING.fetch_or(1u32 << (sig as u32), Ordering::SeqCst);
         let saved_errno = unsafe { *libc::__errno_location() };
         let fd = PIPE_WRITE.load(Ordering::SeqCst);
         if fd >= 0 {
@@ -166,7 +169,34 @@ mod imp {
             Ok(())
         }
 
+        fn block_managed() -> libc::sigset_t {
+            // SAFETY: sigprocmask with managed set; returns prior mask.
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                let mut old: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                for sig in MANAGED {
+                    libc::sigaddset(&mut set, sig);
+                }
+                libc::sigprocmask(libc::SIG_BLOCK, &set, &mut old);
+                old
+            }
+        }
+        fn restore_mask(old: &libc::sigset_t) {
+            // SAFETY: restore prior signal mask.
+            unsafe {
+                libc::sigprocmask(libc::SIG_SETMASK, old, std::ptr::null_mut());
+            }
+        }
+
         fn install_signals(&mut self) -> Result<(), Diagnostic> {
+            let old_mask = Self::block_managed();
+            let result = self.install_signals_inner();
+            Self::restore_mask(&old_mask);
+            result
+        }
+
+        fn install_signals_inner(&mut self) -> Result<(), Diagnostic> {
             let mut fds = [0i32; 2];
             // SAFETY: pipe2 + sigaction with valid handler.
             unsafe {
@@ -191,6 +221,7 @@ mod imp {
         }
 
         fn uninstall_signals(&mut self) {
+            let old_mask = Self::block_managed();
             // SAFETY: restore dispositions before closing the pipe so
             // no handler can write to a closed descriptor.
             unsafe {
@@ -203,6 +234,8 @@ mod imp {
                     libc::close(w);
                 }
             }
+            PENDING.store(0, Ordering::SeqCst);
+            Self::restore_mask(&old_mask);
         }
 
         fn apply_profile(&self) -> Result<(), Diagnostic> {
@@ -232,21 +265,42 @@ mod imp {
             Ok(())
         }
 
-        fn restore_termios(&self) {
+        fn restore_termios(&self) -> Result<(), Diagnostic> {
             if let Some(saved) = self.saved {
                 // SAFETY: tcsetattr on stdin with saved state.
-                unsafe {
-                    libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved);
+                if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved) } != 0 {
+                    return Err(last_error("terminal restore failed"));
                 }
             }
+            Ok(())
+        }
+
+        fn take_pending(&mut self, deadline: &mut Instant) -> Result<(), Diagnostic> {
+            loop {
+                let mask = PENDING.swap(0, Ordering::SeqCst);
+                if mask == 0 {
+                    return Ok(());
+                }
+                for sig in MANAGED {
+                    if mask & (1u32 << (sig as u32)) != 0 {
+                        self.handle_signal(sig, deadline)?;
+                    }
+                }
+            }
+        }
+
+        pub fn poll_interrupt(&mut self) -> Option<Diagnostic> {
+            self.saved?;
+            let mut deadline = Instant::now();
+            self.take_pending(&mut deadline).err()
         }
 
         /// Handle one pending signal in normal context. Termination
         /// re-raises with the previous disposition (never returns in
         /// the default case). Stop suspends then reapplies profile.
-        fn handle_signal(&mut self, sig: i32, deadline: &mut Instant) {
+        fn handle_signal(&mut self, sig: i32, deadline: &mut Instant) -> Result<(), Diagnostic> {
             let is_stop = matches!(sig, libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU);
-            self.restore_termios();
+            self.restore_termios()?;
             if is_stop {
                 let stopped_at = Instant::now();
                 // SAFETY: default disposition, unblock, re-raise to stop;
@@ -268,10 +322,8 @@ mod imp {
                     libc::sigaction(sig, &action, std::ptr::null_mut());
                 }
                 *deadline += stopped_at.elapsed();
-                if self.apply_profile().is_err() {
-                    self.saved = None;
-                    self.uninstall_signals();
-                }
+                self.apply_profile()?;
+                Ok(())
             } else {
                 let old = self
                     .dispositions
@@ -287,6 +339,7 @@ mod imp {
                     }
                     libc::raise(sig);
                 }
+                Ok(())
             }
         }
 
@@ -297,6 +350,7 @@ mod imp {
         }
 
         fn fill(&mut self, deadline: &mut Instant) -> Result<bool, Diagnostic> {
+            self.take_pending(deadline)?;
             if !self.pending.is_empty() {
                 return Ok(true);
             }
@@ -329,12 +383,7 @@ mod imp {
                         )
                     };
                     if n > 0 {
-                        for b in &sigbuf[..n as usize] {
-                            self.handle_signal(i32::from(*b), deadline);
-                            if self.saved.is_none() {
-                                return Ok(false);
-                            }
-                        }
+                        self.take_pending(deadline)?;
                         if pfds[0].revents & libc::POLLIN == 0 {
                             continue;
                         }
@@ -499,6 +548,9 @@ mod imp {
             ))
         }
         pub fn cleanup(&mut self) {}
+        pub fn poll_interrupt(&mut self) -> Option<Diagnostic> {
+            None
+        }
     }
 }
 
