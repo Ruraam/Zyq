@@ -139,3 +139,72 @@ fn sigint_during_read_restores_termios_and_kills_by_signal() {
     assert_eq!(before.c_lflag, after.c_lflag);
     assert_eq!(before.c_iflag, after.c_iflag);
 }
+
+fn spawn_pty(script_body: &str, name: &str) -> (std::process::Child, std::fs::File, libc::termios) {
+    let (master, slave_name) = unsafe {
+        let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(m >= 0);
+        assert_eq!(libc::grantpt(m), 0);
+        assert_eq!(libc::unlockpt(m), 0);
+        (
+            m,
+            CStr::from_ptr(libc::ptsname(m))
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    let _master_file = unsafe { std::fs::File::from_raw_fd(master) };
+    let slave = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&slave_name)
+        .unwrap();
+    let slave_fd = std::os::unix::io::AsRawFd::as_raw_fd(&slave);
+    let mut before: libc::termios = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::tcgetattr(slave_fd, &mut before) }, 0);
+    let script = std::env::temp_dir().join(name);
+    std::fs::write(&script, script_body).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--allow", "terminal"])
+        .arg(&script)
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Keep slave open via master_file pair: return slave as second file.
+    (child, slave, before)
+}
+
+#[test]
+fn exit_during_session_restores_termios() {
+    let (mut child, slave, before) =
+        spawn_pty("terminal_session_begin()\nexit(3)\n", "zyq-pty-exit.zyq");
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(3));
+    let slave_fd = std::os::unix::io::AsRawFd::as_raw_fd(&slave);
+    let mut after: libc::termios = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::tcgetattr(slave_fd, &mut after) }, 0);
+    assert_eq!(before.c_lflag, after.c_lflag);
+    assert_eq!(before.c_iflag, after.c_iflag);
+}
+
+#[test]
+fn sigterm_cpu_bound_restores_termios() {
+    use std::os::unix::process::ExitStatusExt;
+    let (mut child, slave, before) = spawn_pty(
+        "terminal_session_begin()\nx = 0\nwhile true { x = x + 1 }\n",
+        "zyq-pty-cpu.zyq",
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    let status = child.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM));
+    let slave_fd = std::os::unix::io::AsRawFd::as_raw_fd(&slave);
+    let mut after: libc::termios = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::tcgetattr(slave_fd, &mut after) }, 0);
+    assert_eq!(before.c_lflag, after.c_lflag);
+    assert_eq!(before.c_iflag, after.c_iflag);
+}

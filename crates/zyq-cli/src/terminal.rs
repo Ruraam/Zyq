@@ -29,6 +29,10 @@ mod imp {
     /// Signal-safe pending mask: set by the handler before the pipe
     /// write, so a full pipe (EAGAIN) cannot lose an interruption.
     static PENDING: AtomicU32 = AtomicU32::new(0);
+    /// Process-lifetime self-pipe, created once and never closed:
+    /// a handler running on another thread can therefore never
+    /// write to a closed or recycled descriptor during teardown.
+    static PIPE: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
     const MANAGED: [i32; 7] = [
         libc::SIGINT,
         libc::SIGTERM,
@@ -58,6 +62,7 @@ mod imp {
         pending: VecDeque<u8>,
         pipe: Option<(i32, i32)>,
         dispositions: Vec<(i32, libc::sigaction)>,
+        invalid: bool,
     }
 
     fn last_error(context: &str) -> Diagnostic {
@@ -71,6 +76,7 @@ mod imp {
                 pending: VecDeque::new(),
                 pipe: None,
                 dispositions: Vec::new(),
+                invalid: false,
             }
         }
 
@@ -144,6 +150,7 @@ mod imp {
                     return Err(err);
                 }
                 self.saved = Some(saved);
+                self.invalid = false;
                 self.pending.clear();
                 if let Err(e) = self.install_signals() {
                     self.cleanup();
@@ -197,14 +204,20 @@ mod imp {
         }
 
         fn install_signals_inner(&mut self) -> Result<(), Diagnostic> {
-            let mut fds = [0i32; 2];
-            // SAFETY: pipe2 + sigaction with valid handler.
+            // SAFETY: pipe2 once + sigaction with valid handler.
             unsafe {
-                if libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) != 0 {
+                let pipe = *PIPE.get_or_init(|| {
+                    let mut fds = [0i32; 2];
+                    if libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) != 0 {
+                        return (-1, -1);
+                    }
+                    (fds[0], fds[1])
+                });
+                if pipe.0 < 0 {
                     return Err(last_error("pipe2 failed"));
                 }
-                self.pipe = Some((fds[0], fds[1]));
-                PIPE_WRITE.store(fds[1], Ordering::SeqCst);
+                self.pipe = Some(pipe);
+                PIPE_WRITE.store(pipe.1, Ordering::SeqCst);
                 for sig in MANAGED {
                     let mut action: libc::sigaction = std::mem::zeroed();
                     action.sa_sigaction = on_signal as *const () as usize;
@@ -229,10 +242,8 @@ mod imp {
                     libc::sigaction(sig, &old, std::ptr::null_mut());
                 }
                 PIPE_WRITE.store(-1, Ordering::SeqCst);
-                if let Some((r, w)) = self.pipe.take() {
-                    libc::close(r);
-                    libc::close(w);
-                }
+                // Pipe intentionally never closed (process lifetime).
+                self.pipe = None;
             }
             PENDING.store(0, Ordering::SeqCst);
             Self::restore_mask(&old_mask);
@@ -322,7 +333,13 @@ mod imp {
                     libc::sigaction(sig, &action, std::ptr::null_mut());
                 }
                 *deadline += stopped_at.elapsed();
-                self.apply_profile()?;
+                if let Err(e) = self.apply_profile() {
+                    // Session invalidated; saved state retained so
+                    // end()/cleanup can still attempt final restore.
+                    self.invalid = true;
+                    self.uninstall_signals();
+                    return Err(e);
+                }
                 Ok(())
             } else {
                 let old = self
@@ -435,6 +452,12 @@ mod imp {
         }
 
         pub fn read(&mut self, timeout_ms: u32) -> Result<Option<String>, Diagnostic> {
+            if self.invalid {
+                return Err(io_diag("terminal session is invalid".into()));
+            }
+            if self.invalid {
+                return Err(io_diag("terminal session is invalid".into()));
+            }
             if self.saved.is_none() {
                 return Err(unsupported(
                     "terminal_read requires an active terminal session",
