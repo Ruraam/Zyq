@@ -1,9 +1,9 @@
-# Zyq terminal API — v1 design specification (v2.3)
+# Zyq terminal API — v1 design specification (v2.4)
 
-**Status:** v2.3 session-scoped proposal for independent review (documentation only; not an implementation mandate)  
+**Status:** v2.4 session-scoped proposal for independent review (documentation only; not an implementation mandate)  
 **Scope:** Zyq runtime and native CLI host only. Zyqtop is explicitly out of scope for this phase.  
-**Revision base:** v2.1 on `spec/terminal-api-v1`; this v2.2 change is documentation-only.
-**Supersedes:** v1, v2, and v2.1 drafts; resolves the inter-call canonical-mode gap by making raw input an explicit session-scoped lifecycle.
+**Revision base:** v2.3 on `spec/terminal-api-v1`; this v2.4 change records the minimal POSIX dependency arbitration and is documentation-only.  
+**Supersedes:** v1, v2, v2.1, v2.2, and v2.3 drafts; resolves the inter-call canonical-mode gap by making raw input an explicit session-scoped lifecycle.
 
 ## 1. Goals
 
@@ -27,7 +27,7 @@ A timed key wait is deliberately preferred over a separate `sleep`: the same ope
 - No promise of identical behavior on non-TTY streams, Windows consoles, or unsupported terminals.
 - No full-screen framework, mouse input, alternate screen management, paste protocol, or terminfo database in v1.
 - No `ctrl_c` key token in v1; Ctrl-C remains POSIX signal behavior (see §6).
-- No implementation, dependency addition, workflow change, CI run, merge, or release as part of this documentation revision.
+- No implementation, workflow change, CI run, merge, or release as part of this documentation revision.
 
 ## 3. Proposed language API
 
@@ -272,16 +272,22 @@ Behavioral rules:
 - A `terminal_read()` timeout, key result, or recoverable read error does not end the session and therefore does not trigger restoration.
 - Default Host methods must return explicit `E_UNSUPPORTED` diagnostics and must never panic.
 
-## 8. Dependency decision (open, not taken in this revision)
+## 8. Dependency decision (resolved for T2)
 
-This revision does **not** add a dependency.
+**Decision: authorize the `libc` crate as the minimal POSIX binding dependency, scoped exclusively to the Linux implementation in `zyq-cli`.**
 
-The repository architecture currently states that v1 uses the Rust standard library only. Rust's standard library does not expose the complete POSIX termios/poll/ioctl/signal surface required by this spec. T2 must make an explicit, reviewed decision before implementation:
+Normative dependency boundaries:
 
-- either authorize a minimal POSIX dependency (e.g. `libc`) with narrow scope and target/safety review;
-- or demonstrate an equivalent approach that satisfies every contract in this document without shelling out and without claiming unsupported std guarantees.
+- Add `libc` only as a target-specific dependency of `crates/zyq-cli` for `target_os = "linux"`; do not add it to workspace-wide dependencies.
+- `zyq-core` and `zyq-std` remain free of `libc` and all OS-specific dependencies. Their terminal surface remains the abstract Host contract and native registration/capability layer.
+- Keep all `libc` usage inside a private CLI implementation module (for example, `crates/zyq-cli/src/terminal/linux.rs`). Do not expose `libc` types or constants through public Zyq APIs or the public `Host` trait.
+- Use `libc` for the required POSIX interfaces: termios save/apply/restore, `poll`, terminal-size `ioctl`, and signal primitives as justified by the reviewed T2 design. Use Rust `std::time::Instant` for monotonic deadlines unless T2 demonstrates a concrete need for a lower-level clock binding.
+- Do not hand-write `extern "C"` declarations, duplicate platform ABI structs/constants, or use unchecked assumptions about termios layouts. Use the crate's target-specific bindings.
+- Do not add a terminal framework (`crossterm`, `termion`, `nix`, or equivalent) for this v1 scope. A future requirement that materially exceeds this narrow API needs a separate decision.
+- Non-Linux targets must retain the Host default `E_UNSUPPORTED` behavior unless separately specified and reviewed. This authorization does not implicitly extend to Android or other non-`target_os = "linux"` targets.
+- This is dependency authorization only. It does not authorize implementation, a Cargo manifest edit, a lockfile change, signal-handler implementation, CI, merge, or release.
 
-No implementation may silently add such a dependency.
+Rationale: Rust `std` does not expose the complete POSIX termios/poll/ioctl/signal surface required by this contract. The `libc` crate supplies low-level bindings without imposing a terminal abstraction or moving OS-specific concerns into the core crates.
 
 ## 9. Required tests before implementation is accepted (T2 acceptance matrix)
 
@@ -355,10 +361,9 @@ Only after the Zyq API is implemented and qualified:
 
 These decisions remain open (and block implementation start):
 
-1. **Minimal POSIX dependency / mechanism:** authorize `libc` (or equivalent) for termios/poll/ioctl/signal operations, or prove an equivalent compliant approach. Rust std alone is not sufficient.
-2. **Signal-handling mechanism:** exact async-signal-safe restoration strategy and process/signal wiring for SIGINT/SIGTERM/SIGHUP/SIGQUIT, including interaction with blocking reads and idempotent restore.
-3. **Session ownership and host finalization:** exact Host state representation and how the CLI host guarantees cleanup on every interpreter exit path, including early return and panic/unwind.
-4. **Exact Host method Rust signatures:** concrete type names, timeout integer Rust type (`u32`/`i32`), and token representation.
-5. **Restore-failure diagnostic payload:** final message/context format when restore fails after primary success/failure (code remains `E_IO`).
+1. **Signal-handling mechanism:** exact async-signal-safe restoration strategy and process/signal wiring for SIGINT/SIGTERM/SIGHUP/SIGQUIT, including interaction with blocking reads and idempotent restore.
+2. **Session ownership and host finalization:** exact Host state representation and how the CLI host guarantees cleanup on every interpreter exit path, including early return and panic/unwind.
+3. **Exact Host method Rust signatures:** concrete type names, timeout integer Rust type (`u32`/`i32`), and token representation.
+4. **Restore-failure diagnostic payload:** final message/context format when restore fails after primary success/failure (code remains `E_IO`).
 
 **Acceptance gate:** no Zyqtop refresh-loop work and no T2 implementation merge start until the Host compatibility test, capability/static/CLI tests, PTY restoration tests, and signal-interruption tests pass per §9.
