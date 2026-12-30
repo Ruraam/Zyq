@@ -10,6 +10,8 @@ use zyq_core::interp::Output;
 use zyq_core::{codes, Diagnostic, Engine, Span, Value};
 use zyq_std::install;
 
+mod terminal;
+
 const INTERPRETER_STACK: usize = 32 * 1024 * 1024;
 const INTERPRETER_DEPTH: usize = 256;
 
@@ -942,7 +944,10 @@ fn run_repl(
         apply_repl_deadline(&mut engine, deadline);
     }
     let run_timeout = limits.run_timeout;
-    engine.set_host(Box::new(CliHost { run_timeout }));
+    engine.set_host(Box::new(CliHost {
+        run_timeout,
+        terminal: terminal::Coordinator::new(),
+    }));
     engine.grant_capabilities(capabilities);
     if let Some(required) = required {
         engine.set_required_capabilities(required);
@@ -1200,6 +1205,7 @@ fn run_program(options: RunOptions, max_depth: usize) -> Result<Option<String>, 
     }
     engine.set_host(Box::new(CliHost {
         run_timeout: options.limits.run_timeout,
+        terminal: terminal::Coordinator::new(),
     }));
     engine.grant_capabilities(options.capabilities);
     if let Some(required) = options.required {
@@ -1262,6 +1268,7 @@ fn diagnose(diagnostic: Diagnostic, source: &str, json: bool) -> i32 {
 
 struct CliHost {
     run_timeout: Option<std::time::Duration>,
+    terminal: terminal::Coordinator,
 }
 
 impl Host for CliHost {
@@ -1328,6 +1335,22 @@ impl Host for CliHost {
             )
             .recoverable()),
         }
+    }
+
+    fn terminal_info(&mut self) -> Result<zyq_core::host::TerminalInfo, Diagnostic> {
+        self.terminal.info()
+    }
+    fn terminal_write(&mut self, text: &str) -> Result<(), Diagnostic> {
+        self.terminal.write(text)
+    }
+    fn terminal_session_begin(&mut self) -> Result<(), Diagnostic> {
+        self.terminal.begin()
+    }
+    fn terminal_session_end(&mut self) -> Result<(), Diagnostic> {
+        self.terminal.end()
+    }
+    fn terminal_read(&mut self, timeout_ms: u32) -> Result<Option<String>, Diagnostic> {
+        self.terminal.read(timeout_ms)
     }
 
     fn append_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic> {

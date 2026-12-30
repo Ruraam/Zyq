@@ -17,8 +17,7 @@ fn terminal_capability_policy_checker_and_native_contracts() {
         &["--allow-all", "-e", "terminal_info()"][..],
     ] {
         let output = run(args);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("E_UNSUPPORTED"));
+        assert_eq!(output.status.code(), Some(0));
     }
     let explicitly_denied = run(&["--allow-all", "--deny", "terminal", "-e", "terminal_info()"]);
     assert_eq!(explicitly_denied.status.code(), Some(1));
@@ -32,10 +31,9 @@ fn terminal_capability_policy_checker_and_native_contracts() {
         ("terminal_write(1)", "E_TYPE"),
         ("terminal_read(-1)", "E_RANGE"),
         ("terminal_read(2147483648)", "E_RANGE"),
-        ("terminal_write(\"x\")", "E_UNSUPPORTED"),
         ("terminal_read(0)", "E_UNSUPPORTED"),
         ("terminal_session_begin()", "E_UNSUPPORTED"),
-        ("terminal_session_end()", "E_UNSUPPORTED"),
+        ("terminal_session_end()", "E_IO"),
     ] {
         let output = run(&["--allow", "terminal", "-e", source]);
         assert_eq!(output.status.code(), Some(1), "{source}");
@@ -65,9 +63,6 @@ fn terminal_capability_policy_checker_and_native_contracts() {
         "-e",
         "terminal_info()",
     ]);
-    assert_eq!(manifest_scopes_explicit_grant.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&manifest_scopes_explicit_grant.stderr).contains("E_UNSUPPORTED")
-    );
+    assert_eq!(manifest_scopes_explicit_grant.status.code(), Some(0));
     let _ = std::fs::remove_dir_all(&dir);
 }
