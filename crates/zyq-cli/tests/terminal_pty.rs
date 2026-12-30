@@ -89,3 +89,53 @@ fn non_tty_session_begin_is_unsupported() {
         + &String::from_utf8_lossy(&output.stderr);
     assert!(text.contains("E_UNSUPPORTED"), "output: {text}");
 }
+
+#[test]
+fn sigint_during_read_restores_termios_and_kills_by_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    let (master, slave_name) = unsafe {
+        let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(m >= 0);
+        assert_eq!(libc::grantpt(m), 0);
+        assert_eq!(libc::unlockpt(m), 0);
+        (
+            m,
+            CStr::from_ptr(libc::ptsname(m))
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    let _master_file = unsafe { std::fs::File::from_raw_fd(master) };
+    let slave = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&slave_name)
+        .unwrap();
+    let slave_fd = std::os::unix::io::AsRawFd::as_raw_fd(&slave);
+    let mut before: libc::termios = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::tcgetattr(slave_fd, &mut before) }, 0);
+    let script = std::env::temp_dir().join("zyq-pty-sigint.zyq");
+    std::fs::write(
+        &script,
+        "terminal_session_begin()\n> terminal_read(10000)\n",
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args(["--allow", "terminal"])
+        .arg(&script)
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT);
+    }
+    let status = child.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGINT));
+    let mut after: libc::termios = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::tcgetattr(slave_fd, &mut after) }, 0);
+    assert_eq!(before.c_lflag, after.c_lflag);
+    assert_eq!(before.c_iflag, after.c_iflag);
+}

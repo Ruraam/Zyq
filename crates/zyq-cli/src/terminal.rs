@@ -1,6 +1,9 @@
-//! Linux terminal session implementation (T2b). Signal handling and
-//! job control are T2c: restoration on signal termination is NOT
-//! guaranteed by this tranche.
+//! Linux terminal session implementation (T2b + T2c signals).
+//! Handlers only write the signal number to a self-pipe; all
+//! restoration happens in normal context in the coordinator.
+//! Limitation: a CPU-bound script that never calls terminal_read
+//! defers termination handling until the next read (no engine
+//! safe-point hook in this tranche).
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -21,9 +24,37 @@ fn unsupported(message: &str) -> Diagnostic {
 mod imp {
     use super::*;
 
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
+    const MANAGED: [i32; 7] = [
+        libc::SIGINT,
+        libc::SIGTERM,
+        libc::SIGHUP,
+        libc::SIGQUIT,
+        libc::SIGTSTP,
+        libc::SIGTTIN,
+        libc::SIGTTOU,
+    ];
+
+    extern "C" fn on_signal(sig: i32) {
+        // Async-signal-safe only: preserve errno, one write().
+        let saved_errno = unsafe { *libc::__errno_location() };
+        let fd = PIPE_WRITE.load(Ordering::SeqCst);
+        if fd >= 0 {
+            let byte = sig as u8;
+            unsafe {
+                libc::write(fd, std::ptr::addr_of!(byte).cast::<libc::c_void>(), 1);
+                *libc::__errno_location() = saved_errno;
+            }
+        }
+    }
+
     pub struct Coordinator {
         saved: Option<libc::termios>,
         pending: VecDeque<u8>,
+        pipe: Option<(i32, i32)>,
+        dispositions: Vec<(i32, libc::sigaction)>,
     }
 
     fn last_error(context: &str) -> Diagnostic {
@@ -35,6 +66,8 @@ mod imp {
             Self {
                 saved: None,
                 pending: VecDeque::new(),
+                pipe: None,
+                dispositions: Vec::new(),
             }
         }
 
@@ -109,6 +142,10 @@ mod imp {
                 }
                 self.saved = Some(saved);
                 self.pending.clear();
+                if let Err(e) = self.install_signals() {
+                    self.cleanup();
+                    return Err(e);
+                }
                 Ok(())
             }
         }
@@ -125,7 +162,132 @@ mod imp {
             }
             self.saved = None;
             self.pending.clear();
+            self.uninstall_signals();
             Ok(())
+        }
+
+        fn install_signals(&mut self) -> Result<(), Diagnostic> {
+            let mut fds = [0i32; 2];
+            // SAFETY: pipe2 + sigaction with valid handler.
+            unsafe {
+                if libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) != 0 {
+                    return Err(last_error("pipe2 failed"));
+                }
+                self.pipe = Some((fds[0], fds[1]));
+                PIPE_WRITE.store(fds[1], Ordering::SeqCst);
+                for sig in MANAGED {
+                    let mut action: libc::sigaction = std::mem::zeroed();
+                    action.sa_sigaction = on_signal as *const () as usize;
+                    libc::sigemptyset(&mut action.sa_mask);
+                    action.sa_flags = 0; // no SA_RESTART
+                    let mut old: libc::sigaction = std::mem::zeroed();
+                    if libc::sigaction(sig, &action, &mut old) != 0 {
+                        return Err(last_error("sigaction failed"));
+                    }
+                    self.dispositions.push((sig, old));
+                }
+            }
+            Ok(())
+        }
+
+        fn uninstall_signals(&mut self) {
+            // SAFETY: restore dispositions before closing the pipe so
+            // no handler can write to a closed descriptor.
+            unsafe {
+                for (sig, old) in self.dispositions.drain(..) {
+                    libc::sigaction(sig, &old, std::ptr::null_mut());
+                }
+                PIPE_WRITE.store(-1, Ordering::SeqCst);
+                if let Some((r, w)) = self.pipe.take() {
+                    libc::close(r);
+                    libc::close(w);
+                }
+            }
+        }
+
+        fn apply_profile(&self) -> Result<(), Diagnostic> {
+            let Some(saved) = self.saved else {
+                return Ok(());
+            };
+            let mut raw = saved;
+            raw.c_iflag &= !(libc::BRKINT
+                | libc::ICRNL
+                | libc::INLCR
+                | libc::IGNCR
+                | libc::IXON
+                | libc::IXOFF
+                | libc::ISTRIP);
+            raw.c_lflag &= !(libc::ICANON
+                | libc::ECHO
+                | libc::ECHOE
+                | libc::ECHOK
+                | libc::ECHONL
+                | libc::IEXTEN);
+            raw.c_cc[libc::VMIN] = 0;
+            raw.c_cc[libc::VTIME] = 0;
+            // SAFETY: tcsetattr on stdin.
+            if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
+                return Err(last_error("tcsetattr reapply failed"));
+            }
+            Ok(())
+        }
+
+        fn restore_termios(&self) {
+            if let Some(saved) = self.saved {
+                // SAFETY: tcsetattr on stdin with saved state.
+                unsafe {
+                    libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved);
+                }
+            }
+        }
+
+        /// Handle one pending signal in normal context. Termination
+        /// re-raises with the previous disposition (never returns in
+        /// the default case). Stop suspends then reapplies profile.
+        fn handle_signal(&mut self, sig: i32, deadline: &mut Instant) {
+            let is_stop = matches!(sig, libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU);
+            self.restore_termios();
+            if is_stop {
+                let stopped_at = Instant::now();
+                // SAFETY: default disposition, unblock, re-raise to stop;
+                // execution resumes here after SIGCONT.
+                unsafe {
+                    let mut dfl: libc::sigaction = std::mem::zeroed();
+                    dfl.sa_sigaction = libc::SIG_DFL;
+                    libc::sigemptyset(&mut dfl.sa_mask);
+                    libc::sigaction(sig, &dfl, std::ptr::null_mut());
+                    let mut set: libc::sigset_t = std::mem::zeroed();
+                    libc::sigemptyset(&mut set);
+                    libc::sigaddset(&mut set, sig);
+                    libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+                    libc::raise(sig);
+                    // Resumed: reinstall our handler for this signal.
+                    let mut action: libc::sigaction = std::mem::zeroed();
+                    action.sa_sigaction = on_signal as *const () as usize;
+                    libc::sigemptyset(&mut action.sa_mask);
+                    libc::sigaction(sig, &action, std::ptr::null_mut());
+                }
+                *deadline += stopped_at.elapsed();
+                if self.apply_profile().is_err() {
+                    self.saved = None;
+                    self.uninstall_signals();
+                }
+            } else {
+                let old = self
+                    .dispositions
+                    .iter()
+                    .find(|(s, _)| *s == sig)
+                    .map(|(_, a)| *a);
+                self.uninstall_signals();
+                self.saved = None;
+                // SAFETY: restore previous disposition and re-deliver.
+                unsafe {
+                    if let Some(old) = old {
+                        libc::sigaction(sig, &old, std::ptr::null_mut());
+                    }
+                    libc::raise(sig);
+                }
+            }
         }
 
         pub fn cleanup(&mut self) {
@@ -134,27 +296,57 @@ mod imp {
             }
         }
 
-        fn fill(&mut self, deadline: Instant) -> Result<bool, Diagnostic> {
+        fn fill(&mut self, deadline: &mut Instant) -> Result<bool, Diagnostic> {
             if !self.pending.is_empty() {
                 return Ok(true);
             }
             loop {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 let timeout = i32::try_from(remaining.as_millis()).unwrap_or(i32::MAX);
-                let mut pfd = libc::pollfd {
-                    fd: libc::STDIN_FILENO,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: poll on stdin, one pollfd.
-                let rc = unsafe { libc::poll(&mut pfd, 1, timeout) };
+                let pipe_r = self.pipe.map(|(r, _)| r).unwrap_or(-1);
+                let mut pfds = [
+                    libc::pollfd {
+                        fd: libc::STDIN_FILENO,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: pipe_r,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                // SAFETY: poll on stdin and the self-pipe.
+                let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, timeout) };
+                if rc > 0 && pfds[1].revents & libc::POLLIN != 0 {
+                    let mut sigbuf = [0u8; 32];
+                    // SAFETY: drain the self-pipe.
+                    let n = unsafe {
+                        libc::read(
+                            pipe_r,
+                            sigbuf.as_mut_ptr().cast::<libc::c_void>(),
+                            sigbuf.len(),
+                        )
+                    };
+                    if n > 0 {
+                        for b in &sigbuf[..n as usize] {
+                            self.handle_signal(i32::from(*b), deadline);
+                            if self.saved.is_none() {
+                                return Ok(false);
+                            }
+                        }
+                        if pfds[0].revents & libc::POLLIN == 0 {
+                            continue;
+                        }
+                    }
+                }
                 if rc == 0 {
                     return Ok(false);
                 }
                 if rc < 0 {
                     let e = std::io::Error::last_os_error();
                     if e.kind() == std::io::ErrorKind::Interrupted {
-                        if Instant::now() >= deadline {
+                        if Instant::now() >= *deadline {
                             return Ok(false);
                         }
                         continue;
@@ -185,7 +377,7 @@ mod imp {
             }
         }
 
-        fn next_byte(&mut self, deadline: Instant) -> Result<Option<u8>, Diagnostic> {
+        fn next_byte(&mut self, deadline: &mut Instant) -> Result<Option<u8>, Diagnostic> {
             if self.fill(deadline)? {
                 Ok(self.pending.pop_front())
             } else {
@@ -200,7 +392,8 @@ mod imp {
                 ));
             }
             let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
-            let Some(byte) = self.next_byte(deadline)? else {
+            let mut deadline = deadline;
+            let Some(byte) = self.next_byte(&mut deadline)? else {
                 return Ok(None);
             };
             let token = match byte {
@@ -208,7 +401,7 @@ mod imp {
                 b'\r' | b'\n' => "enter".into(),
                 b'\t' => "tab".into(),
                 0x7F | 0x08 => "backspace".into(),
-                0x1B => self.read_escape(deadline)?,
+                0x1B => self.read_escape(&mut deadline)?,
                 _ => {
                     // Consume already-pending UTF-8 continuation bytes.
                     let extra = match byte {
@@ -231,15 +424,16 @@ mod imp {
             Ok(Some(token))
         }
 
-        fn read_escape(&mut self, deadline: Instant) -> Result<String, Diagnostic> {
-            let esc_deadline = std::cmp::min(deadline, Instant::now() + Duration::from_millis(50));
-            let Some(second) = self.next_byte(esc_deadline)? else {
+        fn read_escape(&mut self, deadline: &mut Instant) -> Result<String, Diagnostic> {
+            let mut esc_deadline =
+                std::cmp::min(*deadline, Instant::now() + Duration::from_millis(50));
+            let Some(second) = self.next_byte(&mut esc_deadline)? else {
                 return Ok("escape".into());
             };
             if second != b'[' && second != b'O' {
                 return Ok("unknown".into());
             }
-            let Some(third) = self.next_byte(esc_deadline)? else {
+            let Some(third) = self.next_byte(&mut esc_deadline)? else {
                 return Ok("unknown".into());
             };
             match third {
@@ -252,7 +446,7 @@ mod imp {
                     let mut consumed = 3;
                     let mut cur = third;
                     while consumed < 16 && !(0x40..=0x7E).contains(&cur) {
-                        match self.next_byte(esc_deadline)? {
+                        match self.next_byte(&mut esc_deadline)? {
                             Some(b) => {
                                 cur = b;
                                 consumed += 1;
