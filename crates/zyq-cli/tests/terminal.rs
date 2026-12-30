@@ -32,6 +32,7 @@ fn terminal_capability_policy_checker_and_native_contracts() {
         ("terminal_write(1)", "E_TYPE"),
         ("terminal_read(-1)", "E_RANGE"),
         ("terminal_read(2147483648)", "E_RANGE"),
+        ("terminal_write(\"x\")", "E_UNSUPPORTED"),
         ("terminal_read(0)", "E_UNSUPPORTED"),
         ("terminal_session_begin()", "E_UNSUPPORTED"),
         ("terminal_session_end()", "E_UNSUPPORTED"),
@@ -44,10 +45,7 @@ fn terminal_capability_policy_checker_and_native_contracts() {
         );
     }
 
-    let dir = std::env::temp_dir().join(format!(
-        "zyq-terminal-manifest-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("zyq-terminal-manifest-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let manifest = dir.join("caps.txt");
     std::fs::write(&manifest, "terminal\n").unwrap();

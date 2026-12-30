@@ -13,8 +13,12 @@ struct CountingHost {
 impl CountingHost {
     fn hit(&self) -> Diagnostic {
         self.calls.set(self.calls.get() + 1);
-        Diagnostic::runtime(codes::UNSUPPORTED, "terminal backend intentionally absent", Span::default())
-            .recoverable()
+        Diagnostic::runtime(
+            codes::UNSUPPORTED,
+            "terminal backend intentionally absent",
+            Span::default(),
+        )
+        .recoverable()
     }
 }
 
@@ -89,7 +93,9 @@ fn capability_gate_precedes_every_terminal_host_call_and_reports_usage() {
     let calls = Rc::new(Cell::new(0));
     let mut denied = Engine::new();
     install(&mut denied);
-    denied.set_host(Box::new(CountingHost { calls: calls.clone() }));
+    denied.set_host(Box::new(CountingHost {
+        calls: calls.clone(),
+    }));
     for source in [
         "terminal_info()",
         "terminal_write(\"x\")",
@@ -105,7 +111,9 @@ fn capability_gate_precedes_every_terminal_host_call_and_reports_usage() {
 
     let mut granted = Engine::new();
     install(&mut granted);
-    granted.set_host(Box::new(CountingHost { calls: calls.clone() }));
+    granted.set_host(Box::new(CountingHost {
+        calls: calls.clone(),
+    }));
     granted.grant_capabilities([Capability::Terminal]);
     for source in [
         "terminal_info()",
@@ -117,7 +125,11 @@ fn capability_gate_precedes_every_terminal_host_call_and_reports_usage() {
         let error = granted.run(source).unwrap_err();
         assert_eq!(error.code, codes::UNSUPPORTED, "{source}");
     }
-    assert_eq!(calls.get(), 5, "each granted operation must reach Host once");
+    assert_eq!(
+        calls.get(),
+        5,
+        "each granted operation must reach Host once"
+    );
     assert_eq!(granted.granted_capabilities(), vec![Capability::Terminal]);
     assert_eq!(granted.used_capabilities(), vec![Capability::Terminal]);
 }
