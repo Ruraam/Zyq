@@ -1,9 +1,9 @@
 # Zyq terminal API — v1 design specification (v2)
 
-**Status:** revised proposal for independent review (documentation only; not an implementation mandate)  
+**Status:** v2.2 session-scoped proposal for independent review (documentation only; not an implementation mandate)  
 **Scope:** Zyq runtime and native CLI host only. Zyqtop is explicitly out of scope for this phase.  
 **Baseline reviewed:** `Ruraam/Zyq`, branch `spec/terminal-api-v1`, HEAD `c4a0b90a9f413ce0c99ed34b0e7505edcbd6ecb8` (2026-12-29).  
-**Supersedes:** v1 draft of this document; incorporates the T1 independent review and the documented T1 v2 arbitrations.
+**Supersedes:** v1, v2, and v2.1 drafts; resolves the inter-call canonical-mode gap by making raw input an explicit session-scoped lifecycle.
 
 ## 1. Goals
 
@@ -15,7 +15,7 @@ The API must support:
 - obtaining terminal dimensions;
 - writing terminal output without an implicit newline;
 - waiting for a key for a bounded duration, returning on timeout;
-- restoring terminal state exactly on every ordinary success and error path.
+- entering a non-canonical input session explicitly and restoring terminal state exactly when that session ends or the host unwinds.
 
 A timed key wait is deliberately preferred over a separate `sleep`: the same operation drives both refresh cadence and keyboard input, avoiding a busy loop.
 
@@ -31,7 +31,7 @@ A timed key wait is deliberately preferred over a separate `sleep`: the same ope
 
 ## 3. Proposed language API
 
-Expose three native functions from `zyq-std`:
+Expose five native functions from `zyq-std`:
 
 ### `terminal_info()`
 
@@ -65,9 +65,19 @@ Diagnostics:
 - wrong argument type/count: `E_TYPE` / existing arity diagnostics as applicable;
 - write or flush failure: `E_IO` (recoverable).
 
+### `terminal_session_begin()`
+
+Begins an interactive input session. It requires `stdin_tty == true`, saves the complete original termios state, and enters the v1 non-canonical/no-echo profile described in §6. A second begin while a session is active returns `E_IO` (recoverable) and must not overwrite the original saved state. If setup fails, the original state is restored before the error is returned.
+
+The session remains active across any number of `terminal_read()` and `terminal_write()` calls. This is the normative resolution of the inter-call input gap: keystrokes typed between timed reads are received immediately by the next read and are not held by canonical line discipline. `terminal_session_begin()` is not idempotent; callers must pair one successful begin with exactly one end.
+
+### `terminal_session_end()`
+
+Ends the active interactive input session and restores the exact termios state saved by the matching successful `terminal_session_begin()`. Calling end without an active session returns `E_IO` (recoverable). The active-session state is cleared only after successful restoration; on restore failure, return `E_IO` and retain enough state for the host's final cleanup attempt. End is idempotent at the host-cleanup layer, but a second language-level call without an active session reports `E_IO`.
+
 ### `terminal_read(timeout_ms)`
 
-Waits up to `timeout_ms` milliseconds for one logical key event from standard input.
+Waits up to `timeout_ms` milliseconds for one logical key event from standard input. It requires an active session established by `terminal_session_begin()`; otherwise it returns `E_UNSUPPORTED` (recoverable) without changing terminal state. It does not enter or leave raw mode itself.
 
 Timeout contract:
 
@@ -184,14 +194,15 @@ The first implementation target is Linux (including supported Linux environments
 - obtain dimensions using the platform terminal interface, returning `none` when unavailable;
 - write and flush bytes to stdout without line transformation;
 - use a bounded wait primitive for key input;
-- save and restore the exact prior terminal settings;
-- avoid changing terminal settings when the required input TTY is absent or the call cannot safely proceed.
+- save and restore the exact prior terminal settings for a complete session;
+- keep non-canonical mode active across timed reads so inter-call keystrokes are not line-buffered;
+- avoid changing terminal settings when the required input TTY is absent or the session cannot safely begin.
 
 Do not invoke external commands to implement these operations.
 
-### Termios profile (normative for `terminal_read`)
+### Termios profile (normative for `terminal_session_begin` / `terminal_session_end`)
 
-`terminal_read()` may put stdin into a scoped raw/non-canonical read mode only for the duration of the call. The implementation must save the full original termios state before mutation and restore that exact saved state before returning.
+Only `terminal_session_begin()` changes terminal mode. It saves the full original termios state and applies the profile below. The profile remains active across `terminal_read()` calls, including the intervals between calls, until `terminal_session_end()` or host-level emergency cleanup restores the exact saved state. `terminal_read()` must never toggle termios.
 
 The following fields are modified as specified:
 
@@ -200,7 +211,7 @@ The following fields are modified as specified:
 - `c_cflag`: no change to mode/character-size/parity/baud bits except bits required by the platform to keep the existing configuration valid; preserve saved values.
 - `c_lflag`: clear `ICANON`, `ECHO`, `ECHOE`, `ECHOK`, `ECHONL`, `IEXTEN`; keep `ISIG` **enabled**; preserve all other local flags unchanged.
 - `VMIN`: `0`.
-- `VTIME`: `0` for a poll (`timeout_ms == 0`); otherwise `1` decisecond (100 ms) at most, and never more than the remaining call deadline rounded up to whole deciseconds. When `timeout_ms` is below 100 ms, `VTIME` must be `0` and the wait bounded by `poll()` (or equivalent) with a timeout of exactly the remaining deadline in milliseconds. The implementation enforces the overall `timeout_ms` deadline itself; no single wait step may overshoot it beyond scheduler tolerance.
+- `VTIME`: `0` for all session reads. `terminal_read(timeout_ms)` must use `poll()` (or an equivalent readiness primitive) against a monotonic deadline; `VTIME` must not act as a second timeout source. The overall deadline is `timeout_ms`, including escape-sequence ambiguity handling; no wait step may overshoot it beyond scheduler tolerance.
 
 No other termios behavior may be changed without an explicit specification update and justification.
 
@@ -218,8 +229,10 @@ Ctrl-C / signal semantics:
 
 Restoration strategy (normative):
 
-- Save termios before entering raw mode.
-- Restore exact saved termios before every ordinary return path: key read, timeout/`none`, poll, invalid argument, unsupported host, I/O error, and interpreter/runtime error.
+- Save termios once before entering session mode.
+- Restore exact saved termios on `terminal_session_end()`, on any ordinary interpreter/runtime exit that abandons an active session, and on host shutdown/cleanup.
+- A timeout or key result from `terminal_read()` does not restore termios; the session remains active by contract.
+- Invalid read arguments and recoverable read errors do not silently end the session; callers may handle the error and call `terminal_session_end()`, while host-level finalization remains the backstop.
 - Install process-level handling for `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` while interactive terminal mode may be active, so the handler can trigger best-effort terminal restoration using async-signal-safe operations only, then re-raise/default-terminate as appropriate. The exact mechanism is a T2 implementation decision, but it must be documented and tested.
 - A Rust `Drop` guard is useful for ordinary unwinding/returns but **must not** be presented as sufficient protection against signal termination.
 - Restoration must be idempotent (safe if attempted more than once).
@@ -233,7 +246,7 @@ Limits:
 
 - `terminal_info()` returns false TTY flags and unknown dimensions.
 - `terminal_write()` may write ordinary output to non-TTY stdout; it must never emit cursor-control sequences automatically.
-- `terminal_read()` on non-TTY stdin returns `E_UNSUPPORTED` (recoverable), explaining that interactive input requires a TTY, and must not mutate termios. This code is normative, not implementation-chosen.
+- `terminal_session_begin()` on non-TTY stdin returns `E_UNSUPPORTED` (recoverable), explaining that an interactive session requires a TTY, and must not mutate termios. `terminal_read()` without an active session also returns `E_UNSUPPORTED`. These codes are normative, not implementation-chosen.
 
 ## 7. Error and lifecycle contract
 
@@ -242,13 +255,13 @@ Diagnostics (normative):
 - `E_UNSUPPORTED` (recoverable): Host does not support the requested terminal operation (including default Host methods).
 - `E_RANGE` (recoverable): `timeout_ms` is negative or greater than `2_147_483_647`.
 - `E_TYPE`: wrong argument type/count for terminal natives.
-- `E_IO` (recoverable): read/write/flush/termios query/mode-change/restore failure.
+- `E_IO` (recoverable): read/write/flush/termios query/mode-change/restore failure, duplicate session begin, or session end without an active session.
 - Capability denial uses the normal capability diagnostic path (`E_CAPABILITY`), as with existing gated operations.
 
 Behavioral rules:
 
 - Timeouts are values (`none`), not errors.
-- No native terminal function may leave the terminal in a modified mode after an ordinary return, timeout, recoverable error, or interpreter error.
+- No completed Zyq program invocation may leave the terminal in a modified mode. An active session must be restored by explicit `terminal_session_end()` or by mandatory host-level cleanup on every interpreter/runtime termination path.
 - Restore failure must never be silently discarded.
 - If a key was read successfully but restoring termios fails, the call returns `E_IO` (restore failure); the key is not returned.
 - If an operation fails first (read/write/mode-change/timeout handling error) and restoration also fails, return one deterministic `E_IO` diagnostic that reports restoration failure and includes the original failure as context. Restoration failure must not be masked.
@@ -274,7 +287,7 @@ No implementation may silently add such a dependency.
 
 ### Capability / static analysis / CLI policy
 
-- `terminal_info`, `terminal_write`, `terminal_read` are rejected without `terminal` capability.
+- `terminal_info`, `terminal_write`, `terminal_session_begin`, `terminal_session_end`, and `terminal_read` are rejected without `terminal` capability.
 - Each function is available when `terminal` is granted.
 - A manifest requiring `terminal` cannot self-grant it.
 - `--allow terminal` grants it; `--deny terminal` denies it; `--deny` wins over `--allow` and `--allow-all`.
@@ -307,11 +320,15 @@ Use a pseudo-terminal (PTY), not a developer's interactive terminal:
 - non-ASCII bytes and invalid UTF-8 return `unknown` deterministically with bounded consumption.
 - `terminal_write()` output bytes are exact, flushed, and no newline is added.
 - `terminal_write()` works on non-TTY stdout and emits no automatic ANSI sequences.
-- original termios is restored after key read, timeout, poll, read error, write error, and interpreter/runtime failure.
+- original termios remains in the session profile across key reads, timeouts, and inter-call gaps; it is restored after explicit session end, write/read failure followed by cleanup, and interpreter/runtime failure.
 - `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` during a blocking/pending read do not leave the PTY in raw/non-canonical mode.
 - redirected stdin/stdout never causes raw mode to be enabled.
-- periodic refresh loop: at least 20 PTY cycles of `terminal_read(interval_ms)` + occasional key injection, with no hang, no drift beyond tolerance, and terminal state restored after each call.
-- keys typed between two `terminal_read()` calls, while the terminal is temporarily back in its saved (possibly canonical) mode, are not lost or line-buffered away: the next call returns them in order (`q`, arrows included). The PTY test must inject keys explicitly during that inter-call window, not only during a pending read; if the platform cannot guarantee this, the limitation is documented and Zyqtop must not rely on inter-call input.
+- `terminal_session_begin()` enters the specified profile once; repeated reads do not reapply or restore termios.
+- inject `q`, printable keys, and arrow sequences strictly between two `terminal_read()` calls; the next read returns them in order without requiring Enter.
+- periodic refresh loop: at least 20 PTY cycles of `terminal_read(interval_ms)` with occasional key injection during both pending reads and inter-call gaps; no hang, no lost input, no busy loop, and no deadline drift beyond tolerance.
+- `terminal_session_end()` restores the byte-for-byte original termios state.
+- interpreter success, runtime error, explicit exit, and signal interruption each trigger restoration through the documented cleanup path.
+- begin failure, duplicate begin, end without begin, and restore failure have deterministic diagnostics and preserve the original saved state for a final cleanup attempt.
 
 `SIGKILL` must not be tested as a successful restoration scenario; it is documented as outside in-process guarantee.
 
@@ -321,8 +338,8 @@ Only after the Zyq API is implemented and qualified:
 
 - interactive mode requires both `stdin_tty` and `stdout_tty`;
 - otherwise Zyqtop emits a clear diagnostic or selects its documented non-interactive behavior; it must not hang;
-- refresh uses `terminal_read(interval_ms)` as the timed event wait, not a busy loop;
-- `q` exits and restores the terminal;
+- Zyqtop calls `terminal_session_begin()` once before the interactive loop, uses `terminal_read(interval_ms)` as the timed event wait (not a busy loop), and calls `terminal_session_end()` on normal `q` exit;
+- the runtime/CLI host guarantees emergency restoration if Zyqtop exits through an interpreter/runtime error or a handled termination signal;
 - Ctrl-C follows POSIX signal behavior in v1 (no `ctrl_c` token contract);
 - CPU utilization is calculated from deltas between consecutive `/proc/stat` samples, with the first sample treated as a baseline;
 - `--plain` remains a separate, stable snapshot path with no terminal capability requirement;
@@ -334,7 +351,8 @@ These decisions remain open (and block implementation start):
 
 1. **Minimal POSIX dependency / mechanism:** authorize `libc` (or equivalent) for termios/poll/ioctl/signal operations, or prove an equivalent compliant approach. Rust std alone is not sufficient.
 2. **Signal-handling mechanism:** exact async-signal-safe restoration strategy and process/signal wiring for SIGINT/SIGTERM/SIGHUP/SIGQUIT, including interaction with blocking reads and idempotent restore.
-3. **Exact Host method Rust signatures:** concrete type names, timeout integer Rust type (`u32`/`i32`), and token representation.
-4. **Restore-failure diagnostic payload:** final message/context format when restore fails after primary success/failure (code remains `E_IO`).
+3. **Session ownership and host finalization:** exact Host state representation and how the CLI host guarantees cleanup on every interpreter exit path, including early return and panic/unwind.
+4. **Exact Host method Rust signatures:** concrete type names, timeout integer Rust type (`u32`/`i32`), and token representation.
+5. **Restore-failure diagnostic payload:** final message/context format when restore fails after primary success/failure (code remains `E_IO`).
 
 **Acceptance gate:** no Zyqtop refresh-loop work and no T2 implementation merge start until the Host compatibility test, capability/static/CLI tests, PTY restoration tests, and signal-interruption tests pass per §9.
