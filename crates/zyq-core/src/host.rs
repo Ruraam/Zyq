@@ -24,6 +24,25 @@ pub struct ProcessOutput {
     pub truncated: bool,
 }
 
+/// Terminal state observed by a host. T2a defines the contract only; real
+/// terminal detection is implemented in a later tranche.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerminalInfo {
+    pub stdin_tty: bool,
+    pub stdout_tty: bool,
+    pub columns: Option<u32>,
+    pub rows: Option<u32>,
+}
+
+fn unsupported_terminal(operation: &str) -> Diagnostic {
+    Diagnostic::runtime(
+        crate::diagnostic::codes::UNSUPPORTED,
+        format!("terminal operation `{operation}` is not supported by this host"),
+        crate::span::Span::default(),
+    )
+    .recoverable()
+}
+
 /// Everything the outside world offers to an instance.
 ///
 /// Implementations decide their own path policy; the engine only relays
@@ -51,6 +70,31 @@ pub trait Host {
         let _ = cancel;
         self.run_process(argv)
     }
+    /// Returns terminal TTY status and dimensions. Default performs no I/O.
+    fn terminal_info(&mut self) -> Result<TerminalInfo, Diagnostic> {
+        Err(unsupported_terminal("terminal_info"))
+    }
+
+    /// Writes terminal text without adding a newline.
+    fn terminal_write(&mut self, _text: &str) -> Result<(), Diagnostic> {
+        Err(unsupported_terminal("terminal_write"))
+    }
+
+    /// Begins a terminal input session. The default does not change terminal state.
+    fn terminal_session_begin(&mut self) -> Result<(), Diagnostic> {
+        Err(unsupported_terminal("terminal_session_begin"))
+    }
+
+    /// Ends a terminal input session.
+    fn terminal_session_end(&mut self) -> Result<(), Diagnostic> {
+        Err(unsupported_terminal("terminal_session_end"))
+    }
+
+    /// Waits for one normalized key token for at most timeout_ms milliseconds.
+    fn terminal_read(&mut self, _timeout_ms: u32) -> Result<Option<String>, Diagnostic> {
+        Err(unsupported_terminal("terminal_read"))
+    }
+
     /// Appends without truncating (creation allowed). Not atomic.
     fn append_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic>;
     fn path_exists(&mut self, path: &str) -> Result<bool, Diagnostic>;
@@ -67,16 +111,18 @@ pub enum Capability {
     Args,
     Stdin,
     Process,
+    Terminal,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 6] = [
+    pub const ALL: [Capability; 7] = [
         Capability::FsRead,
         Capability::FsWrite,
         Capability::Env,
         Capability::Args,
         Capability::Stdin,
         Capability::Process,
+        Capability::Terminal,
     ];
 
     pub fn name(self) -> &'static str {
@@ -87,6 +133,7 @@ impl Capability {
             Capability::Args => "args",
             Capability::Stdin => "stdin",
             Capability::Process => "process.run",
+            Capability::Terminal => "terminal",
         }
     }
 
@@ -98,6 +145,7 @@ impl Capability {
             "args" => Some(Capability::Args),
             "stdin" => Some(Capability::Stdin),
             "process.run" => Some(Capability::Process),
+            "terminal" => Some(Capability::Terminal),
             _ => None,
         }
     }

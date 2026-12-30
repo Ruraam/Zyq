@@ -521,6 +521,36 @@ impl Engine {
         host.stdin_lines().map_err(|d| d.localize(span))
     }
 
+    pub fn host_terminal_info(&mut self, span: Span) -> Result<crate::host::TerminalInfo, Diagnostic> {
+        self.require_capability(Capability::Terminal, span)?;
+        let host = self.host_mut(span)?;
+        host.terminal_info().map_err(|d| d.localize(span))
+    }
+
+    pub fn host_terminal_write(&mut self, text: &str, span: Span) -> Result<(), Diagnostic> {
+        self.require_capability(Capability::Terminal, span)?;
+        let host = self.host_mut(span)?;
+        host.terminal_write(text).map_err(|d| d.localize(span))
+    }
+
+    pub fn host_terminal_session_begin(&mut self, span: Span) -> Result<(), Diagnostic> {
+        self.require_capability(Capability::Terminal, span)?;
+        let host = self.host_mut(span)?;
+        host.terminal_session_begin().map_err(|d| d.localize(span))
+    }
+
+    pub fn host_terminal_session_end(&mut self, span: Span) -> Result<(), Diagnostic> {
+        self.require_capability(Capability::Terminal, span)?;
+        let host = self.host_mut(span)?;
+        host.terminal_session_end().map_err(|d| d.localize(span))
+    }
+
+    pub fn host_terminal_read(&mut self, timeout_ms: u32, span: Span) -> Result<Option<String>, Diagnostic> {
+        self.require_capability(Capability::Terminal, span)?;
+        let host = self.host_mut(span)?;
+        host.terminal_read(timeout_ms).map_err(|d| d.localize(span))
+    }
+
     pub fn host_open_lines(
         &mut self,
         path: &str,

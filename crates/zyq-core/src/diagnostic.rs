@@ -25,6 +25,7 @@ pub mod codes {
     pub const CONVERT: &str = "E_CONVERT";
     pub const CAPABILITY: &str = "E_CAPABILITY";
     pub const IO: &str = "E_IO";
+    pub const UNSUPPORTED: &str = "E_UNSUPPORTED";
     pub const ENV: &str = "E_ENV";
     pub const STREAM_CLOSED: &str = "E_STREAM_CLOSED";
     pub const EXIT: &str = "E_EXIT";

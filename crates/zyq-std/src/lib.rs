@@ -20,6 +20,7 @@ pub fn capability_for(name: &str) -> Option<Capability> {
         "env" => Some(Capability::Env),
         "args" => Some(Capability::Args),
         "run" => Some(Capability::Process),
+        "terminal_info" | "terminal_write" | "terminal_session_begin" | "terminal_session_end" | "terminal_read" => Some(Capability::Terminal),
         _ => None,
     }
 }
@@ -105,6 +106,11 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("list_dir", 1, Some(1), list_dir);
     engine.register_native("env", 1, Some(1), env);
     engine.register_native("run", 1, Some(1), run);
+    engine.register_native("terminal_info", 0, Some(0), terminal_info);
+    engine.register_native("terminal_write", 1, Some(1), terminal_write);
+    engine.register_native("terminal_session_begin", 0, Some(0), terminal_session_begin);
+    engine.register_native("terminal_session_end", 0, Some(0), terminal_session_end);
+    engine.register_native("terminal_read", 1, Some(1), terminal_read);
     engine.register_native("exit", 1, Some(1), exit);
     json::install(engine);
 }
@@ -1826,6 +1832,43 @@ fn process_output_to_value(
         ));
     }
     engine.make_dict(entries)
+}
+
+fn terminal_info(engine: &mut Engine, _args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let info = engine.host_terminal_info(span)?;
+    let mut entries = Vec::with_capacity(4);
+    entries.push((engine.make_str_checked("stdin_tty", span)?, Value::Bool(info.stdin_tty)));
+    entries.push((engine.make_str_checked("stdout_tty", span)?, Value::Bool(info.stdout_tty)));
+    entries.push((engine.make_str_checked("columns", span)?, info.columns.map(|v| Value::Int(v as i64)).unwrap_or(Value::None)));
+    entries.push((engine.make_str_checked("rows", span)?, info.rows.map(|v| Value::Int(v as i64)).unwrap_or(Value::None)));
+    engine.make_dict(entries)
+}
+
+fn terminal_write(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    engine.host_terminal_write(text, span)?;
+    Ok(Value::None)
+}
+
+fn terminal_session_begin(engine: &mut Engine, _args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.host_terminal_session_begin(span)?;
+    Ok(Value::None)
+}
+
+fn terminal_session_end(engine: &mut Engine, _args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    engine.host_terminal_session_end(span)?;
+    Ok(Value::None)
+}
+
+fn terminal_read(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let timeout_ms = int_arg(&args[0], span)?;
+    if !(0..=2_147_483_647).contains(&timeout_ms) {
+        return Err(err(codes::RANGE, "terminal_read timeout_ms must be between 0 and 2147483647", span).recoverable());
+    }
+    match engine.host_terminal_read(timeout_ms as u32, span)? {
+        Some(token) => engine.make_str_checked(token, span),
+        None => Ok(Value::None),
+    }
 }
 
 fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
