@@ -105,7 +105,7 @@ fn sigint_during_read_restores_termios_and_kills_by_signal() {
                 .into_owned(),
         )
     };
-    let _master_file = unsafe { std::fs::File::from_raw_fd(master) };
+    let master_file = unsafe { std::fs::File::from_raw_fd(master) };
     let slave = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -140,7 +140,15 @@ fn sigint_during_read_restores_termios_and_kills_by_signal() {
     assert_eq!(before.c_iflag, after.c_iflag);
 }
 
-fn spawn_pty(script_body: &str, name: &str) -> (std::process::Child, std::fs::File, libc::termios) {
+fn spawn_pty(
+    script_body: &str,
+    name: &str,
+) -> (
+    std::process::Child,
+    std::fs::File,
+    std::fs::File,
+    libc::termios,
+) {
     let (master, slave_name) = unsafe {
         let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
         assert!(m >= 0);
@@ -153,7 +161,7 @@ fn spawn_pty(script_body: &str, name: &str) -> (std::process::Child, std::fs::Fi
                 .into_owned(),
         )
     };
-    let _master_file = unsafe { std::fs::File::from_raw_fd(master) };
+    let master_file = unsafe { std::fs::File::from_raw_fd(master) };
     let slave = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -173,12 +181,12 @@ fn spawn_pty(script_body: &str, name: &str) -> (std::process::Child, std::fs::Fi
         .spawn()
         .unwrap();
     // Keep slave open via master_file pair: return slave as second file.
-    (child, slave, before)
+    (child, master_file, slave, before)
 }
 
 #[test]
 fn exit_during_session_restores_termios() {
-    let (mut child, slave, before) =
+    let (mut child, _master, slave, before) =
         spawn_pty("terminal_session_begin()\nexit(3)\n", "zyq-pty-exit.zyq");
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(3));
@@ -192,7 +200,7 @@ fn exit_during_session_restores_termios() {
 #[test]
 fn sigterm_cpu_bound_restores_termios() {
     use std::os::unix::process::ExitStatusExt;
-    let (mut child, slave, before) = spawn_pty(
+    let (mut child, _master, slave, before) = spawn_pty(
         "terminal_session_begin()\nx = 0\nwhile true { x = x + 1 }\n",
         "zyq-pty-cpu.zyq",
     );
