@@ -31,7 +31,7 @@ A timed key wait is deliberately preferred over a separate `sleep`: the same ope
 
 ## 3. Proposed language API
 
-Expose four native functions from `zyq-std`:
+Expose three native functions from `zyq-std`:
 
 ### `terminal_info()`
 
@@ -195,12 +195,12 @@ Do not invoke external commands to implement these operations.
 
 The following fields are modified as specified:
 
-- `c_iflag`: clear `BRKINT`, `ICRNL`, `INLCR`, `IGNCR`, `IXON`, `IXOFF`; preserve all other input flags unchanged.
+- `c_iflag`: clear `BRKINT`, `ICRNL`, `INLCR`, `IGNCR`, `IXON`, `IXOFF`, `ISTRIP`; preserve all other input flags unchanged. Clearing `ISTRIP` is normative: if the saved configuration had it set, high bits of received bytes would be stripped, breaking the deterministic non-ASCII / invalid-UTF-8 contract of §5. The exact saved state, `ISTRIP` included, is restored on return.
 - `c_oflag`: no change (preserve output processing exactly as saved; in particular do not disable `OPOST`).
 - `c_cflag`: no change to mode/character-size/parity/baud bits except bits required by the platform to keep the existing configuration valid; preserve saved values.
 - `c_lflag`: clear `ICANON`, `ECHO`, `ECHOE`, `ECHOK`, `ECHONL`, `IEXTEN`; keep `ISIG` **enabled**; preserve all other local flags unchanged.
 - `VMIN`: `0`.
-- `VTIME`: `0` for a poll (`timeout_ms == 0`); otherwise `1` decisecond (100 ms) or another value that does not exceed the remaining call deadline. The implementation must still enforce the overall `timeout_ms` deadline itself.
+- `VTIME`: `0` for a poll (`timeout_ms == 0`); otherwise `1` decisecond (100 ms) at most, and never more than the remaining call deadline rounded up to whole deciseconds. When `timeout_ms` is below 100 ms, `VTIME` must be `0` and the wait bounded by `poll()` (or equivalent) with a timeout of exactly the remaining deadline in milliseconds. The implementation enforces the overall `timeout_ms` deadline itself; no single wait step may overshoot it beyond scheduler tolerance.
 
 No other termios behavior may be changed without an explicit specification update and justification.
 
@@ -233,7 +233,7 @@ Limits:
 
 - `terminal_info()` returns false TTY flags and unknown dimensions.
 - `terminal_write()` may write ordinary output to non-TTY stdout; it must never emit cursor-control sequences automatically.
-- `terminal_read()` returns a stable recoverable diagnostic explaining that interactive input requires a TTY and must not mutate termios.
+- `terminal_read()` on non-TTY stdin returns `E_UNSUPPORTED` (recoverable), explaining that interactive input requires a TTY, and must not mutate termios. This code is normative, not implementation-chosen.
 
 ## 7. Error and lifecycle contract
 
@@ -311,6 +311,7 @@ Use a pseudo-terminal (PTY), not a developer's interactive terminal:
 - `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` during a blocking/pending read do not leave the PTY in raw/non-canonical mode.
 - redirected stdin/stdout never causes raw mode to be enabled.
 - periodic refresh loop: at least 20 PTY cycles of `terminal_read(interval_ms)` + occasional key injection, with no hang, no drift beyond tolerance, and terminal state restored after each call.
+- keys typed between two `terminal_read()` calls, while the terminal is temporarily back in its saved (possibly canonical) mode, are not lost or line-buffered away: the next call returns them in order (`q`, arrows included). The PTY test must inject keys explicitly during that inter-call window, not only during a pending read; if the platform cannot guarantee this, the limitation is documented and Zyqtop must not rely on inter-call input.
 
 `SIGKILL` must not be tested as a successful restoration scenario; it is documented as outside in-process guarantee.
 
