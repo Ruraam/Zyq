@@ -1,9 +1,9 @@
-# Zyq terminal API — v1 design specification (v2.4)
+# Zyq terminal API — v1 design specification (v2.5)
 
-**Status:** v2.4 session-scoped proposal for independent review (documentation only; not an implementation mandate)  
+**Status:** v2.5 session-scoped proposal for independent review (documentation only; not an implementation mandate)  
 **Scope:** Zyq runtime and native CLI host only. Zyqtop is explicitly out of scope for this phase.  
-**Revision base:** v2.3 on `spec/terminal-api-v1`; this v2.4 change records the minimal POSIX dependency arbitration and is documentation-only.  
-**Supersedes:** v1, v2, v2.1, v2.2, and v2.3 drafts; resolves the inter-call canonical-mode gap by making raw input an explicit session-scoped lifecycle.
+**Revision base:** v2.4 on `spec/terminal-api-v1`; this v2.5 change specifies the proposed signal-notification and terminal-restoration architecture and is documentation-only.  
+**Supersedes:** v1, v2, v2.1, v2.2, v2.3, and v2.4 drafts; resolves the inter-call canonical-mode gap by making raw input an explicit session-scoped lifecycle.
 
 ## 1. Goals
 
@@ -225,26 +225,59 @@ Rationale/constraint:
 
 ### Signal and interruption contract
 
-Ctrl-C / signal semantics:
+#### Architecture: signal notification, normal-context cleanup
 
-- With `ISIG` enabled, Ctrl-C is delivered as POSIX `SIGINT` (not as a `ctrl_c` key token). Equivalent terminal-generated signals covered by `ISIG` follow normal POSIX behavior.
+T2 must use a two-stage design. A POSIX signal handler is only a notification path; it must not run interpreter code, acquire Rust locks, allocate, format diagnostics, unwind, or call arbitrary Rust functions.
 
-Restoration strategy (normative):
+- Create a private, nonblocking, close-on-exec self-pipe owned by the Linux CLI terminal coordinator. The read end is included in the same `poll()` set as stdin; the write end is used only to wake the coordinator.
+- Install `sigaction()` handlers for `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, `SIGTSTP`, `SIGTTIN`, and `SIGTTOU` only while a terminal session is active. Save the previous dispositions and restore them when the coordinator is dismantled.
+- A handler performs only an async-signal-safe `write()` of a compact signal identifier to the self-pipe, then returns. It must preserve and restore `errno`. It must not call `tcsetattr()`, Rust APIs, logging, allocation, locks, or the Zyq engine.
+- The pipe is nonblocking. If a write reports `EAGAIN`, an unread wakeup is already pending; the coordinator must drain the pipe and process the recorded pending signal state. T2 must use a signal-safe pending representation and prove that a full pipe cannot lose the fact that an interruption is pending. Signals may coalesce; the first pending termination signal takes precedence over later ones, while stop signals are processed one at a time.
+- Do not use `SA_RESTART` for these handlers. Interrupted blocking operations must return to the coordinator. The only permitted blocking wait in the key-read path is the bounded `poll()` over stdin and the self-pipe.
+- The coordinator processes notifications in ordinary thread context. It restores terminal state before propagating a termination or performing a job-control stop. Runtime safe points must also observe pending termination when the interpreter is executing code rather than waiting in `poll()`; a signal must not be deferred indefinitely by a CPU-bound script.
+- T2 must specify and test the signal-safe pending representation, pipe-full behavior, signal coalescing/priority, and the ownership/lifetime rules that prevent a handler from writing to a closed or reused descriptor.
 
-- Save termios once before entering session mode.
-- Restore exact saved termios on `terminal_session_end()`, on any ordinary interpreter/runtime exit that abandons an active session, and on host shutdown/cleanup.
-- A timeout or key result from `terminal_read()` does not restore termios; the session remains active by contract.
-- Invalid read arguments and recoverable read errors do not silently end the session; callers may handle the error and call `terminal_session_end()`, while host-level finalization remains the backstop.
-- Install process-level handling for `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` while interactive terminal mode may be active, so the handler can trigger best-effort terminal restoration using async-signal-safe operations only, then re-raise/default-terminate as appropriate. The exact mechanism is a T2 implementation decision, but it must be documented and tested.
-- Suspension (`Ctrl-Z` / `SIGTSTP`, also `SIGTTIN`/`SIGTTOU`): with `ISIG` enabled the process can be stopped while the session profile is active. The implementation must restore the exact saved termios before the process actually stops, and reapply the session profile on `SIGCONT` resume if the session is still active; keys typed while stopped belong to the shell, not to the session. If the platform mechanism cannot guarantee this, suspension during a session is a documented v1 limitation and the PTY matrix must say so explicitly instead of claiming coverage.
-- Engine limits during a session: fuel exhaustion, deadline expiry, or any interpreter stop while a session is active is an ordinary termination path for §7; host cleanup restores termios exactly as on runtime error. A long interactive session must not be silently killed by default fuel without that cleanup, and the CLI must document how interactive programs raise or disable fuel.
-- A Rust `Drop` guard is useful for ordinary unwinding/returns but **must not** be presented as sufficient protection against signal termination.
-- Restoration must be idempotent (safe if attempted more than once).
+This design deliberately keeps terminal restoration out of the asynchronous handler. Although selected POSIX functions have async-signal-safe status, calling terminal and Rust runtime operations directly from a handler would create unnecessary state and reentrancy hazards.
 
-Limits:
+#### Termination signals
 
-- `SIGKILL`, hardware crash, power loss, and abrupt host termination are explicitly outside in-process restoration guarantees.
-- If a signal arrives between save and restore, the implementation must minimize the window and restore on normal handler-managed paths; no persistent raw mode may be left by any ordinary Zyq return path.
+For `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT`:
+
+1. The handler notifies the coordinator and returns.
+2. The coordinator stops further Zyq execution and attempts exact termios restoration in normal context. Restoration is idempotent and uses the original saved state.
+3. The coordinator restores the previous disposition for the received signal, closes/unregisters its self-pipe only after handlers can no longer target it, and re-delivers the signal to the process so the previous/default process semantics are preserved.
+4. If restoration fails, the process still follows the signal's normal termination semantics; the host must emit or retain the deterministic `E_IO` restoration diagnostic where the execution model permits it, but must not suppress the signal merely to preserve a diagnostic.
+
+Signals arriving during setup or teardown must be serialized with session-state transitions. T2 must block the managed signal set around publication/removal of the active coordinator and its descriptors, then restore the caller's prior signal mask. The implementation must not expose a window in which a handler can write to a closed or recycled descriptor.
+
+#### Job-control suspension and resume
+
+For `SIGTSTP`, `SIGTTIN`, and `SIGTTOU`:
+
+1. The handler only notifies the coordinator.
+2. In normal context, the coordinator restores the exact saved termios state before stopping.
+3. It temporarily restores the default disposition for the stop signal, unblocks that signal, and re-delivers it to the process. This lets the shell/job-control environment perform the actual stop.
+4. After the process resumes (normally due to `SIGCONT`), execution continues after the re-delivery point. The coordinator reinstalls its session handlers, re-enters the specified noncanonical/no-echo profile, and resumes the active session. If reapplication fails, the session is marked unusable, a deterministic `E_IO` is returned, and final cleanup still attempts restoration.
+5. The coordinator must handle a termination signal pending during the stop/resume transition before accepting further key input.
+
+The self-pipe and handler lifetime must remain valid across the stop/resume sequence. Keys typed while the process is stopped belong to the foreground shell or another foreground process; they are not promised to be delivered to the suspended Zyq session.
+
+#### Session cleanup and runtime exits
+
+- Save termios once before entering session mode; keep the saved structure immutable until restoration succeeds and the session is fully dismantled.
+- Restore exact saved termios on explicit `terminal_session_end()`, every ordinary interpreter/runtime exit that abandons an active session, and host shutdown/cleanup.
+- A timeout or key result from `terminal_read()` does not restore termios. Invalid read arguments and recoverable read errors do not silently end the session.
+- Fuel exhaustion, deadline expiry, explicit exit, runtime error, and panic/unwind must all converge on the same host finalization path. A Rust `Drop` guard may provide unwind protection but is not the cleanup architecture and is not sufficient for signal termination.
+- Interactive CLI execution must not be silently killed by a default fuel budget without cleanup. T2 must define how interactive programs raise or disable fuel and ensure all engine stop paths reach host finalization.
+- Restore failure must remain observable as `E_IO`; it must not be masked by the primary error. If both the primary operation and restoration fail, report restoration failure and preserve the primary failure as context.
+- Restoration is idempotent. `SIGKILL`, hardware crash, power loss, and abrupt host termination remain outside in-process guarantees.
+
+#### Ownership constraints
+
+- The CLI terminal coordinator is the sole owner of the saved termios state, self-pipe, installed signal dispositions, and session-active state.
+- The coordinator must run all state transitions and cleanup on the owning runtime thread. The handler must not access mutable Rust session state.
+- T2 must either guarantee that the CLI process has no additional threads while the terminal session is active, or provide a separately reviewed process-wide signal-mask/descriptor-lifetime design. A thread-local mask change must not be presented as process-wide signal serialization.
+- The coordinator must preserve and restore prior signal dispositions and the prior signal mask. It must not silently replace application-installed handlers permanently.
 
 ### Non-TTY behavior
 
@@ -361,9 +394,10 @@ Only after the Zyq API is implemented and qualified:
 
 These decisions remain open (and block implementation start):
 
-1. **Signal-handling mechanism:** exact async-signal-safe restoration strategy and process/signal wiring for SIGINT/SIGTERM/SIGHUP/SIGQUIT, including interaction with blocking reads and idempotent restore.
-2. **Session ownership and host finalization:** exact Host state representation and how the CLI host guarantees cleanup on every interpreter exit path, including early return and panic/unwind.
-3. **Exact Host method Rust signatures:** concrete type names, timeout integer Rust type (`u32`/`i32`), and token representation.
-4. **Restore-failure diagnostic payload:** final message/context format when restore fails after primary success/failure (code remains `E_IO`).
+1. **Signal coordinator implementation details:** exact signal-safe pending representation, self-pipe full/coalescing policy, descriptor lifetime proof, and serialization of setup/teardown with signal delivery.
+2. **Job-control feasibility:** prove the restore-stop-resume-reapply sequence for SIGTSTP/SIGTTIN/SIGTTOU on the supported Linux PTY environments, or explicitly narrow the v1 guarantee and tests.
+3. **Session ownership and host finalization:** exact Host state representation and how the CLI host guarantees cleanup on every interpreter exit path, including early return and panic/unwind; establish the single-thread constraint or a reviewed process-wide alternative.
+4. **Exact Host method Rust signatures:** concrete type names, timeout integer Rust type (`u32`/`i32`), and token representation.
+5. **Restore-failure diagnostic payload:** final message/context format when restore fails after primary success/failure (code remains `E_IO`).
 
 **Acceptance gate:** no Zyqtop refresh-loop work and no T2 implementation merge start until the Host compatibility test, capability/static/CLI tests, PTY restoration tests, and signal-interruption tests pass per §9.
