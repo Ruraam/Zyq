@@ -1,6 +1,6 @@
-# Zyq terminal API — v1 design specification (v2.2)
+# Zyq terminal API — v1 design specification (v2.3)
 
-**Status:** v2.2 session-scoped proposal for independent review (documentation only; not an implementation mandate)  
+**Status:** v2.3 session-scoped proposal for independent review (documentation only; not an implementation mandate)  
 **Scope:** Zyq runtime and native CLI host only. Zyqtop is explicitly out of scope for this phase.  
 **Revision base:** v2.1 on `spec/terminal-api-v1`; this v2.2 change is documentation-only.
 **Supersedes:** v1, v2, and v2.1 drafts; resolves the inter-call canonical-mode gap by making raw input an explicit session-scoped lifecycle.
@@ -208,7 +208,7 @@ Only `terminal_session_begin()` changes terminal mode. It saves the full origina
 
 The following fields are modified as specified:
 
-- `c_iflag`: clear `BRKINT`, `ICRNL`, `INLCR`, `IGNCR`, `IXON`, `IXOFF`, `ISTRIP`; preserve all other input flags unchanged. Clearing `ISTRIP` is normative: if the saved configuration had it set, high bits of received bytes would be stripped, breaking the deterministic non-ASCII / invalid-UTF-8 contract of §5. The exact saved state, `ISTRIP` included, is restored on session end or host-level emergency cleanup.
+- `c_iflag`: clear `BRKINT`, `ICRNL`, `INLCR`, `IGNCR`, `IXON`, `IXOFF`, `ISTRIP`; preserve all other input flags unchanged. Clearing `ISTRIP` is normative: if the saved configuration had it set, high bits of received bytes would be stripped, breaking the deterministic non-ASCII / invalid-UTF-8 contract of §3. The exact saved state, `ISTRIP` included, is restored on session end or host-level emergency cleanup.
 - `c_oflag`: no change (preserve output processing exactly as saved; in particular do not disable `OPOST`).
 - `c_cflag`: no change to mode/character-size/parity/baud bits except bits required by the platform to keep the existing configuration valid; preserve saved values.
 - `c_lflag`: clear `ICANON`, `ECHO`, `ECHOE`, `ECHOK`, `ECHONL`, `IEXTEN`; keep `ISIG` **enabled**; preserve all other local flags unchanged.
@@ -236,6 +236,8 @@ Restoration strategy (normative):
 - A timeout or key result from `terminal_read()` does not restore termios; the session remains active by contract.
 - Invalid read arguments and recoverable read errors do not silently end the session; callers may handle the error and call `terminal_session_end()`, while host-level finalization remains the backstop.
 - Install process-level handling for `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` while interactive terminal mode may be active, so the handler can trigger best-effort terminal restoration using async-signal-safe operations only, then re-raise/default-terminate as appropriate. The exact mechanism is a T2 implementation decision, but it must be documented and tested.
+- Suspension (`Ctrl-Z` / `SIGTSTP`, also `SIGTTIN`/`SIGTTOU`): with `ISIG` enabled the process can be stopped while the session profile is active. The implementation must restore the exact saved termios before the process actually stops, and reapply the session profile on `SIGCONT` resume if the session is still active; keys typed while stopped belong to the shell, not to the session. If the platform mechanism cannot guarantee this, suspension during a session is a documented v1 limitation and the PTY matrix must say so explicitly instead of claiming coverage.
+- Engine limits during a session: fuel exhaustion, deadline expiry, or any interpreter stop while a session is active is an ordinary termination path for §7; host cleanup restores termios exactly as on runtime error. A long interactive session must not be silently killed by default fuel without that cleanup, and the CLI must document how interactive programs raise or disable fuel.
 - A Rust `Drop` guard is useful for ordinary unwinding/returns but **must not** be presented as sufficient protection against signal termination.
 - Restoration must be idempotent (safe if attempted more than once).
 
@@ -325,6 +327,7 @@ Use a pseudo-terminal (PTY), not a developer's interactive terminal:
 - `terminal_write()` works on non-TTY stdout and emits no automatic ANSI sequences.
 - original termios remains in the session profile across key reads, timeouts, and inter-call gaps; it is restored after explicit session end, write/read failure followed by cleanup, and interpreter/runtime failure.
 - `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` during a blocking/pending read do not leave the PTY in raw/non-canonical mode.
+- `SIGTSTP` during a session restores the saved termios before stopping; `SIGCONT` reapplies the session profile and reads continue (or the documented-limitation path above is asserted instead).
 - redirected stdin/stdout never causes raw mode to be enabled.
 - `terminal_session_begin()` enters the specified profile once; repeated reads do not reapply or restore termios.
 - inject `q`, printable keys, and arrow sequences strictly between two `terminal_read()` calls; the next read returns them in order without requiring Enter.
