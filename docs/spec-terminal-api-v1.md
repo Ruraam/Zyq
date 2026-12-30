@@ -1,8 +1,8 @@
-# Zyq terminal API — v1 design specification (v2)
+# Zyq terminal API — v1 design specification (v2.2)
 
 **Status:** v2.2 session-scoped proposal for independent review (documentation only; not an implementation mandate)  
 **Scope:** Zyq runtime and native CLI host only. Zyqtop is explicitly out of scope for this phase.  
-**Baseline reviewed:** `Ruraam/Zyq`, branch `spec/terminal-api-v1`, HEAD `c4a0b90a9f413ce0c99ed34b0e7505edcbd6ecb8` (2026-12-29).  
+**Revision base:** v2.1 on `spec/terminal-api-v1`; this v2.2 change is documentation-only.
 **Supersedes:** v1, v2, and v2.1 drafts; resolves the inter-call canonical-mode gap by making raw input an explicit session-scoped lifecycle.
 
 ## 1. Goals
@@ -139,11 +139,13 @@ Do not add this function. Its result duplicates `terminal_info()` and risks ambi
 
 The current architecture places all external I/O behind `zyq_core::host::Host`; `zyq-std` registers language functions and the CLI supplies the native implementation. Preserve that boundary (`crates/zyq-core/src/host.rs`, `crates/zyq-core/src/interp/mod.rs`, `crates/zyq-std/src/lib.rs`, `crates/zyq-cli/src/main.rs`).
 
-Add narrowly scoped host operations corresponding to the three public functions (no `terminal_available`). Prefer typed Rust results over passing language dictionaries through the Host trait. A suggested shape is:
+Add narrowly scoped host operations corresponding to the five public functions (no `terminal_available`). Prefer typed Rust results over passing language dictionaries through the Host trait. A suggested shape is:
 
 - `TerminalInfo { stdin_tty: bool, stdout_tty: bool, columns: Option<u16/u32>, rows: Option<u16/u32> }`;
 - `terminal_info(&mut self) -> Result<TerminalInfo, Diagnostic>`;
 - `terminal_write(&mut self, text: &str) -> Result<(), Diagnostic>`;
+- `terminal_session_begin(&mut self) -> Result<(), Diagnostic>`;
+- `terminal_session_end(&mut self) -> Result<(), Diagnostic>`;
 - `terminal_read(&mut self, timeout_ms: u32/i32 as decided by implementation, within v1 range) -> Result<Option<String /* normalized key token */>, Diagnostic>`.
 
 The exact Rust names are implementation details for T2; the behavioral contracts in this document are normative.
@@ -171,7 +173,7 @@ Required integration checklist (complete):
 
 - `zyq-core` capability enum: add `Terminal` variant, include it in `Capability::ALL`, `name() -> "terminal"`, `parse("terminal")`.
 - `zyq-core` runtime: add engine host wrappers for terminal operations that call `require_capability(Capability::Terminal, span)` before any Host access; keep terminal methods separate from stdin/file/process/env/args wrappers.
-- `zyq-std`: map `terminal_info`, `terminal_write`, `terminal_read` to `Capability::Terminal` in `capability_for()`; register the three natives in `install()`; natives must pass through engine wrappers / capability checks before host I/O.
+- `zyq-std`: map `terminal_info`, `terminal_write`, `terminal_session_begin`, `terminal_session_end`, and `terminal_read` to `Capability::Terminal` in `capability_for()`; register all five natives in `install()`; natives must pass through engine wrappers / capability checks before host I/O.
 - static analysis/check: `zyq check` must report missing `terminal` capability for direct references/calls to terminal natives when capabilities are restricted.
 - CLI: `--allow terminal` and `--deny terminal` accepted through existing capability parsing; `--allow-all` includes terminal via `Capability::ALL`; `--deny` remains absolute priority; manifest may require `terminal` but cannot grant it.
 - script/install metadata: terminal capability names in script headers/manifests follow existing parsing rules.
@@ -206,7 +208,7 @@ Only `terminal_session_begin()` changes terminal mode. It saves the full origina
 
 The following fields are modified as specified:
 
-- `c_iflag`: clear `BRKINT`, `ICRNL`, `INLCR`, `IGNCR`, `IXON`, `IXOFF`, `ISTRIP`; preserve all other input flags unchanged. Clearing `ISTRIP` is normative: if the saved configuration had it set, high bits of received bytes would be stripped, breaking the deterministic non-ASCII / invalid-UTF-8 contract of §5. The exact saved state, `ISTRIP` included, is restored on return.
+- `c_iflag`: clear `BRKINT`, `ICRNL`, `INLCR`, `IGNCR`, `IXON`, `IXOFF`, `ISTRIP`; preserve all other input flags unchanged. Clearing `ISTRIP` is normative: if the saved configuration had it set, high bits of received bytes would be stripped, breaking the deterministic non-ASCII / invalid-UTF-8 contract of §5. The exact saved state, `ISTRIP` included, is restored on session end or host-level emergency cleanup.
 - `c_oflag`: no change (preserve output processing exactly as saved; in particular do not disable `OPOST`).
 - `c_cflag`: no change to mode/character-size/parity/baud bits except bits required by the platform to keep the existing configuration valid; preserve saved values.
 - `c_lflag`: clear `ICANON`, `ECHO`, `ECHOE`, `ECHOK`, `ECHONL`, `IEXTEN`; keep `ISIG` **enabled**; preserve all other local flags unchanged.
@@ -263,8 +265,9 @@ Behavioral rules:
 - Timeouts are values (`none`), not errors.
 - No completed Zyq program invocation may leave the terminal in a modified mode. An active session must be restored by explicit `terminal_session_end()` or by mandatory host-level cleanup on every interpreter/runtime termination path.
 - Restore failure must never be silently discarded.
-- If a key was read successfully but restoring termios fails, the call returns `E_IO` (restore failure); the key is not returned.
-- If an operation fails first (read/write/mode-change/timeout handling error) and restoration also fails, return one deterministic `E_IO` diagnostic that reports restoration failure and includes the original failure as context. Restoration failure must not be masked.
+- If `terminal_session_end()` cannot restore termios, it returns `E_IO`; the host retains the saved state and must make a final cleanup attempt before process termination.
+- If session setup or another operation fails and cleanup also fails, return one deterministic `E_IO` diagnostic that reports restoration failure and includes the original failure as context. Restoration failure must not be masked.
+- A `terminal_read()` timeout, key result, or recoverable read error does not end the session and therefore does not trigger restoration.
 - Default Host methods must return explicit `E_UNSUPPORTED` diagnostics and must never panic.
 
 ## 8. Dependency decision (open, not taken in this revision)
