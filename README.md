@@ -8,7 +8,7 @@
 [![Latest release](https://img.shields.io/github/v/release/Ruraam/Zyq?display_name=tag)](https://github.com/Ruraam/Zyq/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Ruraam/Zyq/v0.1.1/total)](https://github.com/Ruraam/Zyq/releases/tag/v0.1.1)
 [![License](https://img.shields.io/github/license/Ruraam/Zyq)](LICENSE)
-[![MSRV](https://img.shields.io/badge/MSRV-1.85.1-orange)](https://github.com/Ruraam/Zyq#platforms-and-qualification)
+[![MSRV](https://img.shields.io/badge/MSRV-1.89.0-orange)](https://github.com/Ruraam/Zyq#platforms-and-qualification)
 [![Rust](https://img.shields.io/badge/language-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 [![GitHub stars](https://img.shields.io/github/stars/Ruraam/Zyq?style=social)](https://github.com/Ruraam/Zyq/stargazers)
 
@@ -131,6 +131,10 @@ zyq --allow fs.read -e '>sha256_file("backup.bin")'
 # streams the file in 8192-byte chunks, constant memory
 ```
 
+### Atomic compare-and-replace
+
+`atomic_replace_if_hash(path, expected, data)` publishes a complete file only when the target still matches the expected SHA-256 digest, or `absent` when it must not exist. It requires the separate `fs.atomic_write` capability and returns `written`, `conflict`, or `published_not_durable`. The CLI host locks a persistent sidecar file, checks the digest under the lock, writes and syncs a same-directory temporary, renames it over the target, then syncs the parent directory. The lock is advisory: it serializes cooperating writers, not external mutation. Errors before rename leave the target unchanged; `write` keeps its non-atomic semantics.
+
 Group data in one expression:
 
 ```sh
@@ -186,7 +190,7 @@ Native Android/Bionic is not qualified.
 
 ### Build from source
 
-A stable Rust toolchain is required (MSRV 1.85.1):
+A stable Rust toolchain is required (MSRV 1.89.0):
 
 ```sh
 git clone https://github.com/Ruraam/Zyq
@@ -223,7 +227,7 @@ cargo build --release
 **Not qualified:** native Android/Bionic, ARMv7, Windows, and native x86-64
 hardware. Testing on the i7-860 is pending.
 
-MSRV: Rust 1.85.1 (edition 2021). Static musl links libc statically; it does not
+MSRV: Rust 1.89.0 (edition 2021). Static musl links libc statically; it does not
 remove libc. See the [Android/UML qualification report](docs/ZYQ-ANDROID-QUALIFICATION.md)
 for the detailed scope and limitations.
 
