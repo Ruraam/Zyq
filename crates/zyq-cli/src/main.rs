@@ -1,15 +1,18 @@
 //! The `zyq` command-line interpreter.
 
 use std::collections::HashSet;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use zyq_core::host::{Capability, Host, LineSource, ProcessOutput};
+use zyq_core::host::{AtomicReplaceResult, Capability, Host, LineSource, ProcessOutput};
 use zyq_core::interp::Output;
 use zyq_core::{codes, Diagnostic, Engine, Span, Value};
 use zyq_std::install;
 
+static ATOMIC_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const INTERPRETER_STACK: usize = 32 * 1024 * 1024;
 const INTERPRETER_DEPTH: usize = 256;
 
@@ -1319,6 +1322,163 @@ impl Host for CliHost {
             File::create(path).map_err(|error| io_error("cannot create", path, &error))?;
         file.write_all(data.as_bytes())
             .map_err(|error| io_error("cannot write", path, &error))
+    }
+
+    fn atomic_replace_if_hash(
+        &mut self,
+        path: &str,
+        expected_hash: &str,
+        data: &str,
+    ) -> Result<AtomicReplaceResult, Diagnostic> {
+        let target = Path::new(path);
+        let parent = target
+            .parent()
+            .filter(|value| !value.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| {
+                Diagnostic::runtime(
+                    codes::IO,
+                    format!("invalid target filename `{path}`"),
+                    Span::default(),
+                )
+                .recoverable()
+            })?;
+        let lock_path = parent.join(format!(".{file_name}.zyq.lock"));
+        if let Ok(metadata) = std::fs::symlink_metadata(&lock_path) {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(Diagnostic::runtime(
+                    codes::IO,
+                    format!("refusing non-regular lock file `{}`", lock_path.display()),
+                    Span::default(),
+                )
+                .recoverable());
+            }
+        }
+        let lock_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(&lock_path)
+            .map_err(|error| {
+                io_error(
+                    "cannot open lock file",
+                    &lock_path.display().to_string(),
+                    &error,
+                )
+            })?;
+        lock_file
+            .lock()
+            .map_err(|error| io_error("cannot lock", &lock_path.display().to_string(), &error))?;
+        let temp_prefix = format!(".{file_name}.zyq-tmp-");
+        let entries = std::fs::read_dir(parent)
+            .map_err(|error| io_error("cannot list", &parent.display().to_string(), &error))?;
+        for entry in entries {
+            let entry = entry
+                .map_err(|error| io_error("cannot list", &parent.display().to_string(), &error))?;
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&temp_prefix)
+            {
+                std::fs::remove_file(entry.path()).map_err(|error| {
+                    io_error(
+                        "cannot remove orphan temporary file",
+                        &entry.path().display().to_string(),
+                        &error,
+                    )
+                })?;
+            }
+        }
+        let current = match std::fs::symlink_metadata(target) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
+                    return Err(Diagnostic::runtime(
+                        codes::IO,
+                        format!("target `{path}` is not a regular file"),
+                        Span::default(),
+                    )
+                    .recoverable());
+                }
+                let mut file =
+                    File::open(target).map_err(|error| io_error("cannot read", path, &error))?;
+                Some(zyq_std::sha256_reader_hex(&mut file, path)?)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(io_error("cannot inspect", path, &error)),
+        };
+        let matches = match (expected_hash, current.as_deref()) {
+            ("absent", None) => true,
+            ("absent", Some(_)) => false,
+            (expected, Some(actual)) => expected == actual,
+            (_, None) => false,
+        };
+        if !matches {
+            return Ok(AtomicReplaceResult::Conflict);
+        }
+        let mut temporary_path: Option<PathBuf> = None;
+        let mut temporary_file: Option<File> = None;
+        for _ in 0..128 {
+            let nonce = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!("{temp_prefix}{}-{nonce}", std::process::id()));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => {
+                    temporary_path = Some(candidate);
+                    temporary_file = Some(file);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(io_error(
+                        "cannot create temporary file",
+                        &candidate.display().to_string(),
+                        &error,
+                    ));
+                }
+            }
+        }
+        let temporary_path = temporary_path.ok_or_else(|| {
+            Diagnostic::runtime(
+                codes::IO,
+                format!("cannot allocate a unique temporary file for `{path}`"),
+                Span::default(),
+            )
+            .recoverable()
+        })?;
+        let mut temporary_file = temporary_file.expect("temporary path and file are paired");
+        if let Err(error) = temporary_file.write_all(data.as_bytes()) {
+            drop(temporary_file);
+            let _ = std::fs::remove_file(&temporary_path);
+            return Err(io_error(
+                "cannot write temporary file",
+                &temporary_path.display().to_string(),
+                &error,
+            ));
+        }
+        if let Err(error) = temporary_file.sync_all() {
+            drop(temporary_file);
+            let _ = std::fs::remove_file(&temporary_path);
+            return Err(io_error(
+                "cannot sync temporary file",
+                &temporary_path.display().to_string(),
+                &error,
+            ));
+        }
+        drop(temporary_file);
+        if let Err(error) = std::fs::rename(&temporary_path, target) {
+            let _ = std::fs::remove_file(&temporary_path);
+            return Err(io_error("cannot publish", path, &error));
+        }
+        match File::open(parent).and_then(|directory| directory.sync_all()) {
+            Ok(()) => Ok(AtomicReplaceResult::Written),
+            Err(_) => Ok(AtomicReplaceResult::PublishedNotDurable),
+        }
     }
 
     fn list_dir(&mut self, path: &str) -> Result<Vec<String>, Diagnostic> {

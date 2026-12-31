@@ -3,6 +3,13 @@
 mod json;
 mod sha256;
 
+pub fn sha256_reader_hex<R: std::io::Read>(
+    reader: &mut R,
+    path: &str,
+) -> Result<String, Diagnostic> {
+    sha256::digest_reader_hex(reader, path)
+}
+
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
@@ -20,6 +27,7 @@ pub fn capability_for(name: &str) -> Option<Capability> {
             Some(Capability::FsRead)
         }
         "write" | "append_file" => Some(Capability::FsWrite),
+        "atomic_replace_if_hash" => Some(Capability::FsAtomicWrite),
         "env" => Some(Capability::Env),
         "args" => Some(Capability::Args),
         "run" => Some(Capability::Process),
@@ -105,6 +113,7 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("lines", 1, Some(1), lines);
     engine.register_native("read", 1, Some(1), read);
     engine.register_native("write", 2, Some(2), write);
+    engine.register_native("atomic_replace_if_hash", 3, Some(3), atomic_replace_if_hash);
     engine.register_native("list_dir", 1, Some(1), list_dir);
     engine.register_native("env", 1, Some(1), env);
     engine.register_native("run", 1, Some(1), run);
@@ -1229,6 +1238,57 @@ fn trim_end(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
         }
     }
     copy_result(engine, &text[..end], span)
+}
+
+fn atomic_replace_if_hash(
+    engine: &mut Engine,
+    args: &[Value],
+    span: Span,
+) -> Result<Value, Diagnostic> {
+    let path = match &args[0] {
+        Value::Str(value) => value.text.as_str(),
+        other => return Err(type_error(span, "a string path", other.type_name())),
+    };
+    let expected_hash = match &args[1] {
+        Value::Str(value) => value.text.as_str(),
+        other => {
+            return Err(type_error(
+                span,
+                "a string SHA-256 digest or \"absent\"",
+                other.type_name(),
+            ));
+        }
+    };
+    let data = match &args[2] {
+        Value::Str(value) => value.text.as_str(),
+        other => return Err(type_error(span, "a string", other.type_name())),
+    };
+    if path.is_empty() || path.as_bytes().contains(&0) {
+        return Err(err(
+            codes::RANGE,
+            "path must be non-empty and contain no NUL byte",
+            span,
+        ));
+    }
+    let valid_expected = expected_hash == "absent"
+        || (expected_hash.len() == 64
+            && expected_hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+    if !valid_expected {
+        return Err(err(
+            codes::RANGE,
+            "expected digest must be \"absent\" or exactly 64 lowercase hexadecimal characters",
+            span,
+        ));
+    }
+    let result = engine.host_atomic_replace_if_hash(path, expected_hash, data, span)?;
+    let status = match result {
+        zyq_core::AtomicReplaceResult::Written => "written",
+        zyq_core::AtomicReplaceResult::Conflict => "conflict",
+        zyq_core::AtomicReplaceResult::PublishedNotDurable => "published_not_durable",
+    };
+    engine.make_str_checked(status.to_string(), span)
 }
 
 fn append_file(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

@@ -547,6 +547,19 @@ impl Engine {
         host.open_file(path).map_err(|d| d.localize(span))
     }
 
+    pub fn host_atomic_replace_if_hash(
+        &mut self,
+        path: &str,
+        expected_hash: &str,
+        data: &str,
+        span: Span,
+    ) -> Result<crate::host::AtomicReplaceResult, Diagnostic> {
+        self.require_capability(Capability::FsAtomicWrite, span)?;
+        let host = self.host_mut(span)?;
+        host.atomic_replace_if_hash(path, expected_hash, data)
+            .map_err(|d| d.localize(span))
+    }
+
     pub fn host_write_file(
         &mut self,
         path: &str,

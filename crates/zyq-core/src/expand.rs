@@ -668,6 +668,9 @@ fn call_fact(name: &str, declared: &HashSet<String>) -> Option<Fact> {
         "sha256_file" => {
             "call sha256_file: reads raw file bytes in fixed 8192-byte chunks, O(n) time, O(1) auxiliary memory, requires fs.read"
         }
+        "atomic_replace_if_hash" => {
+            "call atomic_replace_if_hash: validates expected SHA-256 under an exclusive host lock, writes a same-directory temporary file, syncs it, atomically renames it, then syncs the parent directory; O(n) time, O(1) auxiliary memory for digest comparison, requires fs.atomic_write"
+        }
         _ => return None,
     };
     Some(static_fact(text))

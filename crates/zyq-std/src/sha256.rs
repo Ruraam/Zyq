@@ -186,6 +186,17 @@ where
     Ok(output)
 }
 
+pub fn digest_reader_hex<R: Read>(reader: &mut R, path: &str) -> Result<String, Diagnostic> {
+    let digest = digest_reader(reader, path, || Ok(()), Span::default())?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    Ok(output)
+}
+
 fn sha256_file(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let path = match &args[0] {
         Value::Str(value) => value.text.as_str(),
