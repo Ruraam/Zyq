@@ -5,6 +5,7 @@
 //! the corresponding [`Capability`] is granted.
 
 use crate::diagnostic::Diagnostic;
+use std::io::Read;
 
 /// A lazy source of text lines. The stream engine pulls one line at a time.
 pub trait LineSource {
@@ -33,6 +34,14 @@ pub trait Host {
     fn stdin_lines(&mut self) -> Result<Box<dyn LineSource>, Diagnostic>;
     fn open_lines(&mut self, path: &str) -> Result<Box<dyn LineSource>, Diagnostic>;
     fn read_file(&mut self, path: &str) -> Result<String, Diagnostic>;
+    fn open_file(&mut self, path: &str) -> Result<Box<dyn Read>, Diagnostic> {
+        Err(Diagnostic::runtime(
+            "E_IO",
+            format!("host does not support streaming byte reads for `{path}`"),
+            crate::span::Span::default(),
+        )
+        .recoverable())
+    }
     fn write_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic>;
     fn list_dir(&mut self, path: &str) -> Result<Vec<String>, Diagnostic>;
     fn env_var(&mut self, name: &str) -> Result<Option<String>, Diagnostic>;

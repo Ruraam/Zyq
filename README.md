@@ -127,6 +127,8 @@ SHA-256 digests are built in — pure, deterministic, no capability needed:
 ```sh
 zyq -e '>sha256("abc")'
 # ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+zyq --allow fs.read -e '>sha256_file("backup.bin")'
+# streams the file in 8192-byte chunks, constant memory
 ```
 
 Group data in one expression:
@@ -240,8 +242,8 @@ dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public
 embeddable API with fuel, deadline, memory, and depth limits. The project has 368
 automated tests, zero external dependencies, and no `unsafe` in the three crates.
 
-Phase 2B provides 25 standard-library functions for JSON, strings, collections,
-files/paths, mathematics, and the unkeyed SHA-256 digest (B6), specified in
+Phase 2B provides 26 standard-library functions for JSON, strings, collections,
+files/paths, mathematics, and the unkeyed SHA-256 digests (B6, including streaming `sha256_file`), specified in
 [docs/specification-2b-en.md](docs/specification-2b-en.md). See the
 [phase 2 roadmap](docs/phase-2-roadmap.md). Zyq makes no performance claim it has
 not measured; benchmarks are not part of the v0.1 qualification.

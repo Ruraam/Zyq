@@ -2,8 +2,9 @@
 //!
 //! FIPS 180-4. No external dependencies.
 
-use zyq_core::interp::{type_error, Engine};
-use zyq_core::{Diagnostic, Span, Value};
+use std::io::Read;
+use zyq_core::interp::{runtime_error, type_error, Engine};
+use zyq_core::{codes, Diagnostic, Span, Value};
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -110,8 +111,100 @@ fn sha256(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diag
     engine.make_str_checked(output, span)
 }
 
+pub(crate) fn digest_reader<R, F>(
+    reader: &mut R,
+    path: &str,
+    mut checkpoint: F,
+    span: Span,
+) -> Result<[u8; 32], Diagnostic>
+where
+    R: Read,
+    F: FnMut() -> Result<(), Diagnostic>,
+{
+    let mut state = INITIAL;
+    let mut input = [0u8; 8192];
+    let mut block = [0u8; 64];
+    let mut filled = 0usize;
+    let mut total_bytes = 0u64;
+    loop {
+        checkpoint()?;
+        let count = reader.read(&mut input).map_err(|error| {
+            runtime_error(codes::IO, format!("cannot read `{path}`: {error}"), span).recoverable()
+        })?;
+        if count == 0 {
+            break;
+        }
+        total_bytes = total_bytes.checked_add(count as u64).ok_or_else(|| {
+            runtime_error(
+                codes::OVERFLOW,
+                "file size exceeds SHA-256 length limit",
+                span,
+            )
+        })?;
+        let mut offset = 0usize;
+        if filled > 0 {
+            let copied = (64 - filled).min(count);
+            block[filled..filled + copied].copy_from_slice(&input[..copied]);
+            filled += copied;
+            offset += copied;
+            if filled == 64 {
+                checkpoint()?;
+                compress(&mut state, &block);
+                filled = 0;
+            }
+        }
+        while offset + 64 <= count {
+            checkpoint()?;
+            compress(&mut state, &input[offset..offset + 64]);
+            offset += 64;
+        }
+        if offset < count {
+            filled = count - offset;
+            block[..filled].copy_from_slice(&input[offset..count]);
+        }
+    }
+    let bit_len = total_bytes.checked_mul(8).ok_or_else(|| {
+        runtime_error(
+            codes::OVERFLOW,
+            "file size exceeds SHA-256 bit length limit",
+            span,
+        )
+    })?;
+    let mut tail = [0u8; 128];
+    tail[..filled].copy_from_slice(&block[..filled]);
+    tail[filled] = 0x80;
+    let padded_len = if filled < 56 { 64 } else { 128 };
+    tail[padded_len - 8..padded_len].copy_from_slice(&bit_len.to_be_bytes());
+    for final_block in tail[..padded_len].chunks_exact(64) {
+        checkpoint()?;
+        compress(&mut state, final_block);
+    }
+    let mut output = [0u8; 32];
+    for (chunk, word) in output.chunks_exact_mut(4).zip(state) {
+        chunk.copy_from_slice(&word.to_be_bytes());
+    }
+    Ok(output)
+}
+
+fn sha256_file(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let path = match &args[0] {
+        Value::Str(value) => value.text.as_str(),
+        other => return Err(type_error(span, "a string path", other.type_name())),
+    };
+    let mut reader = engine.host_open_file(path, span)?;
+    let digest = digest_reader(&mut reader, path, || engine.checkpoint(span), span)?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    engine.make_str_checked(output, span)
+}
+
 pub(crate) fn install(engine: &mut Engine) {
     engine.register_native("sha256", 1, Some(1), sha256);
+    engine.register_native("sha256_file", 1, Some(1), sha256_file);
 }
 
 #[cfg(test)]
@@ -158,5 +251,49 @@ mod tests {
             hash(&"a".repeat(1_000_000)),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    #[test]
+    fn file_stream_nist_one_million_a() {
+        let data = vec![b'a'; 1_000_000];
+        let mut reader = std::io::Cursor::new(data);
+        let digest = super::digest_reader(
+            &mut reader,
+            "nist-million-a",
+            || Ok(()),
+            zyq_core::Span::default(),
+        )
+        .unwrap();
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut output = String::with_capacity(64);
+        for byte in digest {
+            output.push(HEX[(byte >> 4) as usize] as char);
+            output.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        assert_eq!(
+            output,
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
+    #[test]
+    fn file_stream_read_error_is_structured() {
+        struct BrokenReader;
+        impl std::io::Read for BrokenReader {
+            fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "test unreadable",
+                ))
+            }
+        }
+        let error = super::digest_reader(
+            &mut BrokenReader,
+            "unreadable",
+            || Ok(()),
+            zyq_core::Span::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, zyq_core::codes::IO);
+        assert!(error.recoverable);
     }
 }

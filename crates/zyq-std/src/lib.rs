@@ -16,7 +16,9 @@ use zyq_core::{Capability, Diagnostic, Span};
 pub fn capability_for(name: &str) -> Option<Capability> {
     match name {
         "stdin" => Some(Capability::Stdin),
-        "read" | "lines" | "list_dir" | "exists" | "is_file" | "is_dir" => Some(Capability::FsRead),
+        "read" | "lines" | "list_dir" | "exists" | "is_file" | "is_dir" | "sha256_file" => {
+            Some(Capability::FsRead)
+        }
         "write" | "append_file" => Some(Capability::FsWrite),
         "env" => Some(Capability::Env),
         "args" => Some(Capability::Args),
