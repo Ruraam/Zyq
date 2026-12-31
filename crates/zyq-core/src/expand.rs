@@ -664,6 +664,7 @@ fn call_fact(name: &str, declared: &HashSet<String>) -> Option<Fact> {
         "sign" => "call sign: eager, O(1)",
         "mean" => "call mean: consumes once, O(n), O(1) auxiliary memory, sequential IEEE accumulation",
         "gcd" | "lcm" => "call gcd/lcm: O(log min(|a|,|b|)) Euclidean steps",
+        "sha256" => "call sha256: eager, O(n) time, O(1) auxiliary memory, fixed-size output",
         _ => return None,
     };
     Some(static_fact(text))

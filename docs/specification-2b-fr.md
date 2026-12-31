@@ -14,7 +14,7 @@ explicites plutôt que conversions silencieuses ; `find_first` rend la
 valeur ou `none` (ambiguïté documentée) ; `sign(NaN)` est `E_DOMAIN` ;
 `min`/`max` gardent leurs signatures sur collection ; `bool` et
 `range` reportées. Exclusions : CSV, HTTP, réseau, regex, modules,
-dates, cryptographie, concurrence, nouvelle syntaxe, gestion avancée
+dates, cryptographie (sauf le condensat SHA-256 non clé de B6), concurrence, nouvelle syntaxe, gestion avancée
 des erreurs, VM, optimisations de performances. Pas d'alias
 `to_upper`/`to_lower`.
 
@@ -206,3 +206,30 @@ surcharge binaire redondante.
 - Portabilité : Linux ARM64 sous Termux/PRoot et Android ARM64 natif
   (Bionic) sont des qualifications distinctes. ARMv7 reste
   explicitement non qualifié jusqu'à mesure.
+
+
+## B6 — SHA-256
+
+`sha256(text)` accepte exactement une chaîne et renvoie le condensat
+SHA-256 de ses octets UTF-8 sous forme de 64 caractères hexadécimaux
+minuscules.
+
+- Aucune normalisation Unicode ni autre transformation n'est effectuée.
+- Le résultat est déterministe et identique sur toutes les cibles prises
+  en charge.
+- La fonction est pure : aucune E/S, aucune capacité requise, aucune
+  modification de l'état du moteur ou de l'hôte.
+- Algorithme : SHA-256, FIPS 180-4.
+- Complexité : O(n) en temps et O(1) en mémoire auxiliaire, hors sortie
+  de taille fixe.
+- Les contrôles coopératifs de fuel et d'échéance interviennent pendant
+  le traitement des blocs.
+- Aucune dépendance externe.
+- Cette primitive fournit un condensat non clé, pas une authentification,
+  une signature numérique, un chiffrement ou une protection contre un
+  acteur capable de réécrire le journal complet et de recalculer ses
+  empreintes.
+
+Vecteurs de test officiels : vecteurs NIST SHA-256 pour le message vide,
+`abc`, le message de 448 bits, le message de 896 bits et un million
+de caractères `a`.
