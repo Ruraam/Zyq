@@ -1297,6 +1297,22 @@ impl Host for CliHost {
         std::fs::read_to_string(path).map_err(|error| io_error("cannot read", path, &error))
     }
 
+    fn open_file(&mut self, path: &str) -> Result<Box<dyn Read>, Diagnostic> {
+        let file = File::open(path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Diagnostic::runtime(
+                    codes::NOT_FOUND,
+                    format!("file `{path}` does not exist"),
+                    Span::default(),
+                )
+                .recoverable()
+            } else {
+                io_error("cannot open", path, &error)
+            }
+        })?;
+        Ok(Box::new(file))
+    }
+
     fn write_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic> {
         // Deliberately non-atomic: create/truncate then write.
         let mut file =

@@ -537,6 +537,16 @@ impl Engine {
         host.read_file(path).map_err(|d| d.localize(span))
     }
 
+    pub fn host_open_file(
+        &mut self,
+        path: &str,
+        span: Span,
+    ) -> Result<Box<dyn std::io::Read>, Diagnostic> {
+        self.require_capability(Capability::FsRead, span)?;
+        let host = self.host_mut(span)?;
+        host.open_file(path).map_err(|d| d.localize(span))
+    }
+
     pub fn host_write_file(
         &mut self,
         path: &str,
