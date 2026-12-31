@@ -1,7 +1,5 @@
 ![ZYQ — Write less. Run fast.](.assets/banner.svg)
 
-# ZYQ
-
 ### Write less. Run fast.
 
 [![CI](https://github.com/Ruraam/Zyq/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruraam/Zyq/actions/workflows/ci.yml)
