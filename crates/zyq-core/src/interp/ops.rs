@@ -245,7 +245,7 @@ impl Engine {
                 let mut work = 0usize;
                 for index in 0..common {
                     work += 1;
-                    if work % 256 == 0 {
+                    if work.is_multiple_of(256) {
                         self.checkpoint(span)?;
                     }
                     match left[index].cmp(&right[index]) {

@@ -23,7 +23,7 @@ const INITIAL: [u32; 8] = [
 
 fn compress(state: &mut [u32; 8], block: &[u8]) {
     let mut w = [0u32; 64];
-    for (i, chunk) in block.chunks_exact(4).take(16).enumerate() {
+    for (i, chunk) in block.as_chunks::<4>().0.iter().take(16).enumerate() {
         w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
     }
     for i in 16..64 {
@@ -73,24 +73,23 @@ where
 {
     let bytes = text.as_bytes();
     let mut state = INITIAL;
-    let mut chunks = bytes.chunks_exact(64);
-    for block in &mut chunks {
+    let (blocks, remainder) = bytes.as_chunks::<64>();
+    for block in blocks {
         checkpoint()?;
         compress(&mut state, block);
     }
-    let remainder = chunks.remainder();
     let mut tail = [0u8; 128];
     tail[..remainder.len()].copy_from_slice(remainder);
     tail[remainder.len()] = 0x80;
     let padded_len = if remainder.len() < 56 { 64 } else { 128 };
     let bit_len = (bytes.len() as u64).wrapping_mul(8);
     tail[padded_len - 8..padded_len].copy_from_slice(&bit_len.to_be_bytes());
-    for block in tail[..padded_len].chunks_exact(64) {
+    for block in tail[..padded_len].as_chunks::<64>().0 {
         checkpoint()?;
         compress(&mut state, block);
     }
     let mut output = [0u8; 32];
-    for (chunk, word) in output.chunks_exact_mut(4).zip(state) {
+    for (chunk, word) in output.as_chunks_mut::<4>().0.iter_mut().zip(state) {
         chunk.copy_from_slice(&word.to_be_bytes());
     }
     Ok(output)
@@ -175,12 +174,12 @@ where
     tail[filled] = 0x80;
     let padded_len = if filled < 56 { 64 } else { 128 };
     tail[padded_len - 8..padded_len].copy_from_slice(&bit_len.to_be_bytes());
-    for final_block in tail[..padded_len].chunks_exact(64) {
+    for final_block in tail[..padded_len].as_chunks::<64>().0 {
         checkpoint()?;
         compress(&mut state, final_block);
     }
     let mut output = [0u8; 32];
-    for (chunk, word) in output.chunks_exact_mut(4).zip(state) {
+    for (chunk, word) in output.as_chunks_mut::<4>().0.iter_mut().zip(state) {
         chunk.copy_from_slice(&word.to_be_bytes());
     }
     Ok(output)

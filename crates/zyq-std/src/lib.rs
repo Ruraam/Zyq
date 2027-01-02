@@ -31,6 +31,11 @@ pub fn capability_for(name: &str) -> Option<Capability> {
         "env" => Some(Capability::Env),
         "args" => Some(Capability::Args),
         "run" => Some(Capability::Process),
+        "terminal_info"
+        | "terminal_write"
+        | "terminal_session_begin"
+        | "terminal_session_end"
+        | "terminal_read" => Some(Capability::Terminal),
         _ => None,
     }
 }
@@ -117,6 +122,11 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("list_dir", 1, Some(1), list_dir);
     engine.register_native("env", 1, Some(1), env);
     engine.register_native("run", 1, Some(1), run);
+    engine.register_native("terminal_info", 0, Some(0), terminal_info);
+    engine.register_native("terminal_write", 1, Some(1), terminal_write);
+    engine.register_native("terminal_session_begin", 0, Some(0), terminal_session_begin);
+    engine.register_native("terminal_session_end", 0, Some(0), terminal_session_end);
+    engine.register_native("terminal_read", 1, Some(1), terminal_read);
     engine.register_native("exit", 1, Some(1), exit);
     json::install(engine);
     sha256::install(engine);
@@ -312,7 +322,7 @@ fn take(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
                 }
                 out.push(c);
                 taken += 1;
-                if taken % 256 == 0 {
+                if taken.is_multiple_of(256) {
                     engine.checkpoint(span)?;
                     engine.check_memory_hint(out.len(), span)?;
                 }
@@ -375,14 +385,14 @@ fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
             for c in text.text.chars() {
                 if seen < skip_n {
                     seen += 1;
-                    if seen % 256 == 0 {
+                    if seen.is_multiple_of(256) {
                         engine.checkpoint(span)?;
                     }
                     continue;
                 }
                 out.push(c);
                 written += 1;
-                if written % 256 == 0 {
+                if written.is_multiple_of(256) {
                     engine.checkpoint(span)?;
                     engine.check_memory_hint(out.len(), span)?;
                 }
@@ -460,7 +470,7 @@ fn reverse(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
             for c in text.text.chars().rev() {
                 out.push(c);
                 count += 1;
-                if count % 256 == 0 {
+                if count.is_multiple_of(256) {
                     engine.checkpoint(span)?;
                     engine.check_memory_hint(out.len(), span)?;
                 }
@@ -1199,7 +1209,7 @@ fn copy_result(engine: &mut Engine, text: &str, span: Span) -> Result<Value, Dia
     for c in text.chars() {
         out.push(c);
         copied += 1;
-        if copied % WORK_QUANTUM == 0 {
+        if copied.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
     }
@@ -1212,7 +1222,7 @@ fn trim_start(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, 
     let mut scanned = 0usize;
     for (index, c) in text.char_indices() {
         scanned += 1;
-        if scanned % WORK_QUANTUM == 0 {
+        if scanned.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
         if !c.is_whitespace() {
@@ -1229,7 +1239,7 @@ fn trim_end(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     let mut scanned = 0usize;
     for (index, c) in text.char_indices().rev() {
         scanned += 1;
-        if scanned % WORK_QUANTUM == 0 {
+        if scanned.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
         if !c.is_whitespace() {
@@ -1457,7 +1467,7 @@ fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
         let mut matches = true;
         for offset in 0..limit {
             work += 1;
-            if work % WORK_QUANTUM == 0 {
+            if work.is_multiple_of(WORK_QUANTUM) {
                 engine.checkpoint(span)?;
             }
             if text_bytes[byte_index + offset] != needle_bytes[offset] {
@@ -1577,7 +1587,7 @@ fn replace(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
             index += c.len_utf8();
         }
         work += 1;
-        if work % WORK_QUANTUM == 0 {
+        if work.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
     }
@@ -1744,7 +1754,7 @@ fn mean(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
         count = count
             .checked_add(1)
             .ok_or_else(|| err(codes::OVERFLOW, "mean element count overflow", span))?;
-        if count % 256 == 0 {
+        if count.is_multiple_of(256) {
             engine.checkpoint(span)?;
         }
     }
@@ -1890,6 +1900,72 @@ fn process_output_to_value(
         ));
     }
     engine.make_dict(entries)
+}
+
+fn terminal_info(engine: &mut Engine, _args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let info = engine.host_terminal_info(span)?;
+    let entries = vec![
+        (
+            engine.make_str_checked("stdin_tty", span)?,
+            Value::Bool(info.stdin_tty),
+        ),
+        (
+            engine.make_str_checked("stdout_tty", span)?,
+            Value::Bool(info.stdout_tty),
+        ),
+        (
+            engine.make_str_checked("columns", span)?,
+            info.columns
+                .map(|v| Value::Int(v as i64))
+                .unwrap_or(Value::None),
+        ),
+        (
+            engine.make_str_checked("rows", span)?,
+            info.rows
+                .map(|v| Value::Int(v as i64))
+                .unwrap_or(Value::None),
+        ),
+    ];
+    engine.make_dict(entries)
+}
+fn terminal_write(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let text = string_arg(&args[0], span)?;
+    engine.host_terminal_write(text, span)?;
+    Ok(Value::None)
+}
+
+fn terminal_session_begin(
+    engine: &mut Engine,
+    _args: &[Value],
+    span: Span,
+) -> Result<Value, Diagnostic> {
+    engine.host_terminal_session_begin(span)?;
+    Ok(Value::None)
+}
+
+fn terminal_session_end(
+    engine: &mut Engine,
+    _args: &[Value],
+    span: Span,
+) -> Result<Value, Diagnostic> {
+    engine.host_terminal_session_end(span)?;
+    Ok(Value::None)
+}
+
+fn terminal_read(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let timeout_ms = int_arg(&args[0], span)?;
+    if !(0..=2_147_483_647).contains(&timeout_ms) {
+        return Err(err(
+            codes::RANGE,
+            "terminal_read timeout_ms must be between 0 and 2147483647",
+            span,
+        )
+        .recoverable());
+    }
+    match engine.host_terminal_read(timeout_ms as u32, span)? {
+        Some(token) => engine.make_str_checked(token, span),
+        None => Ok(Value::None),
+    }
 }
 
 fn run(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {

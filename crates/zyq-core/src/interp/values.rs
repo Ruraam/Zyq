@@ -204,7 +204,7 @@ impl Engine {
                             out.push_str(", ");
                             *estimated = estimated.saturating_add(2);
                         }
-                        if i % 64 == 0 {
+                        if i.is_multiple_of(64) {
                             self.checkpoint(Span::default())?;
                             *estimated = estimated.saturating_add(out.len());
                             self.check_memory_hint(*estimated, Span::default())?;

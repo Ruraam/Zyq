@@ -300,7 +300,7 @@ impl Engine {
             };
             out.push(item);
             index += 1;
-            if index % 256 == 0 {
+            if index.is_multiple_of(256) {
                 self.checkpoint(span)?;
                 self.check_memory_hint(out.capacity() * std::mem::size_of::<Value>(), span)?;
             }
@@ -321,7 +321,7 @@ impl Engine {
         while let Some(item) = self.next_item(&mut iter)? {
             let key = self.call_value(key, vec![item.clone()], span)?;
             pairs.push((key, item));
-            if pairs.len() % 256 == 0 {
+            if pairs.len().is_multiple_of(256) {
                 self.check_memory_hint(
                     pairs.capacity() * std::mem::size_of::<(Value, Value)>(),
                     span,
@@ -380,7 +380,7 @@ impl Engine {
                     i += 1;
                     k += 1;
                     copied += 1;
-                    if copied % 256 == 0 {
+                    if copied.is_multiple_of(256) {
                         self.checkpoint(span)?;
                     }
                 }
@@ -389,7 +389,7 @@ impl Engine {
                     j += 1;
                     k += 1;
                     copied += 1;
-                    if copied % 256 == 0 {
+                    if copied.is_multiple_of(256) {
                         self.checkpoint(span)?;
                     }
                 }

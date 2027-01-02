@@ -219,7 +219,7 @@ impl RangeVal {
         }
         let diff = diff.unsigned_abs();
         let step = self.step as u128;
-        if diff % step != 0 {
+        if !diff.is_multiple_of(step) {
             return false;
         }
         let index = diff / step;
