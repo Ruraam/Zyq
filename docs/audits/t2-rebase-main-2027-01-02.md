@@ -28,3 +28,10 @@ GO Rom : « GO rebaser T2 sur main actuel + CI ».
 - Muse a corrigé : `is_multiple_of` (10 occurrences) + `as_chunks` sha256, clippy vert stable et 1.89, 391 tests verts, push `0c7b5f9`.
 - **CI #170 verte, stable + 1.89.0** (run 53313550169, 1m56).
 - Restent : démo Ctrl-Z → fg par Iceman (étape 6 non exécutée, CI alors rouge), fusion sur GO distinct de Rom.
+
+## Démo Ctrl-Z Iceman (2027-01-02) — bug réel trouvé et corrigé
+- Iceman, PTY + bash interactif job control sur `0c7b5f9` : suspension réelle (`[1]+ Stopped`, shell utilisable) mais `E_IO: terminal restore failed: Interrupted system call (os error 4)` sur `terminal_read`, processus mort avant `fg` (`job has terminated`, Exit 1). Aucun fichier modifié par Iceman.
+- Cause : `tcsetattr` de restauration interrompu par EINTR (signal géré livré à un autre thread), erreur propagée au lieu de réessayer.
+- Correctif Muse `bf614fd` : `tcsetattr_retry` sur tous les sites (begin/end/apply/restore), réessai uniquement sur EINTR.
+- Preuve locale même protocole PTY+bash -i : `SESSION PRETE` → Ctrl-Z → `[1]+ Stopped` → `echo SHELL_ALIVE` OK → `fg` → touches `q`, `z` lues → `done` → shell normal. 391 tests verts, clippy propre.
+- CI sur `bf614fd` en cours au moment de l'archivage. Fusion toujours sur GO distinct.
