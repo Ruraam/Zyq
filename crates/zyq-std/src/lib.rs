@@ -127,6 +127,8 @@ pub fn install(engine: &mut Engine) {
     engine.register_native("terminal_session_begin", 0, Some(0), terminal_session_begin);
     engine.register_native("terminal_session_end", 0, Some(0), terminal_session_end);
     engine.register_native("terminal_read", 1, Some(1), terminal_read);
+    engine.register_native("sleep_ms", 1, Some(1), sleep_ms);
+    engine.register_native("monotonic_ms", 0, Some(0), monotonic_ms);
     engine.register_native("exit", 1, Some(1), exit);
     json::install(engine);
     sha256::install(engine);
@@ -2008,4 +2010,42 @@ fn exit(_engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagn
         Diagnostic::runtime(codes::EXIT, format!("exit({code})"), span)
             .with_exit_signal(code as i32),
     )
+}
+
+/// Monotonic clock origin, fixed at first use. `monotonic_ms`
+/// returns milliseconds since that origin; it never goes backwards
+/// and is unrelated to wall-clock time.
+fn monotonic_origin() -> std::time::Instant {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *ORIGIN.get_or_init(std::time::Instant::now)
+}
+
+fn monotonic_ms(_engine: &mut Engine, _args: &[Value], _span: Span) -> Result<Value, Diagnostic> {
+    let elapsed = monotonic_origin().elapsed().as_millis();
+    Ok(Value::Int(i64::try_from(elapsed).unwrap_or(i64::MAX)))
+}
+
+/// Sleep at most `ms` milliseconds, in short slices so the engine
+/// deadline, fuel and pending terminal signals stay honoured: a
+/// long sleep cannot outlive the run budget or ignore Ctrl-C/Z
+/// handling in a terminal session.
+fn sleep_ms(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let ms = int_arg(&args[0], span)?;
+    if !(0..=2_147_483_647).contains(&ms) {
+        return Err(err(
+            codes::RANGE,
+            "sleep_ms duration must be between 0 and 2147483647",
+            span,
+        )
+        .recoverable());
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms as u64);
+    loop {
+        engine.checkpoint(span)?;
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Ok(Value::None);
+        }
+        std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(10)));
+    }
 }

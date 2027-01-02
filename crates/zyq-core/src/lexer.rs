@@ -448,6 +448,7 @@ impl<'a> Lexer<'a> {
                         'n' => text.push('\n'),
                         't' => text.push('\t'),
                         'r' => text.push('\r'),
+                        'e' => text.push('\u{1b}'),
                         '{' => text.push('{'),
                         other => {
                             return Err(self.error(
