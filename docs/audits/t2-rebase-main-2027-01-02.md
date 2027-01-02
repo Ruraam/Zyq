@@ -35,3 +35,10 @@ GO Rom : « GO rebaser T2 sur main actuel + CI ».
 - Correctif Muse `bf614fd` : `tcsetattr_retry` sur tous les sites (begin/end/apply/restore), réessai uniquement sur EINTR.
 - Preuve locale même protocole PTY+bash -i : `SESSION PRETE` → Ctrl-Z → `[1]+ Stopped` → `echo SHELL_ALIVE` OK → `fg` → touches `q`, `z` lues → `done` → shell normal. 391 tests verts, clippy propre.
 - CI sur `bf614fd` en cours au moment de l'archivage. Fusion toujours sur GO distinct.
+
+## Fusion (2027-01-02, GO Rom)
+- CI #172 verte sur `bf614fd` (stable + 1.89.0, run 53314870213).
+- Merge PR #20 refusé 405 (historique snapshot sans parents de merge, conflits apparents).
+- Fusion par arbre : `main@9668819`, 18 fichiers, arbre identique à la branche sauf `.github/workflows/ci.yml` (matrice + smoke installer propre à main) et mode `install.sh` conservé exécutable.
+- PR #20 commentée et fermée.
+- Reste : ligne matrice `1.85.1` → `1.89.0` dans le `ci.yml` de `main`, push Iceman (403 workflows Muse), sinon CI main rouge sur ce job. Le smoke installer de main doit être conservé.
