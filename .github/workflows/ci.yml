@@ -10,7 +10,7 @@ jobs:
     strategy:
       matrix:
         # MSRV declared in Cargo.toml, plus the current stable toolchain.
-        toolchain: ["1.85.1", "stable"]
+        toolchain: ["1.89.0", "stable"]
     steps:
       # Official action only; no third-party action is used.
       - uses: actions/checkout@v4
