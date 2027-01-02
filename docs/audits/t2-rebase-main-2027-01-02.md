@@ -1,0 +1,24 @@
+# ZYQ T2 — synchronisation sur main actuel (2027-01-02)
+
+GO Rom : « GO rebaser T2 sur main actuel + CI ».
+
+## État avant
+- `feat/terminal-api-t2@6a19c6a`, CI #154 verte (stable + 1.85.1), PR draft #20, non fusionnée.
+- `main@b02aa4e` : +6 commits depuis v0.1.1 (sha256, sha256_file, atomic_replace_if_hash, fs.atomic_write), divergence 11/6.
+- Constat : `main` CI #166 rouge — `rust-version = "1.89.0"` mais matrice CI encore `1.85.1`.
+
+## Fait
+- Merge de `origin/main` dans la branche T2 (arbre équivalent rebase, push snapshot API).
+- Conflits union résolus : exports `lib.rs` (AtomicReplaceResult + TerminalInfo), codes `E_UNSUPPORTED` + `E_NOT_FOUND`, `mod terminal` + compteur atomique ; `Capability::ALL` 7 → 8.
+- Correctif clippy 1.89 sur code main : `.truncate(false)` explicite sur le fichier verrou atomic.
+- Preuves locales : fmt OK, clippy `-D warnings` OK en 1.89.0, **391 tests verts en 1.89.0** (et stable).
+- Pushé : `feat/terminal-api-t2@5a856da` (14 fichiers).
+
+## Bloqué
+- `.github/workflows/ci.yml` : matrice `1.85.1` → `1.89.0` préparée localement, push refusé 403 (intégration sans droit workflows). Sans ce correctif, le job 1.85.1 de la CI échouera sur `rust-version`.
+- Micro-tâche Iceman : sur `feat/terminal-api-t2`, remplacer `toolchain: ["1.85.1", "stable"]` par `toolchain: ["1.89.0", "stable"]` dans `.github/workflows/ci.yml`, commit, push, rapporter le hash. Rien d'autre.
+
+## Restent
+- CI verte sur la tête synchronisée après correctif workflow.
+- Démonstration interactive Ctrl-Z → fg sous vrai shell.
+- Fusion uniquement sur GO distinct de Rom. ZYQTOP snapshot toujours sans rapport.
