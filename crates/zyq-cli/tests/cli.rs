@@ -3035,3 +3035,171 @@ fn p24b1_concat_list_budget_and_edges() {
     assert_ne!(deadline.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&deadline.stderr).contains("E_DEADLINE"));
 }
+
+fn atomic_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("zyq-atomic-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn atomic_replace_create_then_conflict() {
+    let dir = atomic_dir("create");
+    let target = dir.join("journal");
+    let path = target.to_str().unwrap();
+    let program = format!(
+        "a=atomic_replace_if_hash(\"{path}\",\"absent\",\"first\")\nb=atomic_replace_if_hash(\"{path}\",\"absent\",\"second\")\n>a,b"
+    );
+    let output = zyq(&["--allow", "fs.atomic_write", "-e", &program]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "written conflict\n"
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "first");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn atomic_replace_digest_match_and_mismatch() {
+    let dir = atomic_dir("digest");
+    let target = dir.join("journal");
+    std::fs::write(&target, "seed").unwrap();
+    let path = target.to_str().unwrap();
+    let program = format!(
+        "a=atomic_replace_if_hash(\"{path}\",sha256(\"seed\"),\"next\")\nb=atomic_replace_if_hash(\"{path}\",sha256(\"seed\"),\"stale\")\n>a,b"
+    );
+    let output = zyq(&["--allow", "fs.atomic_write", "-e", &program]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "written conflict\n"
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "next");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn atomic_replace_requires_its_own_capability() {
+    let dir = atomic_dir("denied");
+    let target = dir.join("journal");
+    let path = target.to_str().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_zyq"))
+        .args([
+            "-e",
+            &format!("atomic_replace_if_hash(\"{path}\",\"absent\",\"data\")"),
+        ])
+        .output()
+        .unwrap();
+    assert_ne!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_CAPABILITY"));
+    assert!(!target.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn atomic_replace_rejects_malformed_digest_before_io() {
+    let dir = atomic_dir("invalid");
+    let target = dir.join("journal");
+    std::fs::write(&target, "unchanged").unwrap();
+    let path = target.to_str().unwrap();
+    let output = zyq(&[
+        "--allow",
+        "fs.atomic_write",
+        "-e",
+        &format!("atomic_replace_if_hash(\"{path}\",\"ABCDEF\",\"changed\")"),
+    ]);
+    assert_ne!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_RANGE"));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "unchanged");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn atomic_replace_prepublication_error_preserves_target() {
+    let dir = atomic_dir("prepublish");
+    let target = dir.join("target-directory");
+    std::fs::create_dir(&target).unwrap();
+    let path = target.to_str().unwrap();
+    let output = zyq(&[
+        "--allow",
+        "fs.atomic_write",
+        "-e",
+        &format!("atomic_replace_if_hash(\"{path}\",\"absent\",\"data\")"),
+    ]);
+    assert_ne!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E_IO"));
+    assert!(target.is_dir());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn atomic_replace_removes_orphan_temp() {
+    let dir = atomic_dir("orphan");
+    let target = dir.join("journal");
+    let orphan = dir.join(".journal.zyq-tmp-orphan");
+    std::fs::write(&orphan, "incomplete").unwrap();
+    let path = target.to_str().unwrap();
+    let output = zyq(&[
+        "--allow",
+        "fs.atomic_write",
+        "-e",
+        &format!(">atomic_replace_if_hash(\"{path}\",\"absent\",\"complete\")"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "written\n");
+    assert!(!orphan.exists());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "complete");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn atomic_replace_serializes_two_writers() {
+    let dir = atomic_dir("race");
+    let target = dir.join("journal");
+    std::fs::write(&target, "seed").unwrap();
+    let path = target.to_str().unwrap();
+    let make_child = |replacement: &str| {
+        Command::new(env!("CARGO_BIN_EXE_zyq"))
+            .args([
+                "--allow",
+                "fs.atomic_write",
+                "-e",
+                &format!(">atomic_replace_if_hash(\"{path}\",sha256(\"seed\"),\"{replacement}\")"),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = make_child("writer-one").wait_with_output().unwrap();
+    let second = make_child("writer-two").wait_with_output().unwrap();
+    assert_eq!(first.status.code(), Some(0));
+    assert_eq!(second.status.code(), Some(0));
+    let mut results = vec![
+        String::from_utf8_lossy(&first.stdout).trim().to_string(),
+        String::from_utf8_lossy(&second.stdout).trim().to_string(),
+    ];
+    results.sort();
+    assert_eq!(results, vec!["conflict".to_string(), "written".to_string()]);
+    let final_content = std::fs::read_to_string(&target).unwrap();
+    assert!(final_content == "writer-one" || final_content == "writer-two");
+    assert!(dir.join(".journal.zyq.lock").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}

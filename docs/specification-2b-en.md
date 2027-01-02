@@ -13,7 +13,8 @@ Decisions: 24 new functions in five sub-lots (B1–B5); strict refusals
 instead of silent conversions; `find_first` returns the value or
 `none` (ambiguity documented); `sign(NaN)` is `E_DOMAIN`; `min`/`max`
 keep collection signatures only; `bool` and `range` postponed.
-Exclusions: CSV, HTTP, network, regex, modules, dates, cryptography,
+Exclusions: CSV, HTTP, network, regex, modules, dates, cryptography
+(except the unkeyed SHA-256 digest of B6),
 concurrency, new syntax, advanced error handling, VM, performance
 optimizations. No `to_upper`/`to_lower` aliases.
 
@@ -205,3 +206,26 @@ is_nan is_inf`. No silent change of return types or numeric rules.
 - Portability: Linux ARM64 under Termux/PRoot and native Android
   ARM64 (Bionic) are distinct qualifications; one does not imply the
   other. ARMv7 remains explicitly unqualified until measured.
+
+
+## B6 — SHA-256
+
+`sha256(text)` accepts exactly one string and returns the SHA-256
+digest of its UTF-8 bytes as 64 lowercase hexadecimal characters.
+
+- No Unicode normalization or other transformation is performed.
+- The result is deterministic and identical across supported targets.
+- The function is pure: it performs no I/O, requires no capability,
+  and does not modify engine or host state.
+- Algorithm: SHA-256, FIPS 180-4.
+- Complexity: O(n) time and O(1) auxiliary memory, excluding the
+  fixed-size output.
+- Cooperative fuel and deadline checks occur during block processing.
+- No external dependency.
+- This primitive provides an unkeyed digest, not authentication,
+  a digital signature, encryption, or tamper resistance against an
+  actor able to rewrite the complete journal and recompute its hashes.
+
+Official test vectors: NIST SHA-256 vectors for the empty message,
+`abc`, the 448-bit message, the 896-bit message, and one million
+`a` characters.

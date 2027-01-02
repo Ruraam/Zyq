@@ -5,6 +5,7 @@
 //! the corresponding [`Capability`] is granted.
 
 use crate::diagnostic::Diagnostic;
+use std::io::Read;
 
 /// A lazy source of text lines. The stream engine pulls one line at a time.
 pub trait LineSource {
@@ -48,11 +49,40 @@ fn unsupported_terminal(operation: &str) -> Diagnostic {
 /// Implementations decide their own path policy; the engine only relays
 /// calls after a capability check. Opening `lines` may be lazy: a source is
 /// allowed to open its underlying resource on the first `next_line`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtomicReplaceResult {
+    Written,
+    Conflict,
+    PublishedNotDurable,
+}
+
 pub trait Host {
     fn stdin_lines(&mut self) -> Result<Box<dyn LineSource>, Diagnostic>;
     fn open_lines(&mut self, path: &str) -> Result<Box<dyn LineSource>, Diagnostic>;
     fn read_file(&mut self, path: &str) -> Result<String, Diagnostic>;
+    fn open_file(&mut self, path: &str) -> Result<Box<dyn Read>, Diagnostic> {
+        Err(Diagnostic::runtime(
+            "E_IO",
+            format!("host does not support streaming byte reads for `{path}`"),
+            crate::span::Span::default(),
+        )
+        .recoverable())
+    }
     fn write_file(&mut self, path: &str, data: &str) -> Result<(), Diagnostic>;
+    fn atomic_replace_if_hash(
+        &mut self,
+        path: &str,
+        expected_hash: &str,
+        data: &str,
+    ) -> Result<AtomicReplaceResult, Diagnostic> {
+        let _ = (path, expected_hash, data);
+        Err(Diagnostic::runtime(
+            crate::diagnostic::codes::IO,
+            "host does not support atomic compare-and-replace",
+            crate::span::Span::default(),
+        )
+        .recoverable())
+    }
     fn list_dir(&mut self, path: &str) -> Result<Vec<String>, Diagnostic>;
     fn env_var(&mut self, name: &str) -> Result<Option<String>, Diagnostic>;
     /// Runs `argv` without a shell. stdin is the host's choice and must be
@@ -113,6 +143,7 @@ pub trait Host {
 pub enum Capability {
     FsRead,
     FsWrite,
+    FsAtomicWrite,
     Env,
     Args,
     Stdin,
@@ -121,9 +152,10 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Capability; 7] = [
+    pub const ALL: [Capability; 8] = [
         Capability::FsRead,
         Capability::FsWrite,
+        Capability::FsAtomicWrite,
         Capability::Env,
         Capability::Args,
         Capability::Stdin,
@@ -135,6 +167,7 @@ impl Capability {
         match self {
             Capability::FsRead => "fs.read",
             Capability::FsWrite => "fs.write",
+            Capability::FsAtomicWrite => "fs.atomic_write",
             Capability::Env => "env",
             Capability::Args => "args",
             Capability::Stdin => "stdin",
@@ -147,6 +180,7 @@ impl Capability {
         match name.trim() {
             "fs.read" => Some(Capability::FsRead),
             "fs.write" => Some(Capability::FsWrite),
+            "fs.atomic_write" => Some(Capability::FsAtomicWrite),
             "env" => Some(Capability::Env),
             "args" => Some(Capability::Args),
             "stdin" => Some(Capability::Stdin),

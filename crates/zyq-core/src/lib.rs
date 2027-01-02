@@ -17,7 +17,7 @@ pub mod value;
 pub use check::{check_program, CheckOptions};
 pub use diagnostic::{codes, Diagnostic, Phase};
 pub use expand::expand_program;
-pub use host::{Capability, Host, LineSource, ProcessOutput, TerminalInfo};
+pub use host::{AtomicReplaceResult, Capability, Host, LineSource, ProcessOutput, TerminalInfo};
 pub use interp::{
     BufferOutput, Engine, EvalOutcome, ExitSignal, HostValue, Iter, Output, RunOutcome,
     TemporaryGuard,

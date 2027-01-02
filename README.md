@@ -1,14 +1,12 @@
 ![ZYQ — Write less. Run fast.](.assets/banner.svg)
 
-# ZYQ
-
 ### Write less. Run fast.
 
 [![CI](https://github.com/Ruraam/Zyq/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruraam/Zyq/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/Ruraam/Zyq?display_name=tag)](https://github.com/Ruraam/Zyq/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Ruraam/Zyq/v0.1.1/total)](https://github.com/Ruraam/Zyq/releases/tag/v0.1.1)
 [![License](https://img.shields.io/github/license/Ruraam/Zyq)](LICENSE)
-[![MSRV](https://img.shields.io/badge/MSRV-1.85.1-orange)](https://github.com/Ruraam/Zyq#platforms-and-qualification)
+[![MSRV](https://img.shields.io/badge/MSRV-1.89.0-orange)](https://github.com/Ruraam/Zyq#platforms-and-qualification)
 [![Rust](https://img.shields.io/badge/language-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 [![GitHub stars](https://img.shields.io/github/stars/Ruraam/Zyq?style=social)](https://github.com/Ruraam/Zyq/stargazers)
 
@@ -122,6 +120,19 @@ zyq -e '>find("héllo","l")'   # 2
 zyq -e '>repeat("ab",3)'      # ababab
 ```
 
+SHA-256 digests are built in — pure, deterministic, no capability needed:
+
+```sh
+zyq -e '>sha256("abc")'
+# ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+zyq --allow fs.read -e '>sha256_file("backup.bin")'
+# streams the file in 8192-byte chunks, constant memory
+```
+
+### Atomic compare-and-replace
+
+`atomic_replace_if_hash(path, expected, data)` publishes a complete file only when the target still matches the expected SHA-256 digest, or `absent` when it must not exist. It requires the separate `fs.atomic_write` capability and returns `written`, `conflict`, or `published_not_durable`. The CLI host locks a persistent sidecar file, checks the digest under the lock, writes and syncs a same-directory temporary, renames it over the target, then syncs the parent directory. The lock is advisory: it serializes cooperating writers, not external mutation. Errors before rename leave the target unchanged; `write` keeps its non-atomic semantics.
+
 Group data in one expression:
 
 ```sh
@@ -153,48 +164,31 @@ zyq --repl               # interactive session, last result in `ans`
 
 ## Installation
 
-**ZYQ v0.1.1 is released.** Prebuilt Linux binaries are available from the
-[GitHub release page](https://github.com/Ruraam/Zyq/releases/tag/v0.1.1).
-
-### From source (this repo)
+Install the latest stable Linux release (no Rust toolchain required):
 
 ```sh
-git clone https://github.com/Ruraam/Zyq
-cd Zyq
-./install.sh
-# or: PREFIX="$HOME/.local" ./install.sh
+curl -fsSL https://raw.githubusercontent.com/Ruraam/Zyq/main/install.sh | sh
 ```
 
-This builds `zyq` in release mode and installs it to `/usr/local/bin/zyq` (or `$PREFIX/bin/zyq`).
-
-### Prebuilt binaries
-
-Choose the binary matching your operating system, architecture, and C library:
-
-| Asset | Target |
-|---|---|
-| [zyq-v0.1.1-aarch64-unknown-linux-gnu](https://github.com/Ruraam/Zyq/releases/download/v0.1.1/zyq-v0.1.1-aarch64-unknown-linux-gnu) | ARM64 Linux, GNU/glibc |
-| [zyq-v0.1.1-aarch64-unknown-linux-musl](https://github.com/Ruraam/Zyq/releases/download/v0.1.1/zyq-v0.1.1-aarch64-unknown-linux-musl) | ARM64 Linux, musl (static) |
-| [zyq-v0.1.1-x86_64-unknown-linux-musl](https://github.com/Ruraam/Zyq/releases/download/v0.1.1/zyq-v0.1.1-x86_64-unknown-linux-musl) | x86-64 Linux, musl (static PIE) |
-
-Download the asset for your target, verify its SHA-256 against `SHA256SUMS` published
-in the release, then install it in a directory on your `PATH`. For a user-local
-installation:
+By default, the installer places `zyq` in `$HOME/.local/bin` and adds that
+directory to Bash, Zsh, or Fish startup configuration. Open a new terminal
+after installation. For a system-wide installation:
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-install -m 755 ./zyq-v0.1.1-aarch64-unknown-linux-musl "$HOME/.local/bin/zyq"
-"$HOME/.local/bin/zyq" -e '2+3*4'
-# 14
+curl -fsSL https://raw.githubusercontent.com/Ruraam/Zyq/main/install.sh -o install-zyq.sh
+sudo PREFIX=/usr/local sh install-zyq.sh
+rm install-zyq.sh
 ```
 
-The example uses the ARM64 musl binary; replace the filename with the asset you
-downloaded. The GNU build is dynamically linked and requires a compatible glibc
-runtime. The musl builds are statically linked.
+The installer detects Linux architecture and, on ARM64, GNU/glibc versus musl.
+It downloads the matching binary from the latest GitHub release, verifies it
+against the published `SHA256SUMS`, installs it, and runs a calculation smoke
+test. Supported release targets are ARM64 GNU, ARM64 musl, and x86-64 musl.
+Native Android/Bionic is not qualified.
 
 ### Build from source
 
-A stable Rust toolchain is required. The minimum supported Rust version is 1.85.1.
+A stable Rust toolchain is required (MSRV 1.89.0):
 
 ```sh
 git clone https://github.com/Ruraam/Zyq
@@ -231,7 +225,7 @@ cargo build --release
 **Not qualified:** native Android/Bionic, ARMv7, Windows, and native x86-64
 hardware. Testing on the i7-860 is pending.
 
-MSRV: Rust 1.85.1 (edition 2021). Static musl links libc statically; it does not
+MSRV: Rust 1.89.0 (edition 2021). Static musl links libc statically; it does not
 remove libc. See the [Android/UML qualification report](docs/ZYQ-ANDROID-QUALIFICATION.md)
 for the detailed scope and limitations.
 
@@ -250,8 +244,8 @@ dictionaries, `expand`/`check`, the REPL, shell-free `run`/`exit`, and a public
 embeddable API with fuel, deadline, memory, and depth limits. The project has 368
 automated tests, zero external dependencies, and no `unsafe` in the three crates.
 
-Phase 2B provides 24 standard-library functions for JSON, strings, collections,
-files/paths, and mathematics, specified in
+Phase 2B provides 26 standard-library functions for JSON, strings, collections,
+files/paths, mathematics, and the unkeyed SHA-256 digests (B6, including streaming `sha256_file`), specified in
 [docs/specification-2b-en.md](docs/specification-2b-en.md). See the
 [phase 2 roadmap](docs/phase-2-roadmap.md). Zyq makes no performance claim it has
 not measured; benchmarks are not part of the v0.1 qualification.
