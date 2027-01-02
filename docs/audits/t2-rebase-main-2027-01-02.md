@@ -22,3 +22,9 @@ GO Rom : « GO rebaser T2 sur main actuel + CI ».
 - CI verte sur la tête synchronisée après correctif workflow.
 - Démonstration interactive Ctrl-Z → fg sous vrai shell.
 - Fusion uniquement sur GO distinct de Rom. ZYQTOP snapshot toujours sans rapport.
+
+## Suite (2027-01-02 après-midi)
+- Iceman a poussé le correctif workflow `6cfc65e` (1 ligne), CI #169 rouge : clippy stable (1.101) `manual_is_multiple_of` sur code main, job 1.89 annulé fail-fast. Rapport Iceman conforme, aucune correction hors mandat.
+- Muse a corrigé : `is_multiple_of` (10 occurrences) + `as_chunks` sha256, clippy vert stable et 1.89, 391 tests verts, push `0c7b5f9`.
+- **CI #170 verte, stable + 1.89.0** (run 53313550169, 1m56).
+- Restent : démo Ctrl-Z → fg par Iceman (étape 6 non exécutée, CI alors rouge), fusion sur GO distinct de Rom.
