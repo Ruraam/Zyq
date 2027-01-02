@@ -1,0 +1,154 @@
+# ZYQTOP - top in 100% ZYQ. Usage: zyq --allow fs.read,args,terminal examples/zyqtop.zyq [--plain] [--limit N]
+# Keys: q quit, m sort by memory, c sort by cpu, p sort by pid.
+
+is_digit(c)=c>="0" and c<="9"
+is_pid(name)={
+  ok=len(name)>0
+  i=0
+  while i<len(name) { if is_digit(name[i]) { } else { ok=false }; i=i+1 }
+  ok
+}
+words(s)=split(s," ")|?(w)->len(w)>0
+num(s)=int(s)
+
+cpu_times()={
+  line=first(split(read("/proc/stat"),"\n"))
+  f=words(line)
+  total=0
+  i=1
+  while i<len(f) { total=total+num(f[i]); i=i+1 }
+  [total, num(f[4])+num(f[5])]
+}
+
+mem_info()={
+  total=0; avail=0
+  ls=split(read("/proc/meminfo"),"\n")
+  i=0
+  while i<len(ls) {
+    f=words(ls[i])
+    i=i+1
+    if len(f)>1 and f[0]=="MemTotal:" { total=num(f[1]) }
+    if len(f)>1 and f[0]=="MemAvailable:" { avail=num(f[1]) }
+  }
+  [total, avail]
+}
+
+proc_row(pid)={
+  raw=read("/proc/{pid}/stat")
+  open=find(raw,"(")
+  close=len(raw)-1
+  while close>open and raw[close]!=")" { close=close-1 }
+  name=raw[open+1..close-1]
+  f=words(raw[close+2..len(raw)])
+  [num(pid), name, num(f[11])+num(f[12]), num(f[21])*4]
+}
+
+snapshot()={
+  rows=[]
+  gone=0
+  entries=list_dir("/proc")
+  i=0
+  while i<len(entries) {
+    entry=entries[i]
+    i=i+1
+    if is_pid(entry) {
+      r=proc_row(entry)
+      if type(r)=="list" { rows=append(rows,r) } else { gone=gone+1 }
+    }
+  }
+  [rows, gone]
+}
+
+pad(s,n)={ s=str(s); while len(s)<n { s="{s} " }; s }
+rpad(s,n)={ s=str(s); while len(s)<n { s=" {s}" }; s }
+
+render(prev_cpu, prev_rows, sort_key, limit)={
+  cpu=cpu_times()
+  mem=mem_info()
+  load=words(read("/proc/loadavg"))
+  snap=snapshot()
+  rows=snap[0]
+  dt=cpu[0]-prev_cpu[0]
+  idle=cpu[1]-prev_cpu[1]
+  cpu_pct=0
+  if dt>0 { cpu_pct=floor((dt-idle)*1000/dt)/10 }
+  mem_pct=0
+  if mem[0]>0 { mem_pct=floor((mem[0]-mem[1])*1000/mem[0])/10 }
+  used=floor((mem[0]-mem[1])/1024)
+  total_mib=floor(mem[0]/1024)
+  out="ZYQTOP  cpu {cpu_pct}%  mem {mem_pct}% ({used}/{total_mib} MiB)  load {load[0]} {load[1]} {load[2]}\n"
+  hdr=rpad("PID",7)
+  hdr2=pad("NAME",20)
+  hdr3=rpad("CPU%",7)
+  hdr4=rpad("RSS MiB",9)
+  out="{out}{hdr} {hdr2}{hdr3}{hdr4}\n"
+  enriched=[]
+  i=0
+  while i<len(rows) {
+    r=rows[i]
+    i=i+1
+    pct=0
+    j=0
+    while j<len(prev_rows) {
+      p=prev_rows[j]
+      j=j+1
+      if p[0]==r[0] and dt>0 { pct=floor((r[2]-p[2])*1000/dt)/10 }
+    }
+    enriched=append(enriched,[r[0],r[1],pct,floor(r[3]*10/1024)/10])
+  }
+  sorted=sort_by(enriched,(r)->0-r[3])
+  if sort_key=="c" { sorted=sort_by(enriched,(r)->0-r[2]) }
+  if sort_key=="p" { sorted=sort_by(enriched,(r)->r[0]) }
+  shown=0
+  i=0
+  while i<len(sorted) {
+    r=sorted[i]
+    i=i+1
+    if shown<limit {
+      c1=rpad(r[0],7)
+      c2=pad(r[1],20)
+      c3=rpad(r[2],7)
+      c4=rpad(r[3],9)
+      out="{out}{c1} {c2}{c3}{c4}\n"
+      shown=shown+1
+    }
+  }
+  [out, cpu, rows]
+}
+
+main()={
+  argv=args()
+  plain=false
+  limit=20
+  i=0
+  while i<len(argv) {
+    if argv[i]=="--plain" { plain=true }
+    if argv[i]=="--limit" and i+1<len(argv) { limit=num(argv[i+1]); i=i+1 }
+    i=i+1
+  }
+  sort_key="m"
+  prev_cpu=cpu_times()
+  prev_rows=snapshot()[0]
+  sleep_ms(200)
+  if plain {
+    frame=render(prev_cpu,prev_rows,sort_key,limit)
+    >frame[0]
+  } else {
+    terminal_session_begin()
+    running=true
+    while running {
+      frame=render(prev_cpu,prev_rows,sort_key,limit)
+      prev_cpu=frame[1]
+      prev_rows=frame[2]
+      terminal_write("\e[H\e[2J{frame[0]}q quit  m mem  c cpu  p pid\n")
+      key=terminal_read(1000)
+      if key=="q" { running=false }
+      if key=="m" { sort_key="m" }
+      if key=="c" { sort_key="c" }
+      if key=="p" { sort_key="p" }
+    }
+    terminal_session_end()
+  }
+}
+
+main()
