@@ -57,6 +57,21 @@ mod imp {
         }
     }
 
+    /// tcsetattr retrying on EINTR: a managed signal (e.g. SIGTSTP
+    /// delivered to another thread) must not turn restoration into
+    /// E_IO; the pending mask still drives signal handling after.
+    fn tcsetattr_retry(termios: &libc::termios) -> bool {
+        loop {
+            // SAFETY: tcsetattr on stdin with a valid termios.
+            if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, termios) } == 0 {
+                return true;
+            }
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                return false;
+            }
+        }
+    }
+
     pub struct Coordinator {
         saved: Option<libc::termios>,
         pending: VecDeque<u8>,
@@ -144,9 +159,9 @@ mod imp {
                     | libc::IEXTEN);
                 raw.c_cc[libc::VMIN] = 0;
                 raw.c_cc[libc::VTIME] = 0;
-                if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) != 0 {
+                if !tcsetattr_retry(&raw) {
                     let err = last_error("tcsetattr failed");
-                    libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved);
+                    tcsetattr_retry(&saved);
                     return Err(err);
                 }
                 self.saved = Some(saved);
@@ -164,11 +179,8 @@ mod imp {
             let Some(saved) = self.saved else {
                 return Err(io_diag("no active terminal session".into()));
             };
-            // SAFETY: restoring the exact saved termios on stdin.
-            unsafe {
-                if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved) != 0 {
-                    return Err(last_error("terminal restore failed"));
-                }
+            if !tcsetattr_retry(&saved) {
+                return Err(last_error("terminal restore failed"));
             }
             self.saved = None;
             self.pending.clear();
@@ -270,7 +282,7 @@ mod imp {
             raw.c_cc[libc::VMIN] = 0;
             raw.c_cc[libc::VTIME] = 0;
             // SAFETY: tcsetattr on stdin.
-            if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
+            if !tcsetattr_retry(&raw) {
                 return Err(last_error("tcsetattr reapply failed"));
             }
             Ok(())
@@ -279,7 +291,7 @@ mod imp {
         fn restore_termios(&self) -> Result<(), Diagnostic> {
             if let Some(saved) = self.saved {
                 // SAFETY: tcsetattr on stdin with saved state.
-                if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved) } != 0 {
+                if !tcsetattr_retry(&saved) {
                     return Err(last_error("terminal restore failed"));
                 }
             }
