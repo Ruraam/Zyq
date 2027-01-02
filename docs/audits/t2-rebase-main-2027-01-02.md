@@ -42,3 +42,9 @@ GO Rom : « GO rebaser T2 sur main actuel + CI ».
 - Fusion par arbre : `main@9668819`, 18 fichiers, arbre identique à la branche sauf `.github/workflows/ci.yml` (matrice + smoke installer propre à main) et mode `install.sh` conservé exécutable.
 - PR #20 commentée et fermée.
 - Reste : ligne matrice `1.85.1` → `1.89.0` dans le `ci.yml` de `main`, push Iceman (403 workflows Muse), sinon CI main rouge sur ce job. Le smoke installer de main doit être conservé.
+
+## Lot sleep + horloge + ZYQTOP (2027-01-02, GO Rom)
+- Iceman a poussé la matrice CI main (`ccff7f5`).
+- Branche `feat/time-zyqtop@ca1506d` : `sleep_ms` (tranches 10 ms, deadline/fuel/signaux honorés), `monotonic_ms` (origine OnceLock, jamais en arrière), aucun des deux sous capacité ; échappement `\e` ajouté au lexer (absent, nécessaire aux séquences ANSI) ; 3 tests temps, 394 tests verts, clippy propre.
+- `examples/zyqtop.zyq` 100 % ZYQ : CPU global et par processus entre échantillons, mémoire, load, tri m/c/p, q pour quitter, `--plain`, `--limit N`, parsing `comm` dernière parenthèse. Prouvé : `--plain` réel, refus `E_CAPABILITY` sans octroi, interactif PTY (frame, touche c, q sortie 0).
+- **CI #178 verte stable + 1.89.0.** Fusion sur GO distinct.
