@@ -322,7 +322,7 @@ fn take(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
                 }
                 out.push(c);
                 taken += 1;
-                if taken % 256 == 0 {
+                if taken.is_multiple_of(256) {
                     engine.checkpoint(span)?;
                     engine.check_memory_hint(out.len(), span)?;
                 }
@@ -385,14 +385,14 @@ fn drop(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
             for c in text.text.chars() {
                 if seen < skip_n {
                     seen += 1;
-                    if seen % 256 == 0 {
+                    if seen.is_multiple_of(256) {
                         engine.checkpoint(span)?;
                     }
                     continue;
                 }
                 out.push(c);
                 written += 1;
-                if written % 256 == 0 {
+                if written.is_multiple_of(256) {
                     engine.checkpoint(span)?;
                     engine.check_memory_hint(out.len(), span)?;
                 }
@@ -470,7 +470,7 @@ fn reverse(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
             for c in text.text.chars().rev() {
                 out.push(c);
                 count += 1;
-                if count % 256 == 0 {
+                if count.is_multiple_of(256) {
                     engine.checkpoint(span)?;
                     engine.check_memory_hint(out.len(), span)?;
                 }
@@ -1209,7 +1209,7 @@ fn copy_result(engine: &mut Engine, text: &str, span: Span) -> Result<Value, Dia
     for c in text.chars() {
         out.push(c);
         copied += 1;
-        if copied % WORK_QUANTUM == 0 {
+        if copied.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
     }
@@ -1222,7 +1222,7 @@ fn trim_start(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, 
     let mut scanned = 0usize;
     for (index, c) in text.char_indices() {
         scanned += 1;
-        if scanned % WORK_QUANTUM == 0 {
+        if scanned.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
         if !c.is_whitespace() {
@@ -1239,7 +1239,7 @@ fn trim_end(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Di
     let mut scanned = 0usize;
     for (index, c) in text.char_indices().rev() {
         scanned += 1;
-        if scanned % WORK_QUANTUM == 0 {
+        if scanned.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
         if !c.is_whitespace() {
@@ -1467,7 +1467,7 @@ fn find(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
         let mut matches = true;
         for offset in 0..limit {
             work += 1;
-            if work % WORK_QUANTUM == 0 {
+            if work.is_multiple_of(WORK_QUANTUM) {
                 engine.checkpoint(span)?;
             }
             if text_bytes[byte_index + offset] != needle_bytes[offset] {
@@ -1587,7 +1587,7 @@ fn replace(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Dia
             index += c.len_utf8();
         }
         work += 1;
-        if work % WORK_QUANTUM == 0 {
+        if work.is_multiple_of(WORK_QUANTUM) {
             engine.checkpoint(span)?;
         }
     }
@@ -1754,7 +1754,7 @@ fn mean(engine: &mut Engine, args: &[Value], span: Span) -> Result<Value, Diagno
         count = count
             .checked_add(1)
             .ok_or_else(|| err(codes::OVERFLOW, "mean element count overflow", span))?;
-        if count % 256 == 0 {
+        if count.is_multiple_of(256) {
             engine.checkpoint(span)?;
         }
     }

@@ -866,14 +866,14 @@ impl Engine {
             *fuel -= 1;
         }
         if let Some(deadline) = self.deadline {
-            if (self.steps == 1 || self.steps % 1024 == 0) && Instant::now() >= deadline {
+            if (self.steps == 1 || self.steps.is_multiple_of(1024)) && Instant::now() >= deadline {
                 return Err(runtime_error(codes::DEADLINE, "deadline exceeded", span));
             }
         }
-        if self.memory_limit.is_some() && self.steps % 32 == 0 {
+        if self.memory_limit.is_some() && self.steps.is_multiple_of(32) {
             self.check_memory(span)?;
         }
-        if self.steps % 1024 == 0 {
+        if self.steps.is_multiple_of(1024) {
             if let Some(host) = &mut self.host {
                 if let Some(diagnostic) = host.poll_interrupt() {
                     return Err(diagnostic);
